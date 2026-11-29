@@ -1,5 +1,14 @@
 # @basaltkit/deploy
 
+## 0.12.0
+
+### Minor Changes
+
+- 624d4f8: **An API on its own host, with a managed proxy.** `caddy({ apiPrefix: '' })` and `apache({ apiPrefix: '' })` now mean that the whole host is the API: every path goes to the app as is, and no web root is served (no `DocumentRoot`, no `file_server`). Managed mode used to refuse `''`, so an API on `api.example.com` either answered only under `/api` behind a web root with nothing built into it, or gave up the managed proxy (`none()`, `managed: false`) along with its install, certificate and C1/C2 checks. Three apps had hit this.
+  
+  `build.web` together with `apiPrefix: ''` is refused, because that web would never be served. `basalt-deploy init` writes `apiPrefix: ''` when the project has no web directory. Root's install accepts `''` in the plan. The output for prefixed proxies is unchanged byte for byte.
+- 3871980: `basalt-deploy metrics` (read-only, no lock): the disks the deploy writes to, memory, load, and Docker's space with this app's images (other apps' images summed, never named). `plan` and `run` now check the disk before the build — a warning below 8 GB free or at 90 %, an error below 3 GB or at 95 %; `--skip=disk` deploys anyway. `attach` on a run log cut by a full disk says so and how the run ended, instead of «run log corrupt».
+
 ## 0.11.0
 
 ### Minor Changes
