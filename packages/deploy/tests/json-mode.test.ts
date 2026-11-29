@@ -494,7 +494,7 @@ describe('human mode is unchanged', () => {
     expect(host.printed[0]).toBe('STEP acme — last 0 release(s)')
     const bad = new FakeHost()
     expect(await main(['run', '--skip=migrate', CONFIG], bad, dir)).toBe(1)
-    expect(bad.printed).toEqual(['ERROR --skip=migrate: only fetch, backup, tls can be skipped'])
+    expect(bad.printed).toEqual(['ERROR --skip=migrate: only fetch, backup, tls, disk can be skipped'])
   })
 })
 
@@ -526,15 +526,18 @@ describe('review fixes (phase 1)', () => {
 
   it('an unknown answer line that arrives after the lock fails closed even when no prompt follows', async () => {
     const { host } = server({ dir, env: COMPLETE_ENV })
+    const live = liveStdin()
+    // The fetch runs after the lock is held: the stray answer arrives exactly then, not after a
+    // guessed delay (a slower runner once sent it while the preflight was still going).
     host.handlers.unshift(async ({ command, args }) => {
-      if (command === 'git' && args[0] === 'fetch') { await new Promise((r) => setTimeout(r, 200)); return ok() }
+      if (command === 'git' && args[0] === 'fetch') {
+        live.send(answer('SUPORT_EMAIL_TYPO', 'ops@example.com'))
+        await new Promise((r) => setTimeout(r, 50))
+        return ok()
+      }
       return undefined
     })
-    const live = liveStdin()
-    const pending = runJson(['run', '--json', CONFIG, '--answers=stdin'], host, dir, live.source)
-    await new Promise((r) => setTimeout(r, 100))
-    live.send(answer('SUPORT_EMAIL_TYPO', 'ops@example.com'))
-    const result = await pending
+    const result = await runJson(['run', '--json', CONFIG, '--answers=stdin'], host, dir, live.source)
     live.close()
     expectFramed(result)
     expect(result.code).toBe(1)

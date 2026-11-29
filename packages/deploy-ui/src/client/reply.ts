@@ -1,5 +1,5 @@
 import type { ErrorEvent } from '@basaltkit/deploy/protocol'
-import { el, quiet, type Child } from './dom.js'
+import { button, el, quiet, type Child } from './dom.js'
 import { serverText, t } from './i18n.js'
 import { icon } from './icons.js'
 import type { CommandReply, Failure } from './messages.js'
@@ -24,10 +24,20 @@ export function failureBanner(failure: Failure, diagnostics: string[] = []): HTM
   return banner('err', serverText(failure.message), failure.hint ? [serverText(failure.hint)] : [], diagnostics, failure.code)
 }
 
+/** Set by the App: watching a run from a banner (a refusal because that run holds the lock). */
+let attachHandler: ((runId: string, command: string) => void) | undefined
+export function setAttachHandler(handler: typeof attachHandler): void { attachHandler = handler }
+
 export function errorBanner(error: ErrorEvent, diagnostics: string[] = []): HTMLElement {
   const lines: Child[] = []
   if (error.hint) lines.push(error.hint)
   if (error.holder) lines.push(t(error.holder.runId ? 'reply.heldByRun' : 'reply.heldBy', { ...error.holder }))
+  // Refused because another run holds the lock: the way to see it, right here.
+  const holder = error.holder
+  if (error.code === 'locked' && holder?.runId && attachHandler) {
+    const handler = attachHandler
+    lines.push(el('span', { class: 'row' }, button(t('reply.watchHolder'), () => handler(holder.runId!, holder.command), { class: 'primary' })))
+  }
   for (const finding of error.findings ?? []) lines.push(`${finding.level}: ${finding.message}${finding.fix ? ` — ${finding.fix}` : ''}`)
   return banner('err', error.message, lines, diagnostics, error.code)
 }

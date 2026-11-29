@@ -5,15 +5,16 @@ import { button, el, emptyState, quiet, replace, type Child } from './dom.js'
 import { getLocale, isLocale, LOCALES, setLocale, t, type Locale, type MessageKey } from './i18n.js'
 import { icon, type IconName } from './icons.js'
 import type { CommandReply, TargetsReply, TargetView } from './messages.js'
-import { describe } from './reply.js'
+import { describe, setAttachHandler } from './reply.js'
 import { renderHistory } from './view-history.js'
 import { renderPlan } from './view-plan.js'
 import { RunView } from './view-run.js'
+import { renderServer } from './view-server.js'
 import { renderStatus } from './view-status.js'
 import { renderTargets } from './view-targets.js'
 import { behind, sourceText, validSource } from './version.js'
 
-export type Screen = 'targets' | 'status' | 'plan' | 'history' | 'run'
+export type Screen = 'targets' | 'status' | 'server' | 'plan' | 'history' | 'run'
 
 /** This tab's session (sessionStorage): the bearer token, and the key the server proves itself with. */
 export const TOKEN_KEY = 'basalt-deploy-ui:token'
@@ -36,7 +37,7 @@ export interface Shell {
   session: HTMLElement
 }
 
-const SCREENS: Array<[Screen, MessageKey, IconName]> = [['status', 'screen.status', 'status'], ['plan', 'screen.plan', 'plan'], ['history', 'screen.history', 'history'], ['run', 'screen.run', 'run'], ['targets', 'screen.targets', 'targets']]
+const SCREENS: Array<[Screen, MessageKey, IconName]> = [['status', 'screen.status', 'status'], ['server', 'screen.server', 'server'], ['plan', 'screen.plan', 'plan'], ['history', 'screen.history', 'history'], ['run', 'screen.run', 'run'], ['targets', 'screen.targets', 'targets']]
 
 /**
  * The page's fixed shell (page.ts) in the current language: the document's
@@ -58,6 +59,9 @@ export class App {
   hello: HelloEvent | undefined
   statusReply: CommandReply | undefined
   planReply: CommandReply | undefined
+  /** `metrics` (deploy 0.12+): disk, memory, load, Docker — read on demand. */
+  metricsReply: CommandReply | undefined
+  metricsBusy = false
   run: RunView | undefined
   screen: Screen = 'targets'
   statusBusy = false
@@ -70,6 +74,8 @@ export class App {
 
   constructor(readonly api: Api, readonly shell: Shell, readonly storage: Storage | undefined) {
     api.onGone = (error) => this.serverGone(error)
+    // «another deploy is running … (run <id>)»: the refusal offers to watch that run.
+    setAttachHandler((runId, command) => { if (!this.stopped) this.watch(runId, `${command} ${runId}`) })
   }
 
   /**
@@ -112,6 +118,10 @@ export class App {
       this.select(first.name)
       this.show('status')
       await this.refreshStatus()
+      // A deploy left running when the page (or its terminal) closed: watch it again at once,
+      // rather than saying «nothing running» while the server is in the middle of it.
+      const active = this.status?.activeRun
+      if (active?.alive && !this.run && this.screen === 'status') this.watch(active.runId, `${active.command} ${active.runId}`, true)
     } else this.show('targets')
   }
 
@@ -174,6 +184,7 @@ export class App {
     this.hello = undefined
     this.statusReply = undefined
     this.planReply = undefined
+    this.metricsReply = undefined
   }
 
   show(screen: Screen): void {
@@ -184,10 +195,20 @@ export class App {
     if (screen === 'targets') return replace(main, renderTargets(this))
     if (!this.current) return replace(main, emptyState('targets', t('app.noTarget'), t('app.addTargetFirst'), el('span', { class: 'row' }, button(t('screen.targets'), () => this.show('targets'), { class: 'primary' }))))
     if (screen === 'status') return replace(main, renderStatus(this))
+    if (screen === 'server') {
+      replace(main, renderServer(this))
+      if (!this.metricsReply && !this.metricsBusy) void this.refreshMetrics()
+      return
+    }
     if (screen === 'plan') return replace(main, renderPlan(this))
     if (screen === 'history') return replace(main, renderHistory(this))
+    const active = this.status?.activeRun
     replace(main, this.run ? this.run.element : el('section', { aria: { label: t('screen.run') } },
-      emptyState('run', t('app.nothingRunning'), t('app.nothingRunningText'))))
+      active
+        // Nothing in THIS tab, but the server is running one: say so, and offer it.
+        ? emptyState('run', t('app.runOnServer', { command: active.command }), t('app.runOnServerText', { runId: active.runId, actor: active.actor }),
+          el('span', { class: 'row' }, button(t('status.attach'), () => this.watch(active.runId, `${active.command} ${active.runId}`, true), { class: 'primary' })))
+        : emptyState('run', t('app.nothingRunning'), t('app.nothingRunningText'))))
   }
 
   /** Re-renders the current screen (after a state change). */
@@ -253,6 +274,22 @@ export class App {
       this.statusBusy = false
     }
     if (this.current?.name === target.name) this.refresh()
+  }
+
+  async refreshMetrics(): Promise<void> {
+    const target = this.current
+    if (!target) return
+    this.metricsBusy = true
+    if (this.screen === 'server') this.refresh()
+    try {
+      this.metricsReply = await this.api.post<CommandReply>('metrics', { target: target.name })
+      if (this.metricsReply.hello) this.hello = this.metricsReply.hello
+    } catch (error) {
+      this.metricsReply = { ok: false, failure: { code: 'local', message: describe(error) }, diagnostics: [] }
+    } finally {
+      this.metricsBusy = false
+    }
+    if (this.current?.name === target.name && this.screen === 'server') this.refresh()
   }
 
   async runPlan(): Promise<void> {

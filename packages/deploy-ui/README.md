@@ -96,10 +96,13 @@ since then, nothing is sent, and the page shows the new values.
 ## What it does
 
 Per target: **check the connection** (which also names the app and where its code comes from); **status** (current release, process,
-lock, active and last run, a hold); **plan** (findings, what a run would do, the
+lock, active and last run, a hold); **server** (disk against the deploy's
+thresholds, memory, load, Docker's space and this app's images — it suggests the
+commands that free space and never runs them; `@basaltkit/deploy` 0.12+); **plan** (findings, what a run would do, the
 questions it would ask, and the commits that will go out); the **`.env` form** (secrets in password fields, never
 stored, emptied after sending); **deploy** — detached by default, so a closed
-laptop lid does not stop it, or attended; the **live log**, which re-attaches
+laptop lid does not stop it, or attended — and a page opened while one runs
+watches it again at once, as does a refusal because it holds the lock; the **live log**, which re-attaches
 after a dropped connection without a gap or a duplicate (even one cut
 mid-line); **cancel** (a second cancel, separately confirmed, stops it at
 once; the server decides which one it is, so a cancel already sent from a

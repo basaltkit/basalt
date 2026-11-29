@@ -53,6 +53,8 @@ describe('the remote command', () => {
 
   it('is cd + exec of the app\'s pinned deploy, every piece quoted, flags from a closed set', () => {
     expect(words(staging, { command: 'status' })).toEqual(['cd', '/srv/myapp', '&&', 'exec', 'node', DEPLOY_BIN, 'status', '--json=1'])
+    // read-only, like status: no answers, no detach
+    expect(words(staging, { command: 'metrics' })).toEqual(['cd', '/srv/myapp', '&&', 'exec', 'node', DEPLOY_BIN, 'metrics', '--json=1'])
     expect(words(prod, { command: 'run', answers: true, detach: true, unhold: true }, 'alice@example.com')).toEqual(['cd', '/srv/myapp', '&&', 'exec', '/usr/local/bin/node', DEPLOY_BIN, 'run', '--json=1', '--answers=stdin', '--detach', '--unhold', '--via=ui', '--actor=alice@example.com', '--config=deploy.prod.ts'])
     expect(words(staging, { command: 'rollback', detach: true, to: 'abcdef1' })).toEqual(['cd', '/srv/myapp', '&&', 'exec', 'node', DEPLOY_BIN, 'rollback', '--json=1', '--detach', '--to=abcdef1', '--via=ui'])
     expect(words(staging, { command: 'attach', runId: RUN, follow: true, fromSeq: 42 })).toEqual(['cd', '/srv/myapp', '&&', 'exec', 'node', DEPLOY_BIN, 'attach', RUN, '--json=1', '--follow', '--from-seq=42'])

@@ -13,6 +13,7 @@ import { clean } from './sanitize.js'
 export const FEATURES: ReadonlyArray<{ since: string; key: MessageKey }> = [
   { since: '0.8.0', key: 'feature.commits' },
   { since: '0.9.0', key: 'feature.source' },
+  { since: '0.12.0', key: 'feature.metrics' },
 ]
 
 const VERSION = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-[0-9A-Za-z.-]{1,64})?$/
