@@ -358,8 +358,42 @@ export interface InstallPlanResult {
   rootCommand: string
 }
 
+/**
+ * `metrics` (0.12.0+): what the server has left — read-only, no lock. Sizes in
+ * bytes. Other applications' images are summed, never named.
+ */
+export interface MetricsResult {
+  app: string
+  host: string
+  at: string
+  /** One per mount the deploy writes to (checkout, state, Docker's root), deduplicated. */
+  disks: Array<{ mount: string; paths: string[]; sizeBytes: number; usedBytes: number; availBytes: number; usedPercent: number }>
+  /** Linux only. */
+  memory?: { totalBytes: number; availableBytes: number; swapTotalBytes: number; swapFreeBytes: number }
+  load?: { one: number; five: number; fifteen: number; cpus?: number }
+  uptimeSeconds?: number
+  /** When the app uses Docker (dedicated infra or the compose runtime). */
+  docker?:
+    | {
+      ok: true
+      images?: DockerSpace
+      buildCache?: DockerSpace
+      volumes?: DockerSpace
+      containers: Array<{ name: string; image: string; state: string; status: string }>
+      /** This app's images (`<tag>:<sha>`), and whether a running container uses each. */
+      appImages: Array<{ ref: string; sizeBytes: number; created: string; inUse: boolean }>
+      otherImages: { count: number; sizeBytes: number }
+    }
+    | { ok: false; reason: string }
+  /** What `plan`/`run` refuse (error) and warn about. */
+  thresholds: { disk: { error: { freeBytes: number; usedPercent: number }; warning: { freeBytes: number; usedPercent: number } } }
+  findings: Finding[]
+}
+export interface DockerSpace { sizeBytes: number; reclaimableBytes: number; count: number }
+
 export interface ResultPayloads {
   status: StatusResult
+  metrics: MetricsResult
   check: CheckResult
   plan: PlanResult
   run: RunResult | DetachResult

@@ -79,7 +79,7 @@ describe('main', () => {
   it('only lets the safe steps be skipped', async () => {
     const host = new FakeHost()
     expect(await main(['run', '--skip=migrate'], host, dir)).toBe(1)
-    expect(host.transcript).toContain('--skip=migrate: only fetch, backup, tls can be skipped')
+    expect(host.transcript).toContain('--skip=migrate: only fetch, backup, tls, disk can be skipped')
   })
 
   it('reports an invalid config and stops', async () => {

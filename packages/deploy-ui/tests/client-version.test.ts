@@ -66,24 +66,25 @@ describe('versions', () => {
   })
 
   it('what a server lacks, and the version that has it all', () => {
-    expect(FEATURES.map((f) => f.since)).toEqual(['0.8.0', '0.9.0'])
-    expect(behind('0.7.0')).toEqual({ needed: '0.9.0', missing: FEATURES })
-    expect(behind('0.8.0')).toEqual({ needed: '0.9.0', missing: [FEATURES[1]] })
-    expect(behind('0.9.0-rc.1')?.needed).toBe('0.9.0')
-    for (const current of ['0.9.0', '0.9.3', '1.0.0']) expect(behind(current), current).toBeUndefined()
+    expect(FEATURES.map((f) => f.since)).toEqual(['0.8.0', '0.9.0', '0.12.0'])
+    expect(behind('0.7.0')).toEqual({ needed: '0.12.0', missing: FEATURES })
+    expect(behind('0.8.0')).toEqual({ needed: '0.12.0', missing: [FEATURES[1], FEATURES[2]] })
+    expect(behind('0.11.0')).toEqual({ needed: '0.12.0', missing: [FEATURES[2]] })
+    expect(behind('0.12.0-rc.1')?.needed).toBe('0.12.0')
+    for (const current of ['0.12.0', '0.12.3', '1.0.0']) expect(behind(current), current).toBeUndefined()
     for (const junk of [undefined, 7, '<img src=x>', 'latest']) expect(behind(junk), String(junk)).toBeUndefined()
   })
 
   it('the notice: what is missing, the exact command, and the two deploys — in English and Portuguese', () => {
     const notice = driftBanner('0.7.0') as HTMLElement
-    expect(notice.textContent).toContain('This server runs @basaltkit/deploy 0.7.0; this page uses features up to 0.9.0')
+    expect(notice.textContent).toContain('This server runs @basaltkit/deploy 0.7.0; this page uses features up to 0.12.0')
     expect(notice.textContent).toContain('the commit lists in Plan, History and Rollback (0.8.0)')
-    expect(notice.querySelector('code')?.textContent).toBe('pnpm add -D @basaltkit/deploy@^0.9.0')
-    expect(notice.textContent).toContain('that deploy still runs 0.7.0 and installs 0.9.0; the next one runs it')
+    expect(notice.querySelector('code')?.textContent).toBe('pnpm add -D @basaltkit/deploy@^0.12.0')
+    expect(notice.textContent).toContain('that deploy still runs 0.7.0 and installs 0.12.0; the next one runs it')
     expect(notice.getAttribute('role')).toBe('status')
     setLocale('pt')
-    expect(driftBanner('0.8.0')?.textContent).toContain('Indisponível até ser actualizado: a origem git da app na barra do destino (0.9.0).')
-    expect(driftBanner('0.9.0')).toBeNull()
+    expect(driftBanner('0.8.0')?.textContent).toContain('Indisponível até ser actualizado: a origem git da app na barra do destino (0.9.0), o ecrã Servidor (0.12.0).')
+    expect(driftBanner('0.12.0')).toBeNull()
   })
 
   it('a source from the server is checked and cleaned; anything else is no source', () => {
@@ -99,9 +100,9 @@ describe('the page', () => {
   it('an older server: the version stands out in the bar and Status explains it; a current one says nothing', async () => {
     routes['status'] = () => json(reply('0.7.0', status()))
     const app = await start()
-    await until(() => main().textContent?.includes('this page uses features up to 0.9.0') === true, 'the notice')
+    await until(() => main().textContent?.includes('this page uses features up to 0.12.0') === true, 'the notice')
     expect(bar().querySelector('.ctx-item.is-behind')?.textContent).toContain('0.7.0')
-    routes['status'] = () => json(reply('0.9.0', status({ source: { remote: 'origin', branch: 'main', url: 'github.com/acme/app' } })))
+    routes['status'] = () => json(reply('0.12.0', status({ source: { remote: 'origin', branch: 'main', url: 'github.com/acme/app' } })))
     await app.refreshStatus()
     expect(main().querySelector('.drift')).toBeNull()
     expect(bar().querySelector('.is-behind')).toBeNull()
@@ -116,7 +117,7 @@ describe('the page', () => {
     check.click()
     await until(() => main().textContent?.includes('staging answers') === true, 'the answer')
     expect(main().textContent).toContain('app lexfirma · github.com/acme/lexfirma (main)')
-    expect(main().textContent).toContain('this page uses features up to 0.9.0')
+    expect(main().textContent).toContain('this page uses features up to 0.12.0')
   })
 
   it('an older deploy sends no source: the bar simply has none, and the check says so', async () => {

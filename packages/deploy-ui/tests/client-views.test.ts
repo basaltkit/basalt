@@ -525,3 +525,75 @@ describe('commit lists', () => {
     await until(() => sent.some((s) => s.route === 'rollback'))
   })
 })
+
+describe('the server screen (metrics, deploy 0.12+)', () => {
+  const GB = 1024 ** 3
+  const metrics = {
+    app: 'myapp', host: 'server-1', at: '2026-11-29T10:30:00.000Z',
+    disks: [{ mount: '/', paths: ['/srv/myapp', '/var/lib/docker'], sizeBytes: 48 * GB, usedBytes: 46 * GB, availBytes: 2.3 * GB, usedPercent: 96 }],
+    memory: { totalBytes: 8 * GB, availableBytes: 3 * GB, swapTotalBytes: 0, swapFreeBytes: 0 },
+    load: { one: 0.5, five: 0.7, fifteen: 0.8, cpus: 4 },
+    uptimeSeconds: 3 * 86_400 + 5,
+    docker: {
+      ok: true,
+      images: { sizeBytes: 20.6e9, reclaimableBytes: 11.39e9, count: 34 },
+      buildCache: { sizeBytes: 8.7e9, reclaimableBytes: 0, count: 81 },
+      containers: [{ name: 'myapp-api-1', image: 'myapp:eeb498c', state: 'running', status: 'Up 5 weeks' }],
+      appImages: [{ ref: 'myapp:eeb498c', sizeBytes: 1e9, created: '5 weeks ago', inUse: true }, { ref: 'myapp:0a2acf0', sizeBytes: 1e9, created: '6 weeks ago', inUse: false }],
+      otherImages: { count: 17, sizeBytes: 15e9 },
+    },
+    thresholds: { disk: { error: { freeBytes: 3 * GB, usedPercent: 95 }, warning: { freeBytes: 8 * GB, usedPercent: 90 } } },
+    findings: [{ id: 'disk', level: 'error', message: '/ (/srv/myapp) is nearly full: 96% used, 2.3 GB free of 48.0 GB', fix: 'free space first' }],
+  }
+
+  it('the disk against the deploy\'s thresholds, memory, load, Docker — and only suggestions to clean', async () => {
+    routes['metrics'] = () => json(reply(metrics))
+    await start()
+    click('Server')
+    await until(() => has('is nearly full'))
+    expect(sent.filter((s) => s.route === 'metrics')).toHaveLength(1)
+    expect(document.querySelector('meter')?.getAttribute('high')).toBe('95')
+    expect(has('2.3 GB / 48.0 GB')).toBe(true)
+    expect(has('3.0 GB available of 8.0 GB')).toBe(true)
+    expect(has('(4 CPUs)')).toBe(true)
+    expect(has('3 days')).toBe(true)
+    expect(has('17, 14.0 GB — theirs to clean')).toBe(true)
+    expect(has('myapp:0a2acf0')).toBe(true)
+    // the page suggests, it never removes: the commands are text, and only for this app's idle images
+    const pre = [...document.querySelectorAll('pre')].map((p) => p.textContent).join('\n')
+    expect(pre).toContain('docker rmi myapp:0a2acf0')
+    expect(pre).not.toContain('docker rmi myapp:eeb498c')
+    expect([...document.querySelectorAll('button')].map((b) => b.textContent)).not.toContain('docker rmi myapp:0a2acf0')
+  })
+
+  it('an older server without metrics: says which release brings it', async () => {
+    routes['metrics'] = () => json(reply(undefined, { ok: false, exitCode: 1, error: { v: 1, ts: '', seq: 1, type: 'error', code: 'usage', message: 'unknown command "metrics"' } as never }))
+    await start()
+    click('Server')
+    await until(() => has('has no metrics command'))
+    expect(has('@basaltkit/deploy 0.12')).toBe(true)
+  })
+})
+
+describe('a deploy that went on while the page was closed', () => {
+  const active = { runId: RUN, pid: 5100, command: 'run', actor: 'bob', startedAt: '2026-10-11T12:00:00.000Z', alive: true }
+
+  it('is watched again at once when the page opens', async () => {
+    routes['status'] = () => json(reply(status({ activeRun: active })))
+    routes['attach'] = () => new Response(`${JSON.stringify({ kind: 'state', state: 'ended', exitCode: 0 })}\n`)
+    await start()
+    await until(() => sent.some((s) => s.route === 'attach'), 'an attach')
+    expect(sent.find((s) => s.route === 'attach')?.body).toEqual({ target: 'staging', runId: RUN, fromSeq: 0 })
+    expect(app.screen).toBe('run')
+  })
+
+  it('a refusal because that run holds the lock offers to watch it', async () => {
+    routes['attach'] = () => new Response(`${JSON.stringify({ kind: 'state', state: 'ended', exitCode: 0 })}\n`)
+    await start()
+    const locked = reply(undefined, { ok: false, exitCode: 3, error: { v: 1, ts: '', seq: 1, type: 'error', code: 'locked', message: 'another deploy is running', holder: { pid: 5100, host: 'server-1', startedAt: '2026-10-11T12:00:00.000Z', actor: 'bob', command: 'run', runId: RUN } } as never })
+    main().append(problem(locked) as HTMLElement)
+    click('Watch that run')
+    await until(() => sent.some((s) => s.route === 'attach'), 'an attach')
+    expect(sent.find((s) => s.route === 'attach')?.body).toMatchObject({ runId: RUN })
+  })
+})

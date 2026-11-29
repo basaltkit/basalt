@@ -274,6 +274,35 @@ $ node node_modules/@basaltkit/deploy/dist/bin.js status
     pm2 acme-api: online (pid 4242, /srv/acme)
 ```
 
+### `metrics`: what the server has left {#metrics}
+
+`metrics` reads the disk, the memory, the load and what Docker keeps on the
+server. It only reads: no lock, so it is safe while a deploy runs. The UI's
+[Server screen](#ui-server) shows the same numbers.
+
+```console
+$ node node_modules/@basaltkit/deploy/dist/bin.js metrics
+
+==> acme — web-1
+    disk /: 96% used, 2.3 GB free of 48.0 GB (/srv/acme, /var/lib/docker)
+    memory: 3.1 GB available of 7.8 GB; swap 0.0 GB free of 0.0 GB
+    load: 0.52 0.71 0.80 on 4 CPU(s)
+    docker images: 19.2 GB (10.6 GB reclaimable)
+    docker build cache: 8.1 GB (0.0 GB reclaimable)
+    image acme:eeb498c: 0.9 GB (in use)
+    image acme:0a2acf0: 0.9 GB
+!!  [disk] / (/srv/acme, /var/lib/docker) is nearly full: 96% used, 2.3 GB free of 48.0 GB — a build would fail half-way, and the run log with it
+```
+
+It names this app's images only. Other applications' images on the same
+server are summed, never listed: removing them is up to those applications.
+`metrics` never removes anything.
+
+`plan` and `run` check the same disks before the build: they warn below 8 GB
+free or at 90 % used, and stop below 3 GB free or at 95 %. A build that runs out
+of disk half-way fails with Docker's least readable error, and the run log
+written meanwhile is cut mid-line. To deploy anyway, pass `--skip=disk`.
+
 ### `commits`: what changed {#commits}
 
 `commits` lists the commits between two releases, or what a rollback would take
@@ -335,7 +364,7 @@ command finishes first.
 | `3` | another deploy holds the lock; nothing was done |
 | `130` | stopped by a signal (a second signal ends the process at once: `130`/`129`/`143`) |
 
-Useful options: `--skip=fetch,backup,tls`, `--config=<file>`,
+Useful options: `--skip=fetch,backup,tls,disk`, `--config=<file>`,
 `--actor=<name>` (recorded with the release; default `$BASALT_DEPLOY_ACTOR`,
 else `$USER`). `--json` switches to machine mode: NDJSON events, used by the UI
 and by scripts. Machine mode also gives you detached runs:
@@ -480,7 +509,7 @@ branch).
 #### When the server's deploy is older {#older-deploy}
 
 The page uses features from recent `@basaltkit/deploy` versions: the commit
-lists (0.8.0) and the app's source (0.9.0). When the server runs an older one,
+lists (0.8.0), the app's source (0.9.0) and the [Server screen](#ui-server) (0.12.0). When the server runs an older one,
 the deploy version in the bar turns amber, and **Status** and **Check
 connection** say what is missing and how to update:
 
@@ -492,6 +521,20 @@ newest on npm. So, in the app's repository, run `pnpm add -D
 deploy still runs the old version, and its `pnpm install --frozen-lockfile`
 installs the new one. From the next command on, the server runs it. Nothing
 is blocked meanwhile: a missing feature is just not shown.
+
+### Server {#ui-server}
+
+**Server** runs [`metrics`](#metrics) on the server: the disks against the
+thresholds a deploy uses, memory and swap, the load, and Docker (images, build
+cache, volumes, this app's images and which ones run). It loads when you open
+the screen; choose **Refresh** to read it again.
+
+The page never removes anything. Under Docker it prints the commands that free
+space (`docker builder prune`, and `docker rmi` for this app's images that do not
+run) for you to run on the server. The deploy keeps the images of the last
+releases (`runtime.keepImages`) so a rollback needs no build: removing one makes
+that rollback rebuild. A server whose deploy is older than 0.12 says so, with
+the release that brings the command.
 
 ### Plan & deploy {#plan-and-deploy}
 
@@ -560,6 +603,10 @@ When it ends, the page shows the release, its URL and its migrations:
 - **From another session** (a new tab, after a restart of the UI, or from a
   colleague's terminal), **Status** shows the **Active run** with an
   **Attach** button, and the **Last run** with **Show its log**.
+- **Opening the UI while a deploy runs** (you closed its terminal, or the page)
+  watches that run again at once, from the start. **Run** offers it too, and a
+  plan or run refused because another deploy holds the lock has **Watch that
+  run**.
 - **Cancel…** asks the deploy to stop at the next step boundary before the
   migration. From the migration on, the deploy finishes first.
   **Cancel again (stop now)…** opens a second, separate confirmation: it ends
@@ -655,11 +702,17 @@ and in a run's log:
 | `[C9]` node is not on PATH / older than `engines.node` | The toolchain the deploy will call is missing or too old. | Set the target's `node` path, or install the Node `engines.node` asks for. |
 | `[C9]` pnpm is not on PATH, or another major than `packageManager` declares | | `corepack enable`. It then runs the declared version. |
 | `[C9]` pm2 / docker compose is not available to this user | | `npm i -g pm2` as the app user, then `pm2 startup`; for compose, check Docker and the user's `docker` group. |
+| `[disk]` … is nearly full / is getting full | Below 3 GB free (or at 95 %) a build would fail half-way; below 8 GB (or at 90 %) the next deploys may not fit. | Free space on the server: see [`metrics`](#metrics) or the [Server screen](#ui-server). `--skip=disk` deploys anyway. |
 
 A held commit (`run` refused with `held`) is not an error to fix: push a fix (the
 hold ends when the branch moves on), or use **Deploy anyway** (`--unhold`). An
 exit code `3` (`locked`) means another deploy is running. Its holder is on the
 Status page.
+
+`run log damaged at line N` when you watch a run means its log could not be
+replayed past that line. It is almost always a disk that filled up while the run
+was writing. The message says how the run ended (`the run ended with exit code
+…`), and **Status** has its release. Free space before the next deploy.
 
 ## Security: what the UI can and cannot do {#security}
 

@@ -22,6 +22,7 @@ import { VERSION } from './version.js'
 import { DeployLockedError } from './lock.js'
 import { envValues, parseEnv } from './dotenv.js'
 import { nodeHost, type Host } from './host.js'
+import { metrics } from './server-metrics.js'
 import { commitsCommand, envCommand, plan, refuseRoot, rollback, run, SKIPPABLE, status, type ProtocolHooks, type RunOptions, type Skippable } from './pipeline.js'
 
 export const USAGE = `basalt-deploy — deploy this Basalt app on this server (RFC 0006)
@@ -36,6 +37,8 @@ As the app user, in the checkout (node node_modules/@basaltkit/deploy/dist/bin.j
   env                the .env and the dedicated infra only (first setup)
   rollback [--to=<sha>]   back to the last healthy release (code only); holds the commit it left
   status             the last releases, the process, the lock
+  metrics            what the server has left: disk, memory, load, Docker's space;
+                     read-only (no lock), safe while a deploy runs
   commits --from=<sha> --to=<sha> | --rollback [--to=<sha>]
                      the commits between two releases, or what a rollback would take out
                      of production; read-only (no lock, no fetch)
@@ -67,7 +70,7 @@ Exit codes: 0 done · 1 failed (or refused) · 3 another deploy holds the lock �
   (a second signal ends the process at once: 130/129/143)
 
 Machine mode (RFC 0008): stdout carries NDJSON events only
-  --json[=1]          status, check, plan, run, env, rollback, commits, install-plan, attach, cancel
+  --json[=1]          status, metrics, check, plan, run, env, rollback, commits, install-plan, attach, cancel
   --answers=stdin     run/env: answer lines {"v":1,"type":"answer","id":"env.KEY","value":"…"} on stdin
   --answer-timeout=<s>  how long a prompt waits for its answer (1–3600, default 600)
   --detach            run/rollback: in their own session; returns the runId once the lock is held
@@ -133,7 +136,7 @@ function parse(argv: string[]): Flags {
   return { command, args, values, switches }
 }
 
-const COMMANDS = ['init', 'check', 'plan', 'run', 'env', 'rollback', 'status', 'commits', 'install-plan', 'vhost', 'install', 'bootstrap', 'attach', 'cancel', 'ui']
+const COMMANDS = ['init', 'check', 'plan', 'run', 'env', 'rollback', 'status', 'metrics', 'commits', 'install-plan', 'vhost', 'install', 'bootstrap', 'attach', 'cancel', 'ui']
 /** The commands that take the deploy lock, and so write a run log under --json. */
 const LOCKED = new Set(['run', 'env', 'rollback'])
 
@@ -573,6 +576,7 @@ async function session(flags: Flags, host: Host, cwd: string, reporter: Reporter
         if (detaching) return await detach(ctx, detachRequest('rollback'), reporter)
         return await rollback(ctx, flags.values.get('to'), options)
       case 'status': return await status(ctx)
+      case 'metrics': return await metrics(ctx)
       case 'commits': return await commitsCommand(ctx, commitsRequest(flags))
       case 'install-plan': return await writeInstallPlan(host, ctx, cwd, flags.values.get('out'))
       case 'vhost': return await printVhost(ctx, flags.values.get('port'))

@@ -195,7 +195,7 @@ describe('attach', () => {
 
   it('refuses a corrupt line, a seq gap, a link, a log others can read, a missing run, a malformed id', async () => {
     const cases: Array<[(h: FakeHost) => void, string, RegExp]> = [
-      [(h) => put(h, `${runLog([hello])}not json\n`), 'failed', /corrupt at line 2: not JSON/],
+      [(h) => put(h, `${runLog([hello])}not json\n`), 'failed', /damaged at line 2 \(not JSON\)/],
       [(h) => put(h, runLog([hello]) + line({ seq: 2, runId: RUN, type: 'done', exitCode: 0 })), 'failed', /seq 2 after 0/],
       [(h) => put(h, line({ seq: 0, runId: RUN, type: 'log', stream: 'child', level: 'info', text: 'x' })), 'failed', /malformed log/],
       [(h) => { h.dir(`${dir}/.basalt/runs`, 0o700); h.files.set(runLogPath(state(), RUN), { kind: 'symlink', target: '/etc/passwd' }) }, 'failed', /not a run log this deploy wrote/],
@@ -213,6 +213,24 @@ describe('attach', () => {
     }
     const bad = await runJson(['attach', '../../etc/passwd', '--json', CONFIG], host(), dir)
     expect(ofType(bad.events, 'error')[0]?.code).toBe('usage')
+  })
+
+  it('a log cut by a full disk: says what it most likely was, and how the run ended', async () => {
+    // What the 96 %-full server wrote: an event cut mid-line, the next ones lost, the error glued
+    // to the cut line once space came back, then `done` on a line of its own.
+    const cut = line({ seq: 2, runId: RUN, type: 'log', stream: 'child', level: 'warn', text: 'ERROR: failed to build: write /var/lib/containerd/ingest/07585e' }).slice(0, 120)
+    const glued = line({ seq: 8, runId: RUN, type: 'error', code: 'failed', message: 'docker build failed (exit 1)' })
+    const done = line({ seq: 9, runId: RUN, type: 'done', exitCode: 1, ts: '2026-11-29T10:15:27.796Z' })
+    const h = host()
+    put(h, runLog([hello, ...lockStep]).split('\n').slice(0, 2).join('\n') + '\n' + cut + glued + done)
+    const result = await runJson(['attach', RUN, '--json', CONFIG], h, dir)
+    expect(result.code).toBe(1)
+    const [error] = ofType(result.events, 'error')
+    expect(error).toMatchObject({ code: 'failed' })
+    expect(error!.message).toMatch(/run log damaged at line 3 \(not JSON\) — usually a disk that filled up/)
+    expect(error!.message).toContain('the run ended with exit code 1 at 2026-11-29T10:15:27.796Z')
+    // what was readable before the damage was still replayed
+    expect(ofType(result.events, 'event').length).toBeGreaterThanOrEqual(2)
   })
 
   it('--follow waits for the run to end; a run whose process is gone without done is run-vanished', async () => {

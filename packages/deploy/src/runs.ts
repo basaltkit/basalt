@@ -188,9 +188,9 @@ export async function attach(host: Host, stateDir: string, runId: string, option
       pending = pending.subarray(newline + 1)
       lineNo++
       const parsed = parseEvent(line)
-      if (!parsed.ok) throw new DeployError(`run log corrupt at line ${lineNo}: ${parsed.error}`, [], 'failed')
+      if (!parsed.ok) throw await damaged(host, path, lineNo, parsed.error)
       const event = parsed.value
-      if (expected !== undefined && event.seq !== expected) throw new DeployError(`run log corrupt at line ${lineNo}: seq ${event.seq} after ${expected - 1}`, [], 'failed')
+      if (expected !== undefined && event.seq !== expected) throw await damaged(host, path, lineNo, `seq ${event.seq} after ${expected - 1}`)
       if (expected === undefined && event.seq !== 0) throw new DeployError(`run log corrupt at line ${lineNo}: it starts at seq ${event.seq}`, [], 'failed')
       expected = event.seq + 1
       if (event.seq >= options.fromSeq) options.emit(event)
@@ -219,6 +219,28 @@ export async function attach(host: Host, stateDir: string, runId: string, option
     }
     await host.sleep(ATTACH_POLL_MS)
   }
+}
+
+/**
+ * A run log that cannot be replayed past a line. Almost always written while the disk was full:
+ * the write of one event is cut mid-line, the next ones are lost, and the first that fits once
+ * space comes back is glued to the cut line. The replay still stops there (raw text is never
+ * passed through), but the operator is told what it most likely was and how the run ended — its
+ * `done` is usually the last line, readable on its own.
+ */
+async function damaged(host: Host, path: string, lineNo: number, why: string): Promise<DeployError> {
+  let ending = 'the run may still be going: `basalt-deploy status` says'
+  try {
+    const head = await readRange(host, path, 0, 1)
+    const start = Math.max(0, head.size - TAIL)
+    const lines = Buffer.from((await readRange(host, path, start, TAIL)).data).toString('utf8').split('\n')
+    if (start > 0) lines.shift()
+    for (const line of lines.reverse()) {
+      const parsed = parseEvent(line)
+      if (parsed.ok && parsed.value.type === 'done') { ending = `the run ended with exit code ${parsed.value.exitCode} at ${parsed.value.ts}`; break }
+    }
+  } catch { /* the ending stays unknown */ }
+  return new DeployError(`run log damaged at line ${lineNo} (${why}) — usually a disk that filled up while the run was writing, so the events after it cannot be replayed; ${ending}`, [], 'failed')
 }
 
 /** The lock names this run, held by a live process on this host. */

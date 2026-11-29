@@ -283,6 +283,36 @@ $ node node_modules/@basaltkit/deploy/dist/bin.js status
     pm2 acme-api: online (pid 4242, /srv/acme)
 ```
 
+### `metrics`: o que resta no servidor {#metrics}
+
+O `metrics` lê o disco, a memória, a carga e o que o Docker guarda no servidor.
+Só lê: não usa o lock, por isso pode correr durante um deploy. O [ecrã
+Servidor](#ui-server) da interface mostra os mesmos números.
+
+```console
+$ node node_modules/@basaltkit/deploy/dist/bin.js metrics
+
+==> acme — web-1
+    disk /: 96% used, 2.3 GB free of 48.0 GB (/srv/acme, /var/lib/docker)
+    memory: 3.1 GB available of 7.8 GB; swap 0.0 GB free of 0.0 GB
+    load: 0.52 0.71 0.80 on 4 CPU(s)
+    docker images: 19.2 GB (10.6 GB reclaimable)
+    docker build cache: 8.1 GB (0.0 GB reclaimable)
+    image acme:eeb498c: 0.9 GB (in use)
+    image acme:0a2acf0: 0.9 GB
+!!  [disk] / (/srv/acme, /var/lib/docker) is nearly full: 96% used, 2.3 GB free of 48.0 GB — a build would fail half-way, and the run log with it
+```
+
+Só nomeia as imagens desta app. As imagens de outras aplicações no mesmo
+servidor aparecem somadas, nunca listadas: apagá-las cabe a essas aplicações.
+O `metrics` nunca apaga nada.
+
+O `plan` e o `run` verificam os mesmos discos antes do build: avisam abaixo de
+8 GB livres ou a partir de 90 % ocupado, e param abaixo de 3 GB livres ou a
+partir de 95 %. Um build que fica sem disco a meio falha com o erro menos
+legível do Docker, e o log da execução escrito entretanto fica cortado a meio
+de uma linha. Para fazer o deploy mesmo assim, passa `--skip=disk`.
+
 ### `commits`: o que mudou {#commits}
 
 O `commits` lista os commits entre duas releases, ou o que um rollback tiraria
@@ -346,7 +376,7 @@ comando termina primeiro.
 | `3` | outro deploy tem o lock; nada foi feito |
 | `130` | parado por um sinal (um segundo sinal termina o processo de imediato: `130`/`129`/`143`) |
 
-Opções úteis: `--skip=fetch,backup,tls`, `--config=<file>`,
+Opções úteis: `--skip=fetch,backup,tls,disk`, `--config=<file>`,
 `--actor=<name>` (registado com a release; por omissão `$BASALT_DEPLOY_ACTOR`,
 senão `$USER`). O `--json` muda para o modo máquina: eventos NDJSON, usados
 pela interface e por scripts. O modo máquina também permite execuções
@@ -496,7 +526,7 @@ ramo).
 #### Quando o deploy do servidor é mais antigo {#older-deploy}
 
 A página usa funcionalidades de versões recentes do `@basaltkit/deploy`: as
-listas de commits (0.8.0) e a origem da app (0.9.0). Quando o servidor corre
+listas de commits (0.8.0), a origem da app (0.9.0) e o [ecrã Servidor](#ui-server) (0.12.0). Quando o servidor corre
 uma mais antiga, a versão do deploy na barra fica em âmbar, e o **Status** e o
 **Check connection** dizem o que falta e como atualizar:
 
@@ -508,6 +538,20 @@ recente do npm. Por isso, no repositório da app, corre `pnpm add -D
 ainda corre a versão antiga, e o seu `pnpm install --frozen-lockfile` instala a
 nova. A partir do comando seguinte, o servidor já a usa. Entretanto nada fica
 bloqueado: uma funcionalidade em falta simplesmente não aparece.
+
+### Servidor {#ui-server}
+
+O **Server** corre o [`metrics`](#metrics) no servidor: os discos face aos
+limites que um deploy usa, a memória e a swap, a carga e o Docker (imagens, cache
+de build, volumes, as imagens desta app e quais estão a correr). Carrega quando
+abres o ecrã; escolhe **Refresh** para o ler outra vez.
+
+A página nunca apaga nada. No Docker, mostra os comandos que libertam espaço
+(`docker builder prune`, e `docker rmi` para as imagens desta app que não estão a
+correr), para os correres no servidor. O deploy guarda as imagens das últimas
+releases (`runtime.keepImages`) para um rollback não precisar de build: apagar
+uma faz esse rollback reconstruir. Um servidor com um deploy anterior à 0.12
+diz isso mesmo, com a versão que traz o comando.
 
 ### Plan & deploy {#plan-and-deploy}
 
@@ -580,6 +624,10 @@ No fim, a página mostra a release, o seu URL e as suas migrações:
 - **A partir de outra sessão** (um novo separador, depois de reiniciar a
   interface, ou a partir do terminal de um colega), o **Status** mostra a
   **Active run** com um botão **Attach**, e a **Last run** com **Show its log**.
+- **Abrir a interface com um deploy a correr** (fechaste o terminal dele, ou a
+  página) volta a acompanhar essa execução de imediato, desde o início. A
+  **Run** também a oferece, e um plano ou uma execução recusados porque outro
+  deploy tem o lock trazem **Watch that run**.
 - **Cancel…** pede ao deploy para parar na fronteira do passo seguinte antes da
   migração. A partir da migração, o deploy termina primeiro.
   **Cancel again (stop now)…** abre uma segunda confirmação, separada: termina
@@ -677,11 +725,18 @@ no log de uma execução:
 | `[C9]` node is not on PATH / older than `engines.node` | Falta a toolchain que o deploy vai chamar, ou é demasiado antiga. | Define o caminho do `node` do target, ou instala o Node que o `engines.node` pede. |
 | `[C9]` pnpm is not on PATH, ou outra major que não a declarada em `packageManager` | | `corepack enable`. Passa então a correr a versão declarada. |
 | `[C9]` pm2 / docker compose is not available to this user | | `npm i -g pm2` como utilizador da aplicação, depois `pm2 startup`; para o compose, verifica o Docker e o grupo `docker` do utilizador. |
+| `[disk]` … is nearly full / is getting full | Abaixo de 3 GB livres (ou a 95 %) um build falharia a meio; abaixo de 8 GB (ou a 90 %) os próximos deploys podem não caber. | Liberta espaço no servidor: vê o [`metrics`](#metrics) ou o [ecrã Servidor](#ui-server). O `--skip=disk` faz o deploy mesmo assim. |
 
 Um commit retido (`run` recusado com `held`) não é um erro a corrigir: faz
 push de uma correção (o hold termina quando o branch avança), ou usa **Deploy
 anyway** (`--unhold`). Um código de saída `3` (`locked`) significa que outro
 deploy está a correr. Quem o detém aparece na página Status.
+
+Um `run log damaged at line N` ao acompanhar uma execução quer dizer que o log
+dela não pôde ser reproduzido para além dessa linha. É quase sempre um disco que
+encheu enquanto a execução escrevia. A mensagem diz como a execução terminou
+(`the run ended with exit code …`), e o **Status** tem a release dela. Liberta
+espaço antes do próximo deploy.
 
 ## Segurança: o que a interface pode e não pode fazer {#security}
 

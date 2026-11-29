@@ -494,7 +494,7 @@ describe('human mode is unchanged', () => {
     expect(host.printed[0]).toBe('STEP acme — last 0 release(s)')
     const bad = new FakeHost()
     expect(await main(['run', '--skip=migrate', CONFIG], bad, dir)).toBe(1)
-    expect(bad.printed).toEqual(['ERROR --skip=migrate: only fetch, backup, tls can be skipped'])
+    expect(bad.printed).toEqual(['ERROR --skip=migrate: only fetch, backup, tls, disk can be skipped'])
   })
 })
 

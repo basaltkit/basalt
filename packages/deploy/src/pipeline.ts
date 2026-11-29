@@ -1,4 +1,5 @@
 import { tmpdir } from 'node:os'
+import { diskFindings } from './server-metrics.js'
 import { apachePreflight } from './apache.js'
 import { caddyPreflight } from './caddy.js'
 import { backupDatabase, backupDir, backupPlaceFindings, restoreCommand } from './backup.js'
@@ -30,8 +31,8 @@ import { describeSystem, packageStatus, systemFindings, type PackageStatus } fro
  * a failure at `release`/`health` rolls the code back and restarts it.
  */
 
-export type Skippable = 'fetch' | 'backup' | 'tls'
-export const SKIPPABLE: readonly Skippable[] = ['fetch', 'backup', 'tls']
+export type Skippable = 'fetch' | 'backup' | 'tls' | 'disk'
+export const SKIPPABLE: readonly Skippable[] = ['fetch', 'backup', 'tls', 'disk']
 
 export interface RunOptions {
   skip?: Skippable[]
@@ -235,6 +236,9 @@ export async function preflight(ctx: DeployContext, options: RunOptions = {}): P
   if (ctx.config.proxy?.kind === 'caddy') findings.push(...await caddyPreflight(ctx, port))
   if (!options.skip?.includes('tls')) findings.push(...await tlsFindings(ctx))
   findings.push(...await backupFindings(ctx, values, options))
+  // A build that runs out of disk half-way fails with Docker's least readable error, and the run
+  // log written meanwhile is cut mid-line: stop before it (`--skip=disk` to go on anyway).
+  if (!options.skip?.includes('disk')) findings.push(...await diskFindings(ctx))
   return { findings, port, values, ...(system ? { system } : {}) }
 }
 

@@ -220,6 +220,7 @@ As the app user, in the checkout (`node node_modules/@basaltkit/deploy/dist/bin.
 | `env` | the `.env` and the containers only |
 | `rollback [--to=<sha>]` | the last healthy release. Code only — the database keeps its migrations. Holds the commit it left. |
 | `status` | where the code comes from (remote, branch, address without credentials), the last releases (who, from where), the process, the deploy lock, a hold |
+| `metrics` | (0.12.0) what the server has left: the disks the deploy writes to (against the thresholds `plan`/`run` use), memory, load, and Docker's space with this app's images. Read-only: no lock, safe while a deploy runs. Never removes anything; other apps' images are summed, never named. |
 | `commits --from=<sha> --to=<sha>` | the commits between two releases. Read-only: no lock, no fetch. |
 | `commits --rollback [--to=<sha>]` | what `rollback` would take out of production, to the commit it would choose |
 | `install-plan [--out=<file>\|-]` | what `install` needs, as JSON (default `<state dir>/install-plan.json`, 0600), and the root command to run |
@@ -234,7 +235,7 @@ As root, with a copy of the tool root owns (`cd / && sudo -H npx --yes --package
 | `bootstrap --user=<name> --dir=<checkout> [--dry-run]` | a fresh server, once (above); `--dir` is required |
 | `install --plan=<file> --user=<name>` | once per server: the state directory, the proxy site, the env files' owner |
 
-Options: `--skip=fetch,backup,tls`, `--config=<file>`, `--overrides=<file>`,
+Options: `--skip=fetch,backup,tls,disk`, `--config=<file>`, `--overrides=<file>`,
 `--actor=<name>` (recorded with the release; default `$BASALT_DEPLOY_ACTOR`,
 else `$USER`), `run --unhold`, `--allow-root`, `--unsafe-tool`, and the
 machine-mode flags below (`--json`, `--answers=stdin`, `--answer-timeout`,
@@ -379,6 +380,7 @@ node node_modules/@basaltkit/deploy/dist/bin.js cancel 20261013T100000Z-5f2c9a1b
   first signal: when the run was already cancelled once, from any client, it
   is refused (`already-cancelled`) and nothing is signalled. A client that
   asked for the mild cancel never sends the immediate one by surprise.
+- `metrics --json` (0.12.0) reports `disks`, `memory`, `load`, `uptimeSeconds`, `docker` (space by type, containers, this app's images with `inUse`, other images summed) and the `findings` (`disk`, `memory`, `load`), with the disk `thresholds`.
 - `status --json` reports the lock, the active run and the last run, and (0.9.0) `source`: the config's remote and branch, and the remote's address as `host/path`, never with credentials, a query or a local path.
 - `--via=ui` records `via: "ui"` with the release; like `--actor`, it
   attributes, it does not authenticate.
@@ -575,6 +577,12 @@ checkout and the app's port.
   parent only root can enter), the preflight says so (`state-dir`) instead of
   falling back to the checkout in silence; `install` makes `/var/lib/basalt`
   0755 (each app's own directory below stays 0700).
+- A disk check (0.12.0) before the build, on the mounts the deploy writes to (the
+  checkout, its state, Docker's root): a warning below 8 GB free or at 90 %, an
+  error below 3 GB or at 95 % (`disk`). A build that runs out of disk half-way
+  fails with Docker's least readable error, and the run log written meanwhile is
+  cut mid-line; `attach` then says the log is damaged and how the run ended.
+  `--skip=disk` deploys anyway.
 - The node it runs on, first on `PATH` for everything it starts (`pnpm`,
   `node`, the app's scripts). With nvm, fnm or volta, a non-interactive shell
   (`ssh host cmd`, cron, the local UI) does not have them on `PATH`; starting
