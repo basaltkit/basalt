@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { diskFindings } from './server-metrics.js'
 import { apachePreflight } from './apache.js'
 import { caddyPreflight } from './caddy.js'
-import { backupDatabase, backupDir, backupPlaceFindings, restoreCommand } from './backup.js'
+import { backupDatabase, backupDir, backupPlaceFindings, restoreCommand, latestDump, offsiteCopy, restoreDrill, verifyDump } from './backup.js'
 import { lockfileFindings, tlsFindings, toolingFindings } from './checks.js'
 import { composeBuild, composeEnv, composeHealthy, composeOf, composePreflight, composeRelease, composeStatus, logFindings, pruneImages } from './compose.js'
 import { definedEntries, isBranchName, processName, REMOTE_NAME, vhostName } from './config.js'
@@ -15,7 +15,7 @@ import { applyInfra, describeInfra, dockerPostgres, maintainServices, planInfra,
 import { appRoleOf, describeServices, dumpContainer, dumpUrlKey, externalOf, externalPostgres, grantTenantSchemas } from './services.js'
 import { pm2List, pm2Preflight, pm2Release, resolvePort, pm2Retire, pm2StartColour } from './pm2.js'
 import { activeColour, colourName, currentSocket, listenEnv, other, proxiedSockets, requireSocketDir, socketDirProblem, socketPath, switchTo, zeroDowntime, type Colour } from './zero.js'
-import { sshKeyFingerprint } from './audit-log.js'
+import { appendAudit, sshKeyFingerprint } from './audit-log.js'
 import { applyOverride, checkOverride, commitFindings, confirmDeploy, timeFindings } from './policy.js'
 import { notifyQuietly, releasePayload } from './notify.js'
 import { clearHold, migrationNames, readHold, readReleases, recordRelease, rollbackTarget, writeHold, type Release } from './state.js'
@@ -768,8 +768,21 @@ async function runLocked(ctx: DeployContext, options: RunOptions): Promise<numbe
     await step(ctx, 'validate', () => validateStep(ctx, values))
     const backup = backupDecision(config, values, skip)
     if (backup.run) {
-      record.backup = await step(ctx, 'backup', () => backupDatabase(ctx, migrationValues(config, values, infra.hostUrls), infra, sha))
-      host.out.ok(record.backup)
+      const dumpValues = migrationValues(config, values, infra.hostUrls)
+      record.backup = await step(ctx, 'backup', async () => {
+        const file = await backupDatabase(ctx, dumpValues, infra, sha)
+        host.out.ok(file)
+        // A dump that does not read back protects nothing: stop before the migration (RFC 0011 F).
+        if (config.backup?.verify !== false) host.out.ok(await verifyDump(ctx, infra, dumpValues, file))
+        try {
+          const copied = await offsiteCopy(ctx, file)
+          if (copied) host.out.ok(copied)
+        } catch (error) {
+          if (config.backup?.offsite?.required === false) host.out.warn(`${(error as Error).message} (offsite.required: false — going on)`)
+          else throw error
+        }
+        return file
+      })
     } else {
       host.out.step('backup', 'backup')
       host.out.info(`skipped: ${backup.why}`)
@@ -1171,4 +1184,36 @@ export async function commitsCommand(ctx: DeployContext, request: { from: string
   }
   host.out.result?.('commits', result)
   return 0
+}
+
+/**
+ * `basalt-deploy restore-drill [--dump=<file>]` (RFC 0011 F): the newest dump
+ * (or the one named) restored into a scratch database beside the real one,
+ * its tables counted, the scratch database dropped. Under the deploy lock — a
+ * drill and a migration never overlap — and recorded in the audit log.
+ */
+export async function drill(ctx: DeployContext, dump: string | undefined, options: RunOptions = {}): Promise<number> {
+  return locked(ctx, 'restore-drill', options, false, async () => {
+    const { host } = ctx
+    const file = dump ?? await latestDump(ctx)
+    if (!file) throw new DeployError(`no dump in ${backupDir(ctx)} yet: a deploy that migrates takes one (or set backup.beforeMigrate: true)`)
+    if (dump !== undefined && (!dump.startsWith(backupDir(ctx) + '/') || !dump.endsWith('.dump') || dump.includes('/../'))) throw new DeployError(`--dump must be a .dump in ${backupDir(ctx)}`)
+    const values = envValues(await readEnv(ctx))
+    const infra = await planInfra(ctx, values)
+    const sha = (await host.exec('git', ['rev-parse', 'HEAD'], { cwd: ctx.dir })).stdout.trim()
+    host.out.step('restore drill', 'backup')
+    let outcome
+    try {
+      outcome = await restoreDrill(ctx, infra, migrationValues(ctx.config, values, infra.hostUrls), file)
+    } catch (error) {
+      await appendAudit(ctx, { at: host.now().toISOString(), kind: 'drill', sha, status: 'failed', actor: ctx.audit?.actor ?? '', user: host.env['USER'] ?? String(host.uid()), ...(ctx.audit?.via ? { via: ctx.audit.via } : {}), ...(ctx.audit?.key ? { key: ctx.audit.key } : {}), note: `${file}: ${(error as Error).message}` })
+      host.out.result?.('restore-drill', { dump: file, ok: false, error: (error as Error).message })
+      throw error
+    }
+    host.out.stepEnd?.('backup', 'ok', outcome.seconds * 1000)
+    host.out.ok(`${file} restores: ${outcome.tables} table(s) in ${outcome.seconds}s (scratch database ${outcome.database}, dropped)`)
+    await appendAudit(ctx, { at: host.now().toISOString(), kind: 'drill', sha, status: 'ok', actor: ctx.audit?.actor ?? '', user: host.env['USER'] ?? String(host.uid()), ...(ctx.audit?.via ? { via: ctx.audit.via } : {}), ...(ctx.audit?.key ? { key: ctx.audit.key } : {}), note: `${file}: ${outcome.tables} tables restored in ${outcome.seconds}s` })
+    host.out.result?.('restore-drill', { dump: file, ok: true, tables: outcome.tables, seconds: outcome.seconds })
+    return 0
+  })
 }

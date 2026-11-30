@@ -37,10 +37,10 @@ function stamps(now: Date): { amz: string; day: string } {
 }
 
 /** The SigV4 `Authorization` header and the headers it signs. Exported for the tests. */
-export function signedHeaders(target: S3Target, request: { method: string; url: URL; body: string; headers?: Record<string, string> }, now: Date): Record<string, string> {
+export function signedHeaders(target: S3Target, request: { method: string; url: URL; body: string; headers?: Record<string, string>; payloadHash?: string }, now: Date): Record<string, string> {
   const region = target.region ?? 'us-east-1'
   const { amz, day } = stamps(now)
-  const payload = hex(request.body)
+  const payload = request.payloadHash ?? hex(request.body)
   const headers: Record<string, string> = {
     host: request.url.host,
     'x-amz-content-sha256': payload,
@@ -162,4 +162,19 @@ export async function ensureBuckets(ctx: DeployContext, target: S3Target, bucket
     said.push(notes.length ? `${name} (${notes.join(', ')})` : name)
   }
   return `buckets: ${said.join(', ')}`
+}
+
+/**
+ * One object, its body streamed from a file (a dump: never in memory). The
+ * payload is signed as `UNSIGNED-PAYLOAD` — the request itself (method, path,
+ * headers, date) still is — so the file is read once, by the upload.
+ */
+export async function putObject(ctx: DeployContext, target: S3Target, bucket: string, key: string, file: string): Promise<void> {
+  let base = target.endpoint
+  while (base.endsWith('/')) base = base.slice(0, -1)
+  const url = new URL(`${base}/${bucket}/${key.split('/').map(encodeURIComponent).join('/')}`)
+  const headers = signedHeaders(target, { method: 'PUT', url, body: '', headers: { 'content-type': 'application/octet-stream' }, payloadHash: 'UNSIGNED-PAYLOAD' }, ctx.host.now())
+  const result = await ctx.host.httpRequest(url.toString(), { method: 'PUT', headers, bodyFile: file, timeoutMs: 600_000 })
+  if ('error' in result) throw new DeployError(`${target.label}: cannot reach ${url.origin} (${result.error})`)
+  if (result.status < 200 || result.status >= 300) throw refused(target, `uploading ${key}`, result)
 }

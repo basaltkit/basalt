@@ -406,7 +406,7 @@ export interface AuditEntry {
   v: 1
   seq: number
   at: string
-  kind: 'release' | 'hold'
+  kind: 'release' | 'hold' | 'drill'
   app: string
   sha: string
   previous?: string
@@ -435,6 +435,15 @@ export interface AuditResult {
   verified: { ok: boolean; lines: number; head?: string; brokenAt?: number; reason?: string }
 }
 
+/** `restore-drill` (0.13.0+): the dump restored into a scratch database, and what came back. */
+export interface DrillResult {
+  dump: string
+  ok: boolean
+  tables?: number
+  seconds?: number
+  error?: string
+}
+
 /** `notify` (0.13.0+): a test message to each target, and each one's answer. */
 export interface NotifyResult {
   targets: Array<{ name: string; ok: boolean; status?: number; error?: string }>
@@ -447,6 +456,7 @@ export interface ResultPayloads {
   metrics: MetricsResult
   notify: NotifyResult
   audit: AuditResult
+  'restore-drill': DrillResult
   check: CheckResult
   plan: PlanResult
   run: RunResult | DetachResult
