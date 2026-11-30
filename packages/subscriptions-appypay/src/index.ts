@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomInt, timingSafeEqual } from 'node:crypto'
 import {
   assertMinorUnits,
   requireWebhookSecret,
@@ -177,9 +177,8 @@ const ALPHANUMERIC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345
 
 /** A fresh `merchantTransactionId`: AppyPay refuses a reused one, so every charge — a retry too — gets its own. */
 function merchantTransactionId(): string {
-  const bytes = randomBytes(WIRE.merchantTransactionIdLength)
   let id = ''
-  for (const b of bytes) id += ALPHANUMERIC[b % ALPHANUMERIC.length]
+  for (let i = 0; i < WIRE.merchantTransactionIdLength; i++) id += ALPHANUMERIC[randomInt(ALPHANUMERIC.length)]
   return id
 }
 
@@ -220,7 +219,9 @@ export class AppyPayGateway implements PaymentGateway {
     if (Object.keys(this.methods).length === 0) {
       throw new Error('AppyPayGateway: options.paymentMethods needs at least one of express (GPO_…) or reference (REF_…)')
     }
-    this.baseUrl = (options.baseUrl ?? (options.sandbox ? SANDBOX : PROD)).replace(/\/+$/, '')
+    let baseUrl = options.baseUrl ?? (options.sandbox ? SANDBOX : PROD)
+    while (baseUrl.endsWith('/')) baseUrl = baseUrl.slice(0, -1)
+    this.baseUrl = baseUrl
     this.defaultMethod = options.defaultMethod ?? 'reference'
     this.asyncExpress = options.asyncExpress ?? false
     this.webhookSecret = options.webhookSecret
