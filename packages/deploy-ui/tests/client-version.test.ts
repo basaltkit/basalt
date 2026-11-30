@@ -66,11 +66,11 @@ describe('versions', () => {
   })
 
   it('what a server lacks, and the version that has it all', () => {
-    expect(FEATURES.map((f) => f.since)).toEqual(['0.8.0', '0.9.0', '0.12.0', '0.13.0'])
+    expect(FEATURES.map((f) => f.since)).toEqual(['0.8.0', '0.9.0', '0.12.0', '0.13.0', '0.13.0'])
     expect(behind('0.7.0')).toEqual({ needed: '0.13.0', missing: FEATURES })
-    expect(behind('0.8.0')).toEqual({ needed: '0.13.0', missing: [FEATURES[1], FEATURES[2], FEATURES[3]] })
-    expect(behind('0.11.0')).toEqual({ needed: '0.13.0', missing: [FEATURES[2], FEATURES[3]] })
-    expect(behind('0.12.0')).toEqual({ needed: '0.13.0', missing: [FEATURES[3]] })
+    expect(behind('0.8.0')).toEqual({ needed: '0.13.0', missing: FEATURES.slice(1) })
+    expect(behind('0.11.0')).toEqual({ needed: '0.13.0', missing: FEATURES.slice(2) })
+    expect(behind('0.12.0')).toEqual({ needed: '0.13.0', missing: FEATURES.slice(3) })
     expect(behind('0.13.0-rc.1')?.needed).toBe('0.13.0')
     for (const current of ['0.13.0', '0.13.3', '1.0.0']) expect(behind(current), current).toBeUndefined()
     for (const junk of [undefined, 7, '<img src=x>', 'latest']) expect(behind(junk), String(junk)).toBeUndefined()
@@ -84,7 +84,7 @@ describe('versions', () => {
     expect(notice.textContent).toContain('that deploy still runs 0.7.0 and installs 0.13.0; the next one runs it')
     expect(notice.getAttribute('role')).toBe('status')
     setLocale('pt')
-    expect(driftBanner('0.8.0')?.textContent).toContain('Indisponível até ser actualizado: a origem git da app na barra do destino (0.9.0), o ecrã Servidor (0.12.0), políticas de deploy: confirmação e overrides (0.13.0).')
+    expect(driftBanner('0.8.0')?.textContent).toContain('Indisponível até ser actualizado: a origem git da app na barra do destino (0.9.0), o ecrã Servidor (0.12.0), políticas de deploy: confirmação e overrides (0.13.0), o ecrã Entrega: métricas DORA e o log de auditoria (0.13.0).')
     expect(driftBanner('0.13.0')).toBeNull()
   })
 

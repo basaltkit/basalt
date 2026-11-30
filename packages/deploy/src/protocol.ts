@@ -61,6 +61,10 @@ export interface Release {
   override?: string
   /** The SSH key that opened the session, `SHA256:…` (0.13.0; needs `ExposeAuthInfo yes` in sshd). */
   key?: string
+  /** What recorded it (0.13.0): a `run`, or a manual `rollback`. Older records have none. */
+  action?: 'run' | 'rollback'
+  /** `run` (0.13.0): the commits it brought, and the median time from their commit to this release. */
+  lead?: { commits: number; medianSeconds: number }
 }
 
 /**
@@ -412,6 +416,8 @@ export interface AuditEntry {
   key?: string
   override?: string
   note?: string
+  action?: 'run' | 'rollback'
+  lead?: { commits: number; medianSeconds: number }
   /** SHA-256 of the line before (64 zeros for the first). */
   prev: string
   /** SHA-256 of this entry without `hash`: an edit to any line shows. */

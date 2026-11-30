@@ -8,6 +8,7 @@ const PATHS = {
   status: 'M3 12h4l3-8 4 16 3-8h4',
   plan: 'M12 15V3M7 8l5-5 5 5M5 21h14',
   history: 'M3 12a9 9 0 1 0 2.6-6.4L3 8M3 3v5h5M12 7v5l3 2',
+  delivery: 'M4 20V11M10 20V5M16 20v-6M2 20h20',
   run: 'M4 17l6-5-6-5M12 19h8',
   targets: 'M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01',
   lock: 'M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4',

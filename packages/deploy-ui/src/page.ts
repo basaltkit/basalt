@@ -249,6 +249,10 @@ dl { margin: 0; }
 .kv-row:first-child { border-top: 0; padding-top: 0; }
 .kv-row:last-child { padding-bottom: 0; }
 .metric + .metric { margin-top: var(--sp-4); padding-top: var(--sp-4); border-top: 1px solid var(--border); }
+.metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--sp-4); }
+.metrics-grid > * + * { margin-top: 0; }
+.metrics-grid .metric + .metric { margin-top: 0; padding-top: 0; border-top: 0; }
+.metrics-grid .lead strong { font-size: 24px; }
 .metric meter { display: block; width: 100%; height: 10px; margin: var(--sp-2) 0 var(--sp-3); }
 .kv dt { color: var(--muted); font-size: var(--fs-md); }
 .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }

@@ -729,7 +729,9 @@ async function runLocked(ctx: DeployContext, options: RunOptions): Promise<numbe
   const sha = await git(ctx, ['rev-parse', 'HEAD'])
   host.out.info(sha === previous ? `already at ${sha.slice(0, 7)}` : `${previous.slice(0, 7)} → ${sha.slice(0, 7)}`)
   const applied = sha === previous ? [] : migrationNames((await git(ctx, ['diff', '--name-only', previous, sha])).split('\n'))
-  const record: Release = { sha, previous, at: host.now().toISOString(), user: host.env['USER'] ?? String(host.uid()), status: 'failed', migrations: applied, ...(options.override ? { override: options.override.trim() } : {}) }
+  const record: Release = { sha, previous, at: host.now().toISOString(), user: host.env['USER'] ?? String(host.uid()), status: 'failed', migrations: applied, action: 'run', ...(options.override ? { override: options.override.trim() } : {}) }
+  const lead = sha === previous ? undefined : await leadTime(ctx, previous, sha)
+  if (lead) record.lead = lead
   const { status: _status, ...starting } = releasePayload(ctx, { ...ctx.audit, ...record })
   await notifyQuietly(ctx, { ...starting, event: 'started' })
   /** The payload, once the release is recorded (RFC 0008 §4.3). */
@@ -801,7 +803,8 @@ async function runLocked(ctx: DeployContext, options: RunOptions): Promise<numbe
     await recordRelease(ctx, record)
     if (!back.ok) {
       // The previous commit does not answer either: never a rollback target again.
-      await recordRelease(ctx, { ...record, sha: previous, previous: sha, at: host.now().toISOString(), status: 'rollback-unhealthy', migrations: [], note: back.why })
+      const { lead: _lead, ...rest } = record
+      await recordRelease(ctx, { ...rest, sha: previous, previous: sha, at: host.now().toISOString(), status: 'rollback-unhealthy', migrations: [], action: 'rollback', note: back.why })
     }
     result()
     return 1
@@ -867,6 +870,18 @@ function runResult(record: Release, heldOverride: boolean, url?: string): RunRes
   }
 }
 
+/** DORA's lead time for changes: from each commit this run brings to now (the median), at most 500 commits. */
+async function leadTime(ctx: DeployContext, previous: string, sha: string): Promise<Release['lead']> {
+  const log = await ctx.host.exec('git', ['log', '--format=%ct', '--max-count=500', `${previous}..${sha}`], { cwd: ctx.dir })
+  if (log.code !== 0) return undefined
+  const now = Math.floor(ctx.host.now().getTime() / 1000)
+  const ages = log.stdout.split('\n').map(Number).filter((t) => Number.isFinite(t) && t > 0).map((t) => Math.max(0, now - t)).sort((a, b) => a - b)
+  if (ages.length === 0) return undefined
+  const mid = Math.floor(ages.length / 2)
+  const median = ages.length % 2 ? ages[mid] as number : Math.round(((ages[mid - 1] as number) + (ages[mid] as number)) / 2)
+  return { commits: ages.length, medianSeconds: median }
+}
+
 /** `run` will not redeploy the commit a manual rollback left, unless asked to (`--unhold`). True when it was held and deployed anyway. */
 async function refuseHeld(ctx: DeployContext, incoming: string, options: RunOptions): Promise<boolean> {
   const hold = await readHold(ctx)
@@ -925,7 +940,7 @@ async function rollbackLocked(ctx: DeployContext, to: string | undefined, option
   const at = ctx.host.now().toISOString()
   const note = `manual rollback from ${current.slice(0, 7)}`
   await recordRelease(ctx, {
-    sha: target, previous: current, at, user: ctx.host.env['USER'] ?? '', migrations: [],
+    sha: target, previous: current, at, user: ctx.host.env['USER'] ?? '', migrations: [], action: 'rollback',
     status: back.ok ? 'ok' : 'rollback-unhealthy',
     note: back.ok ? note : `${note}; ${target.slice(0, 7)} does not answer either: ${back.why}`,
   })
