@@ -424,7 +424,7 @@ pm2 transforma o `listen(PORT)` da app num listen no socket da cor.
 Passar uma app existente leva três passos, sem corte:
 
 1. Põe `zeroDowntime: true`. Corre o `install-plan` e o comando de root: o
-   install cria `/run/basalt/<app>` (2750, o utilizador da app, o grupo do proxy,
+   install cria `/run/basalt/<app>` (2770, o utilizador da app, o grupo do proxy,
    declarado ao `systemd-tmpfiles`) e deixa o proxy na porta.
 2. Faz deploy. O proxy ainda aponta para a porta TCP, por isso o processo actual
    continua a servir; a nova release arranca no seu socket.
@@ -441,10 +441,11 @@ não publicam porta, montam `/run/basalt/<app>`, e recebem o preload no
 `NODE_OPTIONS` (depois do que a imagem já define). Os outros serviços arrancam
 com `--no-deps`, por isso nada recria a cor que está a servir. O teu serviço
 upstream fica como está: mantém a porta TCP durante a passagem, e pára quando o
-proxy aponta para o socket. O serviço upstream não pode definir
-`container_name`, e o seu processo tem de conseguir criar o socket em
-`/run/basalt/<app>`: corre-o como root no Docker rootless, ou como um
-utilizador que possa escrever aí.
+proxy aponta para o socket. Dentro do contentor de cada cor, a porta da app
+continua também aberta, por isso os healthchecks do contentor e as chamadas a
+`<serviço>:<porta>` continuam a funcionar. Uma imagem que corre com o seu próprio
+utilizador (`USER app`) recebe o grupo do diretório dos sockets (`group_add`) para
+criar o seu socket. O serviço upstream não pode definir `container_name`.
 
 ### `rollback` e holds {#rollback}
 

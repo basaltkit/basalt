@@ -332,6 +332,9 @@ export async function writeZeroOverride(ctx: DeployContext, sha: string): Promis
   // Compose interpolates `$` in the file: a literal one is `$$`.
   const options = (own ? `${own} ${LISTEN_PRELOAD}` : LISTEN_PRELOAD).replaceAll('$', '$$$$')
   const dir = socketDir(ctx.config.app)
+  // The directory's group (the proxy's, set by install): an image that runs as its own user
+  // (`USER app`, rootful Docker) gets it as a supplementary group, and so can create its socket there.
+  const group = (await ctx.host.stat(dir))?.gid
   const colours = (['blue', 'green'] as const).map((colour) => [
     `  ${colourService(ctx, colour)}:`,
     `    extends: { file: ${yaml(join(ctx.dir, rt.file))}, service: ${yaml(rt.upstream.service)} }`,
@@ -340,8 +343,11 @@ export async function writeZeroOverride(ctx: DeployContext, sha: string): Promis
     `      BASALT_LISTEN_SOCKET: ${yaml(socketPath(ctx.config.app, colour))}`,
     `      BASALT_LISTEN_PORT: ${yaml(String(target))}`,
     `      NODE_OPTIONS: ${yaml(options)}`,
+    // One container per colour: the app's port stays open inside it too (healthchecks, `<service>:<port>`).
+    '      BASALT_LISTEN_KEEP_PORT: "1"',
     '    volumes:',
     `      - ${yaml(`${dir}:${dir}`)}`,
+    ...(group !== undefined ? ['    group_add:', `      - ${yaml(String(group))}`] : []),
   ].join('\n'))
   const text = `# Written by basalt-deploy for "${ctx.config.app}" (RFC 0012): the two colours of ${rt.upstream.service}. Rewritten on every release.\nservices:\n${colours.join('\n')}\n`
   await ctx.host.mkdir(ctx.stateDir, 0o700)

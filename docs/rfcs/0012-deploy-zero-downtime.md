@@ -41,11 +41,11 @@ Apache / Caddy ──▶ /run/basalt/<app>/current.sock ──symlink──▶ b
   back first — a rollback in one `rename`.
 - **No app change.** The preload the deploy already gives pm2 processes
   (`NODE_OPTIONS`, RFC 0007 `loadEnv`) turns the app's `listen(PORT)` into a
-  `listen('/run/basalt/<app>/<colour>.sock')`, makes the socket `0666` (its 2750 directory is the gate), and,
+  `listen('/run/basalt/<app>/<colour>.sock')`, makes the socket `0666` (its 2770 directory is the gate), and,
   when `current.sock` is missing (after a reboot: `/run` is a tmpfs), points it
   at itself.
 - **Permissions.** Install writes `/etc/tmpfiles.d/basalt-<app>.conf`:
-  `d /run/basalt/<app> 2750 <user> <proxy group>` (`www-data` for Apache,
+  `d /run/basalt/<app> 2770 <user> <proxy group>` (`www-data` for Apache,
   `caddy` for Caddy). The app user creates the sockets; the setgid directory
   gives them the proxy's group; the proxy can connect and nothing else can.
 
@@ -91,3 +91,7 @@ by hand at step 3; `basalt-deploy vhost` prints them.
   pm2) and makes the socket `0666`: the container may run as root while the
   deploy, as the app user, checks the socket.
 - Refused in preflight: `container_name` on the upstream service.
+- 0.13.1, from the first real app (Mukanda: a TCP healthcheck, `USER mukanda`
+  on rootful Docker): each colour also keeps the app's port open inside its
+  own container (`BASALT_LISTEN_KEEP_PORT`, no clash between containers), and
+  gets the socket directory's group (`group_add`); the directory is 2770.

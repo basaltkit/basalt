@@ -135,7 +135,7 @@ const PRELOAD_SOURCE = [
  * colour's socket — the first listen on that port only, wherever
  * `BASALT_LISTEN_SOCKET` is set (a pm2 process, or a compose colour). The
  * stale socket of an earlier run is removed first; the new one is made 0666:
- * the gate is its directory (2750: the app user, the proxy's group), which
+ * the gate is its directory (2770: the app user, the proxy's group), which
  * also lets the deploy check a container's socket whoever the container runs
  * as. `current.sock` is pointed at it when missing (after a reboot, /run is
  * empty again).
@@ -150,6 +150,10 @@ const LISTEN_SOURCE = [
   'if(taken||Number(port)!==lport)return listen.apply(this,args);',
   'taken=true;try{fs.unlinkSync(sock)}catch{}',
   "const done=args.find((x)=>typeof x==='function');",
+  // BASALT_LISTEN_KEEP_PORT (compose: one container per colour, no clash): the port stays open
+  // too, handing its connections to the same server — container healthchecks and `api:3000` keep working.
+  "if(process.env.BASALT_LISTEN_KEEP_PORT==='1'){const host=a!==null&&typeof a==='object'?a.host:typeof args[1]==='string'?args[1]:undefined;",
+  "const server=this;net.createServer((c)=>server.emit('connection',c)).listen(lport,host)}",
   "this.once('listening',()=>{try{fs.chmodSync(sock,0o666)}catch{}",
   "const cur=path.join(path.dirname(sock),'current.sock');try{fs.lstatSync(cur)}catch{try{fs.symlinkSync(path.basename(sock),cur)}catch{}}});",
   'return done?listen.call(this,{path:sock},done):listen.call(this,{path:sock});',

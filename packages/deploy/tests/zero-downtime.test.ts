@@ -153,7 +153,7 @@ describe('install', () => {
     const host = rootHost()
     expect(await install(host, plan, 'deploy')).toBe(0)
     expect(host.file('/etc/apache2/sites-available/acme.conf')).toContain('ProxyPass /api/ http://127.0.0.1:3002/')
-    expect(host.file('/etc/tmpfiles.d/basalt-acme.conf')).toContain('d /run/basalt/acme 2750 deploy www-data -')
+    expect(host.file('/etc/tmpfiles.d/basalt-acme.conf')).toContain('d /run/basalt/acme 2770 deploy www-data -')
     expect(host.commands('systemd-tmpfiles')).toEqual(['systemd-tmpfiles --create /etc/tmpfiles.d/basalt-acme.conf'])
     expect(host.transcript).toContain('the proxy keeps the TCP port for now')
   })
@@ -177,7 +177,7 @@ describe('install, once a release listens on the socket', () => {
 })
 
 describe('the preload, for real', () => {
-  it('turns listen(PORT) into the colour socket (0666, inside the 2750 directory), and points current.sock at it when missing', async () => {
+  it('turns listen(PORT) into the colour socket (0666, inside the 2770 directory), and points current.sock at it when missing', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'bz-'))
     const app = join(dir, 'app.mjs')
     await writeFile(app, "import http from 'node:http'\nhttp.createServer((q, r) => r.end('ok ' + q.url)).listen(Number(process.env.PORT), '127.0.0.1', () => console.log('listening'))\n")

@@ -412,7 +412,7 @@ turns the app's `listen(PORT)` into a listen on the colour's socket.
 Moving an existing app over takes three steps, with no gap:
 
 1. Set `zeroDowntime: true`. Run `install-plan` and the root command: install
-   creates `/run/basalt/<app>` (2750, the app user, the proxy's group, declared to
+   creates `/run/basalt/<app>` (2770, the app user, the proxy's group, declared to
    `systemd-tmpfiles`) and leaves the proxy on the port.
 2. Deploy. The proxy still targets the TCP port, so the current process keeps
    serving; the new release starts on its socket.
@@ -430,10 +430,11 @@ they publish no port, mount `/run/basalt/<app>`, and get the preload in
 `NODE_OPTIONS` (after any the image already sets). The other services are
 started with `--no-deps`, so nothing recreates the colour that serves. Your
 upstream service is left as it is: it keeps the TCP port during the move, then
-stops once the proxy targets the socket. The upstream service must not set
-`container_name`, and its process must be able to create its socket in
-`/run/basalt/<app>`: run it as root in rootless Docker, or as a user that can
-write there.
+stops once the proxy targets the socket. Inside each colour's container the app's
+port stays open too, so container healthchecks and calls to `<service>:<port>`
+keep working. An image that runs as its own user (`USER app`) gets the socket
+directory's group (`group_add`) to create its socket. The upstream service must
+not set `container_name`.
 
 ### `rollback` and holds {#rollback}
 
