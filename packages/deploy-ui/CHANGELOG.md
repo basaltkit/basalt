@@ -1,5 +1,26 @@
 # @basaltkit/deploy-ui
 
+## 0.7.0
+
+### Minor Changes
+
+- fc36287: Two-person approval on the Plan screen (deploy 0.13+): request approval with a note, approve someone else's request, and Deploy waits for an approved request. The request id and note are validated again before the ssh command is built.
+- 37e6fb4: The **Delivery** screen (deploy 0.13+): the four DORA metrics over 30 or 90 days with their 2023 tiers, whether the audit log's chain holds, the latest entries (who, SSH key, policy overrides) and a CSV download — computed on the page from `basalt-deploy audit`, nothing stored on the server.
+- b05221e: Fleets (RFC 0013): `fleets` in the targets file group targets of one app; the Fleet screen plans every server first (nothing is deployed unless every plan is clean, asks nothing and has its approval), then runs `run --detach` batch by batch, follows each run to its exit code and stops at the first failure. Renaming or removing a target keeps the fleets consistent.
+- c06ae8d: Deploy policies (deploy 0.13+): when only the policy blocks a plan, a reason field lets the run through as `--override`; a plan that asks for confirmation makes the deploy dialog ask for the app name, sent as `--yes`. Both are validated again before the ssh command is built.
+
+### Patch Changes
+
+- Updated dependencies [fc36287]
+- Updated dependencies [9719460]
+- Updated dependencies [23bdfb5]
+- Updated dependencies [37e6fb4]
+- Updated dependencies [7e610d9]
+- Updated dependencies [c06ae8d]
+- Updated dependencies [15e1198]
+- Updated dependencies [ca217f4]
+  - @basaltkit/deploy@0.13.0
+
 ## 0.6.0
 
 ### Minor Changes
