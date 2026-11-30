@@ -274,6 +274,23 @@ $ node node_modules/@basaltkit/deploy/dist/bin.js status
     pm2 acme-api: online (pid 4242, /srv/acme)
 ```
 
+### `audit`: the audit log {#audit}
+
+`audit` lists the last entries of `<state dir>/audit.log`: every release and
+hold, with who, from where, which SSH key and any policy override. It takes no
+lock.
+
+```console
+$ node node_modules/@basaltkit/deploy/dist/bin.js audit --verify
+    ok audit log intact: 214 entries chained, head 3f9a1c0e5b7d2a48 (compare with the chain= of the last syslog line), /var/lib/basalt/acme/audit.log
+$ node node_modules/@basaltkit/deploy/dist/bin.js audit --format=csv --since=2026-01-01 > deploys-2026.csv
+```
+
+`--verify` walks the chain and exits 1 at the first broken line, naming it.
+`--format=csv` or `--format=json` writes every entry to stdout, for an auditor or
+a spreadsheet. CSV cells that a spreadsheet would run as a formula are quoted as
+text. `--since=<date>` keeps the entries from that date.
+
 ### `notify`: test the notifications {#notify}
 
 `notify` sends a test message to every [`notify`](/guide/deploy-config#notify)

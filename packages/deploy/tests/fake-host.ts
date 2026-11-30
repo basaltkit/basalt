@@ -207,6 +207,9 @@ export class FakeHost implements Host {
   pid() { return this.processId }
   hostname() { return this.name }
   processAlive(pid: number) { return this.alive.has(pid) }
+  async appendFile(path: string, content: string, mode: number) {
+    this.put(path, (this.file(path) ?? '') + content, this.mode(path) ?? mode)
+  }
   async createExclusive(path: string, content: string, mode: number) {
     if (this.files.has(path)) return false
     this.put(path, content, mode)

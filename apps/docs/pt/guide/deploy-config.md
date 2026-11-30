@@ -608,6 +608,21 @@ Cada registo de release já diz quem a fez (`--actor` ou `$USER`), de onde
 (`$SSH_CONNECTION`) e como. O `audit: { syslog: true }` envia também uma linha
 por release para o log do sistema (`logger -t basalt-deploy`).
 
+Desde a 0.13.0 acontecem mais duas coisas, sem configuração:
+
+- **A chave SSH que fez o deploy.** Com `ExposeAuthInfo yes` no
+  `/etc/ssh/sshd_config` (e depois `systemctl reload ssh`), o sshd diz à sessão
+  que chave a abriu. O deploy regista a impressão digital dessa chave
+  (`SHA256:…`, o que o `ssh-keygen -lf` mostra) como `key` da release. O `actor`
+  declarado atribui; a chave identifica.
+- **`<state dir>/audit.log`** guarda todas as releases e todos os holds, para
+  sempre (o `releases.json` guarda as últimas 100). Cada linha leva o seu próprio
+  SHA-256 e o da linha anterior, por isso uma linha editada, removida ou fora de
+  ordem nota-se. O [`audit --verify`](/pt/guide/deploy#audit) diz qual é a
+  primeira. Com `syslog: true`, cada linha do syslog acaba em `chain=<16 hex>`,
+  a cabeça do log nesse momento: quem consiga reescrever o log inteiro no
+  servidor continua sem conseguir reescrever o que o syslog já enviou para fora.
+
 ## Substituições por servidor: `/etc/basalt/<app>.json` {#overrides}
 
 O que só é verdade num servidor, e por isso não pode ir para o repositório, fica

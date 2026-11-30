@@ -59,6 +59,8 @@ export interface Release {
   via?: string
   /** `--override=<reason>`: the policies this release went through anyway (0.13.0). */
   override?: string
+  /** The SSH key that opened the session, `SHA256:…` (0.13.0; needs `ExposeAuthInfo yes` in sshd). */
+  key?: string
 }
 
 /**
@@ -393,6 +395,38 @@ export interface MetricsResult {
   thresholds: { disk: { error: { freeBytes: number; usedPercent: number }; warning: { freeBytes: number; usedPercent: number } } }
   findings: Finding[]
 }
+/** One line of `<stateDir>/audit.log` (0.13.0): chained by `prev`, the SHA-256 of the line before. */
+export interface AuditEntry {
+  v: 1
+  seq: number
+  at: string
+  kind: 'release' | 'hold'
+  app: string
+  sha: string
+  previous?: string
+  status?: Release['status']
+  actor?: string
+  user?: string
+  via?: string
+  client?: string
+  key?: string
+  override?: string
+  note?: string
+  /** SHA-256 of the line before (64 zeros for the first). */
+  prev: string
+  /** SHA-256 of this entry without `hash`: an edit to any line shows. */
+  hash?: string
+}
+
+/** `audit` (0.13.0+): the log's entries (the last 500) and whether its chain holds. */
+export interface AuditResult {
+  path: string
+  entries: AuditEntry[]
+  total: number
+  /** `head`: the last line's hash — what the syslog line's `chain=` anchors off the server. */
+  verified: { ok: boolean; lines: number; head?: string; brokenAt?: number; reason?: string }
+}
+
 /** `notify` (0.13.0+): a test message to each target, and each one's answer. */
 export interface NotifyResult {
   targets: Array<{ name: string; ok: boolean; status?: number; error?: string }>
@@ -404,6 +438,7 @@ export interface ResultPayloads {
   status: StatusResult
   metrics: MetricsResult
   notify: NotifyResult
+  audit: AuditResult
   check: CheckResult
   plan: PlanResult
   run: RunResult | DetachResult

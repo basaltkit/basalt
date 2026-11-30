@@ -218,3 +218,25 @@ describe('exec limits (the commit lists: a git that hangs or prints too much)', 
     expect(result).toMatchObject({ code: 0, stdout: 'é'.repeat(100_000) })
   })
 })
+
+describe('nodeHost.appendFile', () => {
+  it('creates with the mode, appends after, and never follows a symlink', async () => {
+    const { symlink } = await import('node:fs/promises')
+    const dir = await mkdtemp(join(tmpdir(), 'basalt-append-'))
+    try {
+      const host = nodeHost({ step: () => {}, info: () => {}, ok: () => {}, warn: () => {}, error: () => {} })
+      const file = join(dir, 'audit.log')
+      await host.appendFile(file, 'one\n', 0o600)
+      await host.appendFile(file, 'two\n', 0o600)
+      expect(await readFile(file, 'utf8')).toBe('one\ntwo\n')
+      expect((await stat(file)).mode & 0o777).toBe(0o600)
+      const target = join(dir, 'elsewhere')
+      await writeFile(target, 'keep\n')
+      await symlink(target, join(dir, 'link.log'))
+      await expect(host.appendFile(join(dir, 'link.log'), 'x\n', 0o600)).rejects.toThrow()
+      expect(await readFile(target, 'utf8')).toBe('keep\n')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})

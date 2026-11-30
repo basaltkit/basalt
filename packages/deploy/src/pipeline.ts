@@ -13,6 +13,7 @@ import { envValues } from './dotenv.js'
 import { applyInfra, describeInfra, dockerPostgres, maintainServices, planInfra, type InfraPlan } from './infra.js'
 import { appRoleOf, describeServices, dumpContainer, dumpUrlKey, externalOf, externalPostgres, grantTenantSchemas } from './services.js'
 import { pm2List, pm2Preflight, pm2Release, resolvePort } from './pm2.js'
+import { sshKeyFingerprint } from './audit-log.js'
 import { applyOverride, checkOverride, commitFindings, confirmDeploy, timeFindings } from './policy.js'
 import { notifyQuietly, releasePayload } from './notify.js'
 import { clearHold, migrationNames, readHold, readReleases, recordRelease, rollbackTarget, writeHold, type Release } from './state.js'
@@ -147,6 +148,8 @@ async function stepped<T>(ctx: DeployContext, id: StepId, run: () => Promise<T>,
 async function locked<T>(ctx: DeployContext, command: string, options: RunOptions, abortable: boolean, body: () => Promise<T>): Promise<T> {
   refuseRoot(ctx.host, command, options.allowRoot)
   const audit = auditOf(ctx.host, options.actor, options.via)
+  const key = await sshKeyFingerprint(ctx.host)
+  if (key) audit.key = key
   await options.protocol?.beforeLock?.()
   const take = () => acquireLock(ctx.host, ctx.stateDir, command, audit.actor, options.protocol?.runId)
   // A program sees the wait for the lock as a step; the terminal's text is unchanged.

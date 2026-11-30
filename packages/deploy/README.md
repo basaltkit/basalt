@@ -221,6 +221,7 @@ As the app user, in the checkout (`node node_modules/@basaltkit/deploy/dist/bin.
 | `rollback [--to=<sha>]` | the last healthy release. Code only — the database keeps its migrations. Holds the commit it left. |
 | `status` | where the code comes from (remote, branch, address without credentials), the last releases (who, from where), the process, the deploy lock, a hold |
 | `metrics` | (0.12.0) what the server has left: the disks the deploy writes to (against the thresholds `plan`/`run` use), memory, load, and Docker's space with this app's images. Read-only: no lock, safe while a deploy runs. Never removes anything; other apps' images are summed, never named. |
+| `audit [--verify] [--format=csv\|json] [--since=<date>]` | (0.13.0) the audit log: every release and hold, hash-chained, with the SSH key that deployed (`ExposeAuthInfo yes`). `--verify` names the first broken line; `--format` exports to stdout. No lock. |
 | `notify [--event=<e>]` | (0.13.0) a test message to every `notify` target (Slack, Teams, a signed webhook), and each one's answer. No lock. |
 | `commits --from=<sha> --to=<sha>` | the commits between two releases. Read-only: no lock, no fetch. |
 | `commits --rollback [--to=<sha>]` | what `rollback` would take out of production, to the commit it would choose |

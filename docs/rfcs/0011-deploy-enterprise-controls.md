@@ -1,6 +1,6 @@
 # RFC 0011 — `basalt-deploy`: notifications, policies, an audit you can prove, and the numbers
 
-- **Status:** Accepted — phases 1 (notifications) and 2 (policies) implemented; phases 3–4 to follow, one PR each
+- **Status:** Accepted — phases 1 (notifications), 2 (policies) and 3 (audit log) implemented; phase 4 to follow, one PR each
 - **Author:** Marcio Zebedeu
 - **Date:** 2026-11-30
 - **Affects:** `@basaltkit/deploy` (config, pipeline, two read-only commands), `@basaltkit/deploy-ui` (screens over what the CLI already reports)
@@ -77,10 +77,16 @@ run through and is recorded on the release and in the audit log, and notified.
 - **Who, authenticated:** with `ExposeAuthInfo yes` in `sshd_config`, the key's
   fingerprint from `$SSH_USER_AUTH` is recorded beside the declared actor. The
   declared name attributes; the fingerprint identifies.
-- **`<stateDir>/audit.log`**: one NDJSON line per run, override, rollback and
-  hold, each with `prev` (the SHA-256 of the line before). `releases.json` keeps
-  the last 100; the log keeps everything. `audit --verify` walks the chain and
-  names the first broken line; `--format=csv|json` exports.
+- **`<stateDir>/audit.log`**: one NDJSON line per release (run, rollback,
+  rollback-unhealthy — an override is on its release) and per hold, each with
+  `prev` (the hash of the line before) and its own `hash`, so an edit to any
+  line, the last one included, shows. `releases.json` keeps the last 100; the
+  log keeps everything. `audit --verify` walks the chain and names the first
+  broken line; `--format=csv|json` exports.
+- **Anchored off the server:** a local chain cannot stop someone who rewrites
+  the whole file and every hash. With `audit.syslog`, each syslog line carries
+  `chain=<16 hex>`, the head after that release; shipped elsewhere, it is what
+  a rewritten log no longer matches.
 
 ## 4. DORA metrics (phase 4)
 
