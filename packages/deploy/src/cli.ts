@@ -24,6 +24,7 @@ import { envValues, parseEnv } from './dotenv.js'
 import { nodeHost, type Host } from './host.js'
 import { metrics } from './server-metrics.js'
 import { notifyCommand } from './notify.js'
+import { auditCommand } from './audit-log.js'
 import { commitsCommand, envCommand, plan, refuseRoot, rollback, run, SKIPPABLE, status, type ProtocolHooks, type RunOptions, type Skippable } from './pipeline.js'
 
 export const USAGE = `basalt-deploy — deploy this Basalt app on this server (RFC 0006)
@@ -40,6 +41,9 @@ As the app user, in the checkout (node node_modules/@basaltkit/deploy/dist/bin.j
   status             the last releases, the process, the lock
   metrics            what the server has left: disk, memory, load, Docker's space;
                      read-only (no lock), safe while a deploy runs
+  audit [--verify] [--format=csv|json] [--since=<date>]
+                     the audit log (every release and hold, hash-chained); --verify walks
+                     the chain, --format exports to stdout; read-only (no lock)
   notify [--event=<e>]
                      a test message to every notify target (Slack, Teams, webhook);
                      URLs from <state dir>/deploy.env or the environment
@@ -74,7 +78,7 @@ Exit codes: 0 done · 1 failed (or refused) · 3 another deploy holds the lock �
   (a second signal ends the process at once: 130/129/143)
 
 Machine mode (RFC 0008): stdout carries NDJSON events only
-  --json[=1]          status, metrics, notify, check, plan, run, env, rollback, commits, install-plan, attach, cancel
+  --json[=1]          status, metrics, audit, notify, check, plan, run, env, rollback, commits, install-plan, attach, cancel
   --answers=stdin     run/env: answer lines {"v":1,"type":"answer","id":"env.KEY","value":"…"} on stdin
   --answer-timeout=<s>  how long a prompt waits for its answer (1–3600, default 600)
   --detach            run/rollback: in their own session; returns the runId once the lock is held
@@ -143,7 +147,7 @@ function parse(argv: string[]): Flags {
   return { command, args, values, switches }
 }
 
-const COMMANDS = ['init', 'check', 'plan', 'run', 'env', 'rollback', 'status', 'metrics', 'notify', 'commits', 'install-plan', 'vhost', 'install', 'bootstrap', 'attach', 'cancel', 'ui']
+const COMMANDS = ['init', 'check', 'plan', 'run', 'env', 'rollback', 'status', 'metrics', 'audit', 'notify', 'commits', 'install-plan', 'vhost', 'install', 'bootstrap', 'attach', 'cancel', 'ui']
 /** The commands that take the deploy lock, and so write a run log under --json. */
 const LOCKED = new Set(['run', 'env', 'rollback'])
 
@@ -593,6 +597,16 @@ async function session(flags: Flags, host: Host, cwd: string, reporter: Reporter
       case 'status': return await status(ctx)
       case 'metrics': return await metrics(ctx)
       case 'notify': return await notifyCommand(ctx, flags.values.get('event'))
+      case 'audit': {
+        const format = flags.values.get('format')
+        if (format !== undefined && format !== 'csv' && format !== 'json') throw usage('--format takes csv or json')
+        if (format !== undefined && machine) throw usage('--format writes an export to stdout: not with --json (the result carries the entries)')
+        return await auditCommand(ctx, {
+          verify: flags.switches.has('verify'), ...(format ? { format } : {}),
+          ...(flags.values.has('since') ? { since: flags.values.get('since') as string } : {}),
+          write: (text) => { process.stdout.write(text) },
+        })
+      }
       case 'commits': return await commitsCommand(ctx, commitsRequest(flags))
       case 'install-plan': return await writeInstallPlan(host, ctx, cwd, flags.values.get('out'))
       case 'vhost': return await printVhost(ctx, flags.values.get('port'))

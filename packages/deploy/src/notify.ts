@@ -45,6 +45,8 @@ export interface NotifyPayload {
   note?: string
   /** `--override=<reason>`: the policies this run went through anyway. */
   override?: string
+  /** The SSH key fingerprint (webhook only, like `client`). */
+  key?: string
   at: string
   url?: string
 }
@@ -186,7 +188,7 @@ export function releasePayload(ctx: DeployContext, release: Release, url?: strin
     sha: release.sha, ...(release.previous ? { previous: release.previous } : {}), status: release.status,
     ...(release.actor ?? release.user ? { actor: release.actor ?? release.user } : {}),
     ...(release.via ? { via: release.via } : {}), ...(release.client ? { client: release.client } : {}),
-    ...(release.note ? { note: release.note } : {}), ...(release.override ? { override: release.override } : {}), at: release.at,
+    ...(release.note ? { note: release.note } : {}), ...(release.override ? { override: release.override } : {}), ...(release.key ? { key: release.key } : {}), at: release.at,
     ...(release.status === 'ok' ? { url: url ?? `https://${ctx.config.domain}` } : {}),
   }
 }

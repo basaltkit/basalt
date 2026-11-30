@@ -14,6 +14,8 @@ export interface Audit {
   client?: string
   /** `ssh`, `ci`, `terminal`, `batch` (cron, a pipe) or `ui` (`--via=ui`: a program drove the CLI over SSH). */
   via: string
+  /** The SSH key that opened the session (`ExposeAuthInfo yes`): identifies, where `actor` only attributes. */
+  key?: string
 }
 
 const ACTOR = /^[A-Za-z0-9._@+-]{1,64}$/
@@ -31,11 +33,11 @@ export function auditOf(host: Host, declared?: string, declaredVia?: 'ui'): Audi
 }
 
 /** One line per recorded release in the system log (`logger -t basalt-deploy`), best effort. */
-export async function syslogRelease(ctx: DeployContext, release: Release): Promise<void> {
+export async function syslogRelease(ctx: DeployContext, release: Release, chain?: string): Promise<void> {
   if (!ctx.config.audit?.syslog) return
   const fields = [
     `app=${ctx.config.app}`, `sha=${release.sha.slice(0, 12)}`, `status=${release.status}`,
-    `actor=${release.actor ?? release.user}`, ...(release.client ? [`client=${release.client}`] : []), ...(release.via ? [`via=${release.via}`] : []),
+    `actor=${release.actor ?? release.user}`, ...(release.client ? [`client=${release.client}`] : []), ...(release.via ? [`via=${release.via}`] : []), ...(release.key ? [`key=${release.key}`] : []), ...(chain ? [`chain=${chain.slice(0, 16)}`] : []),
   ]
   const result = await ctx.host.exec('logger', ['-t', 'basalt-deploy', '--', fields.join(' ')])
   if (result.code !== 0) ctx.host.out.warn(`audit.syslog: logger failed (${result.stderr.trim() || `exit ${result.code}`}) — the release is recorded in releases.json`)

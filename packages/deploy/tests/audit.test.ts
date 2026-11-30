@@ -40,7 +40,8 @@ describe('audit fields', () => {
     host.on(({ command }) => (command === 'logger' ? ok() : undefined))
     const ctx = context(host, acmeConfig({ backup: { beforeMigrate: false }, audit: { syslog: true } }))
     expect(await run(ctx, { actor: 'alice' })).toBe(0)
-    expect(host.commands('logger')).toEqual([`logger -t basalt-deploy -- app=acme sha=${'b'.repeat(12)} status=ok actor=alice via=batch`])
+    // chain= anchors the audit log's head off the server (RFC 0011 §3)
+    expect(host.commands('logger')).toEqual([expect.stringMatching(new RegExp(`^logger -t basalt-deploy -- app=acme sha=${'b'.repeat(12)} status=ok actor=alice via=batch chain=[0-9a-f]{16}$`))])
 
     const quiet = server()
     quiet.host.on(({ command }) => (command === 'logger' ? { code: 1, stdout: '', stderr: 'no syslog' } : undefined))

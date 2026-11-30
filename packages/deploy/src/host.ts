@@ -85,6 +85,8 @@ export interface Host {
    * symlink planted at `path` is not followed. `false` when it already exists.
    */
   createExclusive(path: string, content: string, mode: number): Promise<boolean>
+  /** Appends to `path` (created with `mode` if missing), never through a symlink. */
+  appendFile(path: string, content: string, mode: number): Promise<void>
   /**
    * SIGINT, SIGTERM and SIGHUP while a deploy runs: the listener hears the
    * first; a second one ends the process at once — and, when the deploy
@@ -289,6 +291,14 @@ export function nodeHost(output: Output = consoleOutput()): Host {
       } catch (error) {
         // EPERM: it exists, under another user.
         return (error as NodeJS.ErrnoException).code === 'EPERM'
+      }
+    },
+    async appendFile(path, content, mode) {
+      const handle = await open(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, mode)
+      try {
+        await handle.write(content)
+      } finally {
+        await handle.close()
       }
     },
     async createExclusive(path, content, mode) {
