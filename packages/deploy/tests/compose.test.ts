@@ -358,7 +358,7 @@ describe('zero-downtime (RFC 0012 phase 2)', () => {
   function zero(options: { current?: 'blue' | 'green'; socketVhost?: boolean; unhealthy?: string } = {}) {
     const s = server()
     const { host } = s
-    host.mkdir('/run/basalt/globex', 0o2750)
+    host.files.set('/run/basalt/globex', { kind: 'dir', mode: 0o2770, uid: 1000, gid: 33 })
     if (options.current) host.files.set('/run/basalt/globex/current.sock', { kind: 'symlink', target: `${options.current}.sock` })
     if (options.socketVhost) for (const v of ['globex-app.conf']) host.put(`/etc/apache2/sites-available/${v}`, 'ProxyPass "/api/" "unix:/run/basalt/globex/current.sock|http://localhost/" upgrade=websocket disablereuse=on\n')
     const running = new Set<string>(['api', 'worker', ...(options.current ? [`api-${options.current}`] : [])])
@@ -392,6 +392,8 @@ describe('zero-downtime (RFC 0012 phase 2)', () => {
     expect(override).toContain('BASALT_LISTEN_PORT: "3001"')
     expect(override).toContain('- "/run/basalt/globex:/run/basalt/globex"')
     expect(override).toMatch(/NODE_OPTIONS: "--import=data:text\/javascript,/)
+    expect(override).toContain('BASALT_LISTEN_KEEP_PORT: "1"')
+    expect(override).toContain('    group_add:\n      - "33"')
   })
 
   it('the others --no-deps, then the colour recreated; the legacy api keeps its port until the proxy is on the socket', async () => {

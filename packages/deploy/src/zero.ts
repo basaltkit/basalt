@@ -12,7 +12,7 @@ import { DeployError, type DeployContext } from './context.js'
 export type Colour = 'blue' | 'green'
 export const COLOURS: readonly Colour[] = ['blue', 'green']
 
-/** Root creates it (install, through tmpfiles.d: 2750, the app user, the proxy's group); /run is a tmpfs. */
+/** Root creates it (install, through tmpfiles.d: 2770, the app user, the proxy's group); /run is a tmpfs. */
 export const socketDir = (app: string) => `/run/basalt/${app}`
 export const socketPath = (app: string, colour: Colour) => join(socketDir(app), `${colour}.sock`)
 export const currentSocket = (app: string) => join(socketDir(app), 'current.sock')

@@ -490,8 +490,9 @@ async function confirmExtra(host: Host, extra: string, site: string): Promise<vo
  * Zero-downtime (RFC 0012): `/run/basalt/<app>`, where the app user's
  * processes put their sockets and the proxy connects. /run is a tmpfs, so it
  * is declared to systemd-tmpfiles (made again at every boot), then created now.
- * 2750: the app user writes, the proxy's group enters (setgid: each socket gets
- * that group), nobody else.
+ * 2770: the app user and the proxy's group (setgid: each socket gets that
+ * group); a compose colour that runs as its own user joins the group
+ * (`group_add`) to create its socket. Nobody else enters.
  */
 async function socketDirectory(host: Host, plan: InstallPlan, user: string): Promise<void> {
   const group = plan.proxy.kind === 'caddy' ? 'caddy' : 'www-data'
@@ -500,10 +501,10 @@ async function socketDirectory(host: Host, plan: InstallPlan, user: string): Pro
   const conf = `/etc/tmpfiles.d/basalt-${plan.app}.conf`
   await host.mkdir('/etc/tmpfiles.d', 0o755)
   await assertRootOwnedDir(host, '/etc/tmpfiles.d', 'tmpfiles.d')
-  await host.writeFile(conf, `# Written by basalt-deploy install for "${plan.app}" (RFC 0012): the sockets of its zero-downtime releases.\nd /run/basalt 0755 root root -\nd /run/basalt/${plan.app} 2750 ${user} ${group} -\n`, 0o644)
+  await host.writeFile(conf, `# Written by basalt-deploy install for "${plan.app}" (RFC 0012): the sockets of its zero-downtime releases.\nd /run/basalt 0755 root root -\nd /run/basalt/${plan.app} 2770 ${user} ${group} -\n`, 0o644)
   const made = await host.exec('systemd-tmpfiles', ['--create', conf])
   if (made.code !== 0) throw new DeployError(`systemd-tmpfiles --create ${conf} failed: ${made.stderr.trim() || made.stdout.trim()}`)
-  host.out.ok(`/run/basalt/${plan.app} (2750, ${user}:${group}), made again at every boot by ${conf}`)
+  host.out.ok(`/run/basalt/${plan.app} (2770, ${user}:${group}), made again at every boot by ${conf}`)
   if (!(await host.exists(`/run/basalt/${plan.app}/current.sock`))) {
     host.out.info('the proxy keeps the TCP port for now: deploy once (the release starts on its socket), then run install-plan and install again to move the proxy to the socket — no gap (RFC 0012 §2)')
   }
