@@ -11,11 +11,12 @@ import { renderPlan } from './view-plan.js'
 import { RunView } from './view-run.js'
 import { renderServer } from './view-server.js'
 import { renderDelivery } from './view-delivery.js'
+import { renderFleet, type FleetRunView } from './view-fleet.js'
 import { renderStatus } from './view-status.js'
 import { renderTargets } from './view-targets.js'
 import { behind, sourceText, validSource } from './version.js'
 
-export type Screen = 'targets' | 'status' | 'server' | 'plan' | 'history' | 'delivery' | 'run'
+export type Screen = 'targets' | 'status' | 'server' | 'plan' | 'history' | 'delivery' | 'fleet' | 'run'
 
 /** This tab's session (sessionStorage): the bearer token, and the key the server proves itself with. */
 export const TOKEN_KEY = 'basalt-deploy-ui:token'
@@ -38,7 +39,7 @@ export interface Shell {
   session: HTMLElement
 }
 
-const SCREENS: Array<[Screen, MessageKey, IconName]> = [['status', 'screen.status', 'status'], ['server', 'screen.server', 'server'], ['plan', 'screen.plan', 'plan'], ['history', 'screen.history', 'history'], ['delivery', 'screen.delivery', 'delivery'], ['run', 'screen.run', 'run'], ['targets', 'screen.targets', 'targets']]
+const SCREENS: Array<[Screen, MessageKey, IconName]> = [['status', 'screen.status', 'status'], ['server', 'screen.server', 'server'], ['plan', 'screen.plan', 'plan'], ['history', 'screen.history', 'history'], ['delivery', 'screen.delivery', 'delivery'], ['fleet', 'screen.fleet', 'fleet'], ['run', 'screen.run', 'run'], ['targets', 'screen.targets', 'targets']]
 
 /**
  * The page's fixed shell (page.ts) in the current language: the document's
@@ -67,6 +68,9 @@ export class App {
   auditBusy = false
   /** The Delivery screen's window, in days. */
   deliveryDays: 30 | 90 = 30
+  /** Fleet deploys of this UI session (RFC 0013), as the local server reports them. */
+  fleetRuns: FleetRunView[] = []
+  private fleetTimer: ReturnType<typeof setTimeout> | undefined
   run: RunView | undefined
   screen: Screen = 'targets'
   statusBusy = false
@@ -199,6 +203,12 @@ export class App {
     this.renderBar()
     const main = this.shell.main
     if (screen === 'targets') return replace(main, renderTargets(this))
+    // A fleet spans targets: it needs none selected.
+    if (screen === 'fleet') {
+      replace(main, renderFleet(this))
+      void this.pollFleets()
+      return
+    }
     if (!this.current) return replace(main, emptyState('targets', t('app.noTarget'), t('app.addTargetFirst'), el('span', { class: 'row' }, button(t('screen.targets'), () => this.show('targets'), { class: 'primary' }))))
     if (screen === 'status') return replace(main, renderStatus(this))
     if (screen === 'server') {
@@ -301,6 +311,20 @@ export class App {
       this.metricsBusy = false
     }
     if (this.current?.name === target.name && this.screen === 'server') this.refresh()
+  }
+
+  /** The fleet deploys, again every 2 s while one plans or runs and the Fleet screen is open. */
+  async pollFleets(): Promise<void> {
+    if (this.fleetTimer) clearTimeout(this.fleetTimer)
+    this.fleetTimer = undefined
+    try {
+      this.fleetRuns = (await this.api.post<{ runs: FleetRunView[] }>('fleet/status', {})).runs
+    } catch {
+      return
+    }
+    if (this.screen !== 'fleet' || this.stopped) return
+    replace(this.shell.main, renderFleet(this))
+    if (this.fleetRuns.some((r) => r.state === 'planning' || r.state === 'running')) this.fleetTimer = setTimeout(() => { void this.pollFleets() }, 2000)
   }
 
   async refreshAudit(): Promise<void> {

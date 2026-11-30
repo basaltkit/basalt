@@ -652,6 +652,25 @@ releases (`runtime.keepImages`) para um rollback não precisar de build: apagar
 uma faz esse rollback reconstruir. Um servidor com um deploy anterior à 0.12
 diz isso mesmo, com a versão que traz o comando.
 
+### Frota {#ui-fleet}
+
+Uma **frota** é um conjunto de vários destinos de uma app com deploy em conjunto:
+dois servidores de API atrás de um balanceador, ou um servidor por região
+(deploy-ui, [RFC 0013](https://github.com/basaltkit/basalt/blob/main/docs/rfcs/0013-deploy-fleet.md)).
+Declara-a no ficheiro de destinos:
+
+```json
+"fleets": [{ "name": "prod", "targets": ["prod-1", "prod-2", "prod-3"], "batch": 1, "protected": true }]
+```
+
+O **Fleet → Deploy fleet…** corre primeiro o `plan` em todos os servidores. Nada
+é lançado em lado nenhum sem que todos os planos estejam limpos, sem perguntas e
+(com `policy.approval`) com um pedido aprovado. Depois faz deploy de `batch`
+servidores de cada vez, acompanha cada execução até ao fim e pára na primeira
+falha: os servidores a seguir não são tocados. Cada servidor mantém o seu health
+check e o seu rollback; os que já receberam o deploy ficam com a nova release. O
+**Stop after this batch** deixa acabar o lote em curso e não começa nada novo.
+
 ### Entrega {#ui-delivery}
 
 O **Delivery** corre o [`audit`](#audit) no servidor (deploy 0.13.0) e mostra:

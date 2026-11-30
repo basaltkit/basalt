@@ -634,6 +634,24 @@ releases (`runtime.keepImages`) so a rollback needs no build: removing one makes
 that rollback rebuild. A server whose deploy is older than 0.12 says so, with
 the release that brings the command.
 
+### Fleet {#ui-fleet}
+
+A **fleet** is several targets of one app deployed together: two API servers
+behind a load balancer, or one server per region (deploy-ui, [RFC 0013](https://github.com/basaltkit/basalt/blob/main/docs/rfcs/0013-deploy-fleet.md)).
+Declare it in the targets file:
+
+```json
+"fleets": [{ "name": "prod", "targets": ["prod-1", "prod-2", "prod-3"], "batch": 1, "protected": true }]
+```
+
+**Fleet → Deploy fleet…** first runs `plan` on every server. Nothing is deployed
+anywhere unless every plan is clean, asks no question, and (with
+`policy.approval`) has an approved request. Then it deploys `batch` servers at a
+time, follows each run to its end, and stops at the first failure: the servers
+after it are not touched. Each server keeps its own health check and rollback;
+the ones already deployed keep the new release. **Stop after this batch** lets
+the running batch finish and starts nothing new.
+
 ### Delivery {#ui-delivery}
 
 **Delivery** runs [`audit`](#audit) on the server (deploy 0.13.0) and shows:
