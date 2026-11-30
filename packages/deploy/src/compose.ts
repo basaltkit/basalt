@@ -40,8 +40,17 @@ export function composeEnv(ctx: DeployContext, sha: string): Record<string, stri
 export const zeroOverridePath = (ctx: DeployContext) => join(ctx.stateDir, 'compose.zero.yml')
 export const colourService = (ctx: DeployContext, colour: Colour) => `${composeOf(ctx).upstream.service}-${colour}`
 
-const composeArgs = (ctx: DeployContext, ...args: string[]) =>
-  ['compose', '-p', ctx.config.app, '-f', join(ctx.dir, composeOf(ctx).file), ...(zeroDowntime(ctx) ? ['-f', zeroOverridePath(ctx)] : []), ...args]
+/**
+ * `docker compose -p <app> -f <file>`, and the zero-downtime override once it exists:
+ * before the first zero-downtime release there is none (it is written by the
+ * release), and compose refuses a `-f` that does not exist — every command,
+ * preflight's included, then sees the app's own file only.
+ */
+const composeArgs = async (ctx: DeployContext, ...args: string[]) => [
+  'compose', '-p', ctx.config.app, '-f', join(ctx.dir, composeOf(ctx).file),
+  ...(zeroDowntime(ctx) && await ctx.host.exists(zeroOverridePath(ctx)) ? ['-f', zeroOverridePath(ctx)] : []),
+  ...args,
+]
 /** The app's own file only: what the override is generated from. */
 const baseArgs = (ctx: DeployContext, ...args: string[]) =>
   ['compose', '-p', ctx.config.app, '-f', join(ctx.dir, composeOf(ctx).file), ...args]
@@ -50,7 +59,7 @@ interface ServiceState { service: string; state: string; health: string; publish
 
 /** `docker compose ps` of the project, one entry per container. */
 export async function composeServices(ctx: DeployContext, sha: string): Promise<ServiceState[] | undefined> {
-  const result = await ctx.host.exec('docker', composeArgs(ctx, 'ps', '--all', '--format', 'json'), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
+  const result = await ctx.host.exec('docker', await composeArgs(ctx, 'ps', '--all', '--format', 'json'), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
   if (result.code !== 0) return undefined
   // Compose prints one JSON object per line (v2.21+) or a single array (older).
   const text = result.stdout.trim()
@@ -73,7 +82,7 @@ export async function composePreflight(ctx: DeployContext, sha: string): Promise
   if (!(await ctx.host.exists(join(ctx.dir, rt.file)))) {
     return [{ id: 'compose', level: 'error', message: `the compose file ${rt.file} does not exist` }]
   }
-  const config = await ctx.host.exec('docker', composeArgs(ctx, 'config', '--quiet'), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
+  const config = await ctx.host.exec('docker', await composeArgs(ctx, 'config', '--quiet'), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
   if (config.code !== 0) {
     findings.push({ id: 'compose', level: 'error', message: `docker compose rejects ${rt.file}: ${config.stderr.trim().split('\n')[0] ?? ''}` })
   } else {
@@ -104,7 +113,7 @@ export async function composePreflight(ctx: DeployContext, sha: string): Promise
  */
 async function nameFindings(ctx: DeployContext, sha: string): Promise<Finding[]> {
   const rt = composeOf(ctx)
-  const listed = await ctx.host.exec('docker', composeArgs(ctx, 'config', '--services'), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
+  const listed = await ctx.host.exec('docker', await composeArgs(ctx, 'config', '--services'), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
   const services = listed.stdout.split('\n').map((s) => s.trim()).filter(Boolean)
   if (listed.code !== 0 || services.length === 0) return []
   const findings: Finding[] = []
@@ -153,7 +162,7 @@ export async function attachContainers(ctx: DeployContext, sha: string): Promise
   const missing: string[] = []
   for (const network of new Set(pairs.map((p) => p.network))) if (!(await exists(network))) missing.push(network)
   if (missing.length > 0) {
-    const created = await ctx.host.exec('docker', composeArgs(ctx, 'up', '--no-start'), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
+    const created = await ctx.host.exec('docker', await composeArgs(ctx, 'up', '--no-start'), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
     if (created.code !== 0) throw new DeployError(`creating the ${ctx.config.app} project for its networks (${missing.join(', ')}): ${created.stderr.trim().split('\n')[0] ?? ''}`)
   }
   const connected: string[] = []
@@ -174,7 +183,7 @@ export async function attachContainers(ctx: DeployContext, sha: string): Promise
  * refuses to start, or to run a job, without them.
  */
 export async function externalVolumes(ctx: DeployContext, sha: string): Promise<string[]> {
-  const config = await ctx.host.exec('docker', composeArgs(ctx, 'config', '--format', 'json'), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
+  const config = await ctx.host.exec('docker', await composeArgs(ctx, 'config', '--format', 'json'), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
   if (config.code !== 0) return []
   let parsed: { volumes?: Record<string, { external?: boolean; name?: string }> } = {}
   try { parsed = JSON.parse(config.stdout) as typeof parsed } catch { return [] }
@@ -198,11 +207,11 @@ export async function runJobs(ctx: DeployContext, sha: string): Promise<string[]
       // The glob is $1, never part of the script: the shell expands it as a
       // path pattern, it can never run as a command.
       if (!ONCE_GLOB.test(job.once.exists)) throw new DeployError(`job ${job.service}: once.exists "${job.once.exists}" is not an absolute path pattern`)
-      const seen = await ctx.host.exec('docker', composeArgs(ctx, 'run', '--rm', '--no-deps', '--entrypoint', 'sh', job.service, '-c', 'ls -d -- $1', 'sh', job.once.exists), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
+      const seen = await ctx.host.exec('docker', await composeArgs(ctx, 'run', '--rm', '--no-deps', '--entrypoint', 'sh', job.service, '-c', 'ls -d -- $1', 'sh', job.once.exists), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
       if (seen.code === 0) { lines.push(`job ${job.service}: already done (${job.once.exists})`); continue }
     }
     ctx.host.out.info(`docker compose run --rm ${job.service}${job.command ? ` ${job.command.join(' ')}` : ''}`)
-    const ran = await ctx.host.exec('docker', composeArgs(ctx, 'run', '--rm', '--no-deps', job.service, ...(job.command ?? [])), { cwd: ctx.dir, env: composeEnv(ctx, sha), stream: true })
+    const ran = await ctx.host.exec('docker', await composeArgs(ctx, 'run', '--rm', '--no-deps', job.service, ...(job.command ?? [])), { cwd: ctx.dir, env: composeEnv(ctx, sha), stream: true })
     if (ran.code !== 0) throw new DeployError(`job ${job.service} failed (exit ${ran.code})`)
     lines.push(`job ${job.service}: done`)
   }
@@ -231,7 +240,7 @@ export async function composeRelease(ctx: DeployContext, sha: string): Promise<s
     if ((await ctx.host.exec('docker', ['image', 'inspect', ref])).code !== 0) throw new DeployError(`the image ${ref} does not exist — nothing to start`)
   }
   for (const line of [...await externalVolumes(ctx, sha), ...await attachContainers(ctx, sha), ...await runJobs(ctx, sha)]) ctx.host.out.ok(line)
-  const up = await ctx.host.exec('docker', composeArgs(ctx, 'up', '-d'), { cwd: ctx.dir, env: composeEnv(ctx, sha), stream: true })
+  const up = await ctx.host.exec('docker', await composeArgs(ctx, 'up', '-d'), { cwd: ctx.dir, env: composeEnv(ctx, sha), stream: true })
   if (up.code !== 0) throw new DeployError(`docker compose up failed (exit ${up.code})`)
   return `${ctx.config.app} project up on ${short(sha)} (${rt.images.map((i) => i.tag).join(', ')})`
 }
@@ -280,7 +289,7 @@ export async function pruneImages(ctx: DeployContext, keep: string[]): Promise<s
 export async function logFindings(ctx: DeployContext, sha: string, since: Date): Promise<string[]> {
   const problems: string[] = []
   for (const [service, patterns] of Object.entries(ctx.config.verify?.logs ?? {})) {
-    const logs = await ctx.host.exec('docker', composeArgs(ctx, 'logs', '--no-color', '--since', since.toISOString(), service), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
+    const logs = await ctx.host.exec('docker', await composeArgs(ctx, 'logs', '--no-color', '--since', since.toISOString(), service), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
     const text = `${logs.stdout}${logs.stderr}`
     const found = patterns.filter((p) => text.includes(p))
     if (found.length > 0) {
@@ -367,16 +376,16 @@ export async function composeStartColour(ctx: DeployContext, sha: string, colour
   }
   await writeZeroOverride(ctx, sha)
   for (const line of [...await externalVolumes(ctx, sha), ...await attachContainers(ctx, sha), ...await runJobs(ctx, sha)]) ctx.host.out.ok(line)
-  const listed = await ctx.host.exec('docker', composeArgs(ctx, 'config', '--services'), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
+  const listed = await ctx.host.exec('docker', await composeArgs(ctx, 'config', '--services'), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
   if (listed.code !== 0) throw new DeployError(`docker compose config --services failed: ${listed.stderr.trim().split('\n')[0] ?? ''}`)
   const skip = new Set([rt.upstream.service, colourService(ctx, 'blue'), colourService(ctx, 'green')])
   const others = listed.stdout.split('\n').map((s) => s.trim()).filter((s) => s && !skip.has(s))
   if (others.length > 0) {
-    const up = await ctx.host.exec('docker', composeArgs(ctx, 'up', '-d', '--no-deps', ...others), { cwd: ctx.dir, env: composeEnv(ctx, sha), stream: true })
+    const up = await ctx.host.exec('docker', await composeArgs(ctx, 'up', '-d', '--no-deps', ...others), { cwd: ctx.dir, env: composeEnv(ctx, sha), stream: true })
     if (up.code !== 0) throw new DeployError(`docker compose up of ${others.join(', ')} failed (exit ${up.code})`)
   }
   const name = colourService(ctx, colour)
-  const up = await ctx.host.exec('docker', composeArgs(ctx, 'up', '-d', '--no-deps', '--force-recreate', name), { cwd: ctx.dir, env: composeEnv(ctx, sha), stream: true })
+  const up = await ctx.host.exec('docker', await composeArgs(ctx, 'up', '-d', '--no-deps', '--force-recreate', name), { cwd: ctx.dir, env: composeEnv(ctx, sha), stream: true })
   if (up.code !== 0) throw new DeployError(`docker compose up ${name} failed (exit ${up.code})`)
   return `${name} up on ${short(sha)}, on ${socketPath(ctx.config.app, colour)}${others.length ? `; ${others.join(', ')} up` : ''}`
 }
@@ -385,7 +394,7 @@ export async function composeStartColour(ctx: DeployContext, sha: string, colour
 export async function composeStopService(ctx: DeployContext, service: string): Promise<boolean> {
   const running = (await composeServices(ctx, '0000000') ?? []).some((s) => s.service === service && s.state === 'running')
   if (!running) return false
-  const stopped = await ctx.host.exec('docker', composeArgs(ctx, 'stop', service), { cwd: ctx.dir, env: composeEnv(ctx, '0000000') })
+  const stopped = await ctx.host.exec('docker', await composeArgs(ctx, 'stop', service), { cwd: ctx.dir, env: composeEnv(ctx, '0000000') })
   if (stopped.code !== 0) throw new DeployError(`docker compose stop ${service} failed: ${stopped.stderr.trim().split('\n')[0] ?? ''}`)
   return true
 }
