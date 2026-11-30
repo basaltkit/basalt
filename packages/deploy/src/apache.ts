@@ -309,7 +309,7 @@ export async function apacheInstall(ctx: DeployContext, port: number, backupDir:
 }
 
 /** Zero-downtime is on for this config (an install context carries it from the plan). */
-export const zeroOn = (ctx: DeployContext) => ctx.config.runtime.kind === 'pm2' && ctx.config.runtime.zeroDowntime === true
+export const zeroOn = (ctx: DeployContext) => ctx.config.runtime.zeroDowntime === true
 
 /** A socket the proxy targets must be this app's `current.sock`, and only with zeroDowntime on. */
 export function socketFindings(ctx: DeployContext, text: string, file: string, fix: string): Finding[] {

@@ -132,22 +132,25 @@ const PRELOAD_SOURCE = [
 
 /**
  * Zero-downtime (RFC 0012): the app's `listen(PORT)` becomes a listen on its
- * colour's socket — the first listen on that port only, in pm2's processes
- * only. The stale socket of an earlier run is removed first; the new one is
- * made 0660 (the setgid directory gives it the proxy's group); `current.sock`
- * is pointed at it when missing (after a reboot, /run is empty again).
+ * colour's socket — the first listen on that port only, wherever
+ * `BASALT_LISTEN_SOCKET` is set (a pm2 process, or a compose colour). The
+ * stale socket of an earlier run is removed first; the new one is made 0666:
+ * the gate is its directory (2750: the app user, the proxy's group), which
+ * also lets the deploy check a container's socket whoever the container runs
+ * as. `current.sock` is pointed at it when missing (after a reboot, /run is
+ * empty again).
  */
 const LISTEN_SOURCE = [
   "import net from 'node:net';import fs from 'node:fs';import path from 'node:path';",
   'const sock=process.env.BASALT_LISTEN_SOCKET,lport=Number(process.env.BASALT_LISTEN_PORT);',
-  'if(sock&&lport&&process.env.pm_id!==undefined){',
+  'if(sock&&lport){',
   'const listen=net.Server.prototype.listen;let taken=false;',
   'net.Server.prototype.listen=function(...args){',
   "const a=args[0];const port=a!==null&&typeof a==='object'?a.port:a;",
   'if(taken||Number(port)!==lport)return listen.apply(this,args);',
   'taken=true;try{fs.unlinkSync(sock)}catch{}',
   "const done=args.find((x)=>typeof x==='function');",
-  "this.once('listening',()=>{try{fs.chmodSync(sock,0o660)}catch{}",
+  "this.once('listening',()=>{try{fs.chmodSync(sock,0o666)}catch{}",
   "const cur=path.join(path.dirname(sock),'current.sock');try{fs.lstatSync(cur)}catch{try{fs.symlinkSync(path.basename(sock),cur)}catch{}}});",
   'return done?listen.call(this,{path:sock},done):listen.call(this,{path:sock});',
   '};}',

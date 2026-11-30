@@ -19,10 +19,12 @@ export const currentSocket = (app: string) => join(socketDir(app), 'current.sock
 export const other = (colour: Colour): Colour => (colour === 'blue' ? 'green' : 'blue')
 export const colourName = (ctx: DeployContext, colour: Colour) => `${processName(ctx.config)}-${colour}`
 
-/** On for this config: `pm2({ zeroDowntime: true })` (compose: RFC 0012 phase 2). */
+/** On for this config: `pm2({ zeroDowntime: true })` or `compose({ zeroDowntime: true })`. */
 export function zeroDowntime(ctx: DeployContext): boolean {
-  return ctx.config.runtime.kind === 'pm2' && ctx.config.runtime.zeroDowntime === true
+  return ctx.config.runtime.zeroDowntime === true
 }
+
+export const drainSeconds = (ctx: DeployContext): number => ctx.config.runtime.drainSeconds ?? 10
 
 /** The colour `current.sock` points at, if any. */
 export async function activeColour(ctx: DeployContext): Promise<Colour | undefined> {

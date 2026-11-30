@@ -394,7 +394,7 @@ deploy strips control characters and caps its length, and a value of the
 
 ### Zero-downtime releases {#zero-downtime}
 
-With `pm2({ zeroDowntime: true })` (0.13.0, [RFC 0012](https://github.com/basaltkit/basalt/blob/main/docs/rfcs/0012-deploy-zero-downtime.md)),
+With `pm2({ zeroDowntime: true })` or `compose({ zeroDowntime: true })` (0.13.0, [RFC 0012](https://github.com/basaltkit/basalt/blob/main/docs/rfcs/0012-deploy-zero-downtime.md)),
 a release never leaves a gap, and a release that fails its health check never
 serves a request.
 
@@ -421,8 +421,19 @@ Moving an existing app over takes three steps, with no gap:
    old process.
 
 With `apache({ managed: false })`, change the `ProxyPass` lines yourself at
-step 3; `basalt-deploy vhost` prints them. Not yet supported: `compose()` and
+step 3; `basalt-deploy vhost` prints them. Not supported yet:
 `caddy({ onDemandTls })`.
+
+With `compose()`, the deploy writes `<state dir>/compose.zero.yml`. In it,
+`<service>-blue` and `<service>-green` extend the upstream service of your file:
+they publish no port, mount `/run/basalt/<app>`, and get the preload in
+`NODE_OPTIONS` (after any the image already sets). The other services are
+started with `--no-deps`, so nothing recreates the colour that serves. Your
+upstream service is left as it is: it keeps the TCP port during the move, then
+stops once the proxy targets the socket. The upstream service must not set
+`container_name`, and its process must be able to create its socket in
+`/run/basalt/<app>`: run it as root in rootless Docker, or as a user that can
+write there.
 
 ### `rollback` and holds {#rollback}
 

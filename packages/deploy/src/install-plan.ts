@@ -55,7 +55,7 @@ export async function buildInstallPlan(ctx: DeployContext, tool: string): Promis
     ...(config.bootstrap ? { bootstrap: { ...config.bootstrap } } : {}),
     // Names only: root installs them from this list, validated again, never from the config.
     ...(config.system?.packages?.length ? { system: { packages: [...config.system.packages] } } : {}),
-    ...(config.runtime.kind === 'pm2' && config.runtime.zeroDowntime ? { zeroDowntime: true } : {}),
+    ...(config.runtime.zeroDowntime ? { zeroDowntime: true } : {}),
     tool,
   }
   // Root will run exactly these checks: refuse now, where the fix is.

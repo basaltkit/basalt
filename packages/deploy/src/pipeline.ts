@@ -5,7 +5,7 @@ import { apachePreflight } from './apache.js'
 import { caddyPreflight } from './caddy.js'
 import { backupDatabase, backupDir, backupPlaceFindings, restoreCommand, latestDump, offsiteCopy, restoreDrill, verifyDump } from './backup.js'
 import { lockfileFindings, tlsFindings, toolingFindings } from './checks.js'
-import { composeBuild, composeEnv, composeHealthy, composeOf, composePreflight, composeRelease, composeStatus, logFindings, pruneImages } from './compose.js'
+import { composeBuild, composeEnv, composeHealthy, composeOf, composePreflight, composeRelease, composeStatus, logFindings, pruneImages, colourService, composeStartColour, composeStopService, composeZeroFindings } from './compose.js'
 import { definedEntries, isBranchName, processName, REMOTE_NAME, vhostName } from './config.js'
 import { DeployAbortedError, DeployError, errors, report, throwIfAborted, type AbortState, type DeployContext, type Finding } from './context.js'
 import { checkSchema, coercionFindings, policyFindings } from './env-check.js'
@@ -14,7 +14,7 @@ import { envValues } from './dotenv.js'
 import { applyInfra, describeInfra, dockerPostgres, maintainServices, planInfra, type InfraPlan } from './infra.js'
 import { appRoleOf, describeServices, dumpContainer, dumpUrlKey, externalOf, externalPostgres, grantTenantSchemas } from './services.js'
 import { pm2List, pm2Preflight, pm2Release, resolvePort, pm2Retire, pm2StartColour } from './pm2.js'
-import { activeColour, colourName, currentSocket, listenEnv, other, proxiedSockets, requireSocketDir, socketDirProblem, socketPath, switchTo, zeroDowntime, type Colour } from './zero.js'
+import { activeColour, colourName, currentSocket, drainSeconds, listenEnv, other, proxiedSockets, requireSocketDir, socketDirProblem, socketPath, switchTo, zeroDowntime, type Colour } from './zero.js'
 import { approvalFor, approvalsResult, approveRequest, consumeRequest, createRequest, listRequests } from './approval.js'
 import type { ApprovalRequest } from './protocol.js'
 import { appendAudit, sshKeyFingerprint } from './audit-log.js'
@@ -183,8 +183,8 @@ async function locked<T>(ctx: DeployContext, command: string, options: RunOption
 const isCompose = (ctx: DeployContext) => ctx.config.runtime.kind === 'compose'
 
 async function runtimePreflight(ctx: DeployContext, port: number, sha: string): Promise<Finding[]> {
-  if (isCompose(ctx)) return composePreflight(ctx, sha)
-  const findings = await pm2Preflight(ctx, port)
+  const findings = isCompose(ctx) ? await composePreflight(ctx, sha) : await pm2Preflight(ctx, port)
+  if (isCompose(ctx) && zeroDowntime(ctx)) findings.push(...await composeZeroFindings(ctx, sha))
   if (zeroDowntime(ctx)) {
     const problem = await socketDirProblem(ctx)
     if (problem) findings.push({ id: 'zero-downtime', level: 'error', message: `zeroDowntime: ${problem}`, fix: 'install creates it once: install-plan, then the root command it prints (RFC 0012)' })
@@ -485,11 +485,11 @@ async function migrate(ctx: DeployContext, raw: Map<string, string>): Promise<vo
 }
 
 /** Compose: the upstream service healthy and nothing restarting; then, any runtime, the loopback URL. */
-async function healthCheck(ctx: DeployContext, port: number, sha: string, socket?: string): Promise<{ ok: true } | { ok: false; why: string }> {
+async function healthCheck(ctx: DeployContext, port: number, sha: string, socket?: string, colour?: Colour): Promise<{ ok: true } | { ok: false; why: string }> {
   if (isCompose(ctx)) {
-    const services = await composeHealthy(ctx, sha)
+    const services = await composeHealthy(ctx, sha, colour ? colourService(ctx, colour) : undefined)
     if (!services.ok) return services
-    ctx.host.out.ok(`${composeOf(ctx).upstream.service} healthy; no service restarting`)
+    ctx.host.out.ok(`${colour ? colourService(ctx, colour) : composeOf(ctx).upstream.service} healthy; no service restarting`)
   }
   if (await healthy(ctx, port, socket)) return { ok: true }
   return { ok: false, why: `the app does not answer on ${socket ?? `http://127.0.0.1:${port}`}${ctx.config.health?.path ?? '/health'}` }
@@ -874,7 +874,8 @@ async function runLocked(ctx: DeployContext, options: RunOptions): Promise<numbe
   const releasedAt = host.now()
   try {
     if (zeroDowntime(ctx)) {
-      cut = await step(ctx, 'release', () => zeroStart(ctx, values, port))
+      // The cut-over is known before the colour starts: a failure mid-start still stops that colour.
+      cut = await step(ctx, 'release', () => zeroStart(ctx, values, port, sha, (planned) => { cut = planned }))
     } else {
       host.out.ok(await step(ctx, 'release', () => release(ctx, values, sha)))
     }
@@ -883,7 +884,7 @@ async function runLocked(ctx: DeployContext, options: RunOptions): Promise<numbe
   }
   const zeroCut = cut
   const health = await step(ctx, 'health', async () => {
-    const checked = await healthCheck(ctx, port, sha, zeroCut ? socketPath(config.app, zeroCut.to) : undefined)
+    const checked = await healthCheck(ctx, port, sha, zeroCut ? socketPath(config.app, zeroCut.to) : undefined, zeroCut?.to)
     // Only a healthy colour gets the traffic: the link moves here, never before.
     if (checked.ok && zeroCut) await zeroSwitch(ctx, zeroCut)
     return checked
@@ -976,13 +977,15 @@ interface Cutover {
 }
 
 /** Start the idle colour on its socket; the serving one keeps serving. */
-async function zeroStart(ctx: DeployContext, values: Map<string, string>, port: number): Promise<Cutover> {
+async function zeroStart(ctx: DeployContext, values: Map<string, string>, port: number, sha: string, planned?: (cut: Cutover) => void): Promise<Cutover> {
   requireSocketDir(await socketDirProblem(ctx), ctx)
   const from = await activeColour(ctx)
   const to = from ? other(from) : 'blue'
-  ctx.host.out.ok(await pm2StartColour(ctx, values, colourName(ctx, to), listenEnv(ctx, to, port)))
-  ctx.host.out.info(from ? `${colourName(ctx, from)} keeps serving until ${to} is healthy` : 'the first zero-downtime release: nothing served on the socket yet')
-  return { ...(from ? { from } : {}), to, switched: false }
+  const cut: Cutover = { ...(from ? { from } : {}), to, switched: false }
+  planned?.(cut)
+  ctx.host.out.ok(isCompose(ctx) ? await composeStartColour(ctx, sha, to) : await pm2StartColour(ctx, values, colourName(ctx, to), listenEnv(ctx, to, port)))
+  ctx.host.out.info(from ? `${colourLabel(ctx, from)} keeps serving until ${to} is healthy` : 'the first zero-downtime release: nothing served on the socket yet')
+  return cut
 }
 
 async function zeroSwitch(ctx: DeployContext, cut: Cutover): Promise<void> {
@@ -998,25 +1001,30 @@ async function zeroUndo(ctx: DeployContext, cut: Cutover): Promise<void> {
     cut.switched = false
     ctx.host.out.ok(`${currentSocket(ctx.config.app)} → ${cut.from}.sock again`)
   }
-  if (await pm2Retire(ctx, colourName(ctx, cut.to), 'stop')) ctx.host.out.info(`${colourName(ctx, cut.to)} stopped`)
+  if (await stopColour(ctx, cut.to)) ctx.host.out.info(`${colourLabel(ctx, cut.to)} stopped`)
 }
+
+/** A colour's name as its runtime knows it: the pm2 process, or the compose service. */
+const colourLabel = (ctx: DeployContext, colour: Colour) => (isCompose(ctx) ? colourService(ctx, colour) : colourName(ctx, colour))
+const stopColour = (ctx: DeployContext, colour: Colour) => (isCompose(ctx) ? composeStopService(ctx, colourService(ctx, colour)) : pm2Retire(ctx, colourName(ctx, colour), 'stop'))
 
 /**
  * After the record: the old colour finishes what it was serving, then stops.
  * The legacy process (from before zeroDowntime) goes once the proxy targets the socket.
  */
 async function zeroFinish(ctx: DeployContext, cut: Cutover): Promise<void> {
-  const drain = ctx.config.runtime.kind === 'pm2' ? ctx.config.runtime.drainSeconds ?? 10 : 10
+  const drain = drainSeconds(ctx)
   if (cut.from) {
     if (drain > 0) {
-      ctx.host.out.info(`${colourName(ctx, cut.from)} drains for ${drain}s`)
+      ctx.host.out.info(`${colourLabel(ctx, cut.from)} drains for ${drain}s`)
       await ctx.host.sleep(drain * 1000)
     }
-    if (await pm2Retire(ctx, colourName(ctx, cut.from), 'stop')) ctx.host.out.ok(`${colourName(ctx, cut.from)} stopped`)
+    if (await stopColour(ctx, cut.from)) ctx.host.out.ok(`${colourLabel(ctx, cut.from)} stopped`)
   }
-  const legacy = processName(ctx.config)
+  const legacy = isCompose(ctx) ? composeOf(ctx).upstream.service : processName(ctx.config)
   if (await proxyUsesSocket(ctx)) {
-    if (await pm2Retire(ctx, legacy, 'delete')) ctx.host.out.ok(`${legacy} deleted: the proxy now targets ${currentSocket(ctx.config.app)}`)
+    const retired = isCompose(ctx) ? await composeStopService(ctx, legacy) : await pm2Retire(ctx, legacy, 'delete')
+    if (retired) ctx.host.out.ok(`${legacy} ${isCompose(ctx) ? 'stopped' : 'deleted'}: the proxy now targets ${currentSocket(ctx.config.app)}`)
   } else {
     ctx.host.out.warn(`the proxy still targets the TCP port (served by ${legacy}): to move it to ${currentSocket(ctx.config.app)}, run install-plan, then the root command it prints (RFC 0012 §2)`)
   }
@@ -1046,8 +1054,8 @@ async function rollbackTo(ctx: DeployContext, sha: string, values: Map<string, s
   if (zeroDowntime(ctx)) {
     // The same cut-over as a run: the rolled-back code starts in the idle colour, then takes the traffic.
     return stepped(ctx, 'release', async () => {
-      const cut = await zeroStart(ctx, values, port)
-      const health = await healthCheck(ctx, port, sha, socketPath(ctx.config.app, cut.to))
+      const cut = await zeroStart(ctx, values, port, sha)
+      const health = await healthCheck(ctx, port, sha, socketPath(ctx.config.app, cut.to), cut.to)
       if (!health.ok) {
         await zeroUndo(ctx, cut)
         ctx.host.out.error(`${sha.slice(0, 7)} does not answer either (${health.why}) — ${logsHint(ctx)}`)
