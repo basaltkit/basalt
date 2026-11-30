@@ -9,7 +9,7 @@ import { APP_CSS, INDEX_HTML } from './page.js'
 import { execRemote, follow, toReply, type FollowOptions, type SshRunner } from './remote.js'
 import { CLIENT_FILE, checkRequest, MAX_BODY_BYTES, SECURITY_HEADERS } from './security.js'
 import { IdleTimer, Session, type TimerApi } from './session.js'
-import { APP_NAME, MUTATING, OVERRIDE, SHA, type RemoteCommand, type RemoteSpec } from './ssh.js'
+import { APP_NAME, MUTATING, NOTE, OVERRIDE, REQUEST_ID, SHA, type RemoteCommand, type RemoteSpec } from './ssh.js'
 import { ACTOR, checkTarget, isLocale, LOCALES, NAME, readTargets, TargetsFileError, writeTargets, type Target, type TargetsFile } from './targets.js'
 
 /**
@@ -433,6 +433,19 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       case 'status': {
         const { target: t, actor } = await target(body)
         return json(res, 200, await collect(t, actor, { command: 'status' }, timeouts.status))
+      }
+      case 'request': {
+        // policy.approval (deploy 0.13+): fetch, pin the tip, ask a second person. Changes no code.
+        const { target: t, actor } = await target(body)
+        const note = body['note']
+        if (note !== undefined && (typeof note !== 'string' || !NOTE.test(note.trim()))) throw new HttpError(400, 'note: 1 to 300 characters, one line')
+        return json(res, 200, await collect(t, actor, { command: 'request', ...(typeof note === 'string' && note.trim() ? { note: note.trim() } : {}) }, timeouts.plan))
+      }
+      case 'approve': {
+        const { target: t, actor } = await target(body)
+        const id = body['id']
+        if (typeof id !== 'string' || !REQUEST_ID.test(id)) throw new HttpError(400, 'id: the request id (12 hex digits)')
+        return json(res, 200, await collect(t, actor, { command: 'approve', requestId: id }, timeouts.status))
       }
       case 'audit': {
         // Read-only on the server (no lock): the audit log and whether its chain holds (deploy 0.13+).

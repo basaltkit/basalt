@@ -578,6 +578,17 @@ policy: {
 | `requireChecks` | o commit que chega, antes do merge (também no `plan`) | no GitHub, um status ou check run falhou, ainda está a correr, ou não há nenhum. O `token` dá o nome de uma chave de `<state dir>/deploy.env`; basta um token fine-grained com leitura de commit statuses e checks. |
 | `requireSigned` | o commit que chega, antes do merge (também no `plan`) | o `git verify-commit` falha. Com `allowedSigners` (um caminho absoluto no servidor, nunca no repositório), as assinaturas SSH são verificadas contra esse ficheiro. |
 | `confirm` | antes do fetch | o `run` pede para escrever o nome da app. Sem terminal, precisa de `--yes=<app>`; a interface pede o nome. |
+| `approval` | o commit que chega, antes do merge | não há um pedido para esse commit aprovado por uma segunda pessoa. O `approvers` (nomes ou impressões digitais `SHA256:` de chaves) limita quem aprova; o `expiresHours` (por omissão 24) quanto dura um pedido. |
+
+**Aprovação a duas pessoas.** Com `approval: {}`, uma pessoa corre o
+[`request`](/pt/guide/deploy#approvals): o deploy faz fetch e fixa a ponta do
+branch. Outra pessoa corre `approve <id>`, ou usa **Approve** na sua própria
+interface. O servidor recusa a aprovação de quem pediu: a mesma chave SSH, ou (sem
+chaves) o mesmo nome. O `run` seguinte faz o deploy exactamente desse commit, uma
+vez. O `--override` nunca substitui uma aprovação. As pessoas distinguem-se pela
+chave SSH que abriu a sessão quando o sshd a expõe (`ExposeAuthInfo yes`); sem
+isso, só pelo nome declarado. Com impressões digitais em `approvers`, quem aprova
+tem de ter uma delas.
 
 Uma recusa é um erro de preflight com um id `policy.*`, e nada muda no servidor.
 O `run --override="<motivo>"` deixa passar um run recusado: o motivo (pelo

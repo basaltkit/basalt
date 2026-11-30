@@ -567,6 +567,16 @@ policy: {
 | `requireChecks` | the incoming commit, before the merge (`plan` too) | on GitHub, a status or check run failed, is still running, or there is none. `token` names a key of `<state dir>/deploy.env`; a fine-grained token with read access to commit statuses and checks is enough. |
 | `requireSigned` | the incoming commit, before the merge (`plan` too) | `git verify-commit` fails. With `allowedSigners` (an absolute path on the server, never in the repository), SSH signatures are checked against that file. |
 | `confirm` | before the fetch | `run` asks to type the app name. Without a terminal, it needs `--yes=<app>`; the UI asks for the name. |
+| `approval` | the incoming commit, before the merge | there is no request for that commit approved by a second person. `approvers` (names or `SHA256:` key fingerprints) limits who approves; `expiresHours` (default 24) how long a request lasts. |
+
+**Two-person approval.** With `approval: {}`, one person runs
+[`request`](/guide/deploy#approvals): the deploy fetches and pins the branch's tip.
+Someone else runs `approve <id>`, or uses **Approve** in their own deploy UI. The
+server refuses an approval from the requester: the same SSH key, or (without keys)
+the same name. The next `run` deploys exactly that commit, once. `--override` never
+replaces an approval. People are told apart by the SSH key that opened the session
+when sshd exposes it (`ExposeAuthInfo yes`); without it, only by their declared
+name. With key fingerprints in `approvers`, the approver must hold one of them.
 
 A refusal is a preflight error with a `policy.*` id, and nothing changes on the
 server. `run --override="<reason>"` lets a refused run through: the reason (at

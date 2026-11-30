@@ -232,6 +232,29 @@ describe('plan & deploy', () => {
     expect(sent.find((s) => s.route === 'run')?.body).not.toHaveProperty('override')
   })
 
+  it('approval: ask, then (someone else) approve; Deploy waits for an approved request', async () => {
+    const request = { id: '0123456789ab', sha: 'e'.repeat(40), state: 'pending', requestedBy: { actor: 'alice' }, requestedAt: '2026-11-30T10:00:00Z', expiresAt: '2026-12-01T10:00:00Z', note: 'release 2026.12' }
+    let stage: 'none' | 'pending' | 'approved' = 'none'
+    routes['plan'] = () => json(reply(plan({ blocking: false, questions: [], findings: [], approval: { required: true, sha: 'e'.repeat(40), ...(stage === 'none' ? {} : { request: { ...request, state: stage, ...(stage === 'approved' ? { approvedBy: { actor: 'bob' } } : {}) } }) } } as never)))
+    routes['request'] = () => { stage = 'pending'; return json(reply({ required: true, requests: [request] })) }
+    routes['approve'] = () => { stage = 'approved'; return json(reply({ required: true, requests: [request] })) }
+    await start()
+    click('Plan & deploy')
+    click('Run plan')
+    await until(() => has('needs a second person'))
+    const deploy = () => [...main().querySelectorAll('button')].find((b) => b.textContent === 'Deploy…') as HTMLButtonElement
+    expect(deploy().disabled).toBe(true)
+    ;(document.getElementById('approval-note') as HTMLInputElement).value = 'release 2026.12'
+    click('Request approval')
+    await until(() => has('waits for approval'))
+    expect(sent.find((s) => s.route === 'request')?.body).toMatchObject({ target: 'staging', note: 'release 2026.12' })
+    expect(deploy().disabled).toBe(true)
+    click('Approve')
+    await until(() => has('approved by bob'))
+    expect(sent.find((s) => s.route === 'approve')?.body).toMatchObject({ id: '0123456789ab' })
+    expect(deploy().disabled).toBe(false)
+  })
+
   it('the local server refuses an answer: the field says so', async () => {
     routes['run'] = () => json({ error: 'answers: env.API_TOKEN is not one of the questions of the last plan', field: 'env.API_TOKEN' }, 400)
     await start()

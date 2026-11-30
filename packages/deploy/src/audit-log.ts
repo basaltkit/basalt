@@ -40,7 +40,7 @@ export async function sshKeyFingerprint(host: Host): Promise<string | undefined>
 /** The entry without its own hash, in a fixed key order: what `hash` covers. */
 function body(entry: AuditEntry): string {
   const ordered: Record<string, unknown> = {}
-  for (const key of ['v', 'seq', 'at', 'kind', 'app', 'sha', 'previous', 'status', 'action', 'lead', 'actor', 'user', 'via', 'client', 'key', 'override', 'note', 'prev'] as const) {
+  for (const key of ['v', 'seq', 'at', 'kind', 'app', 'sha', 'previous', 'status', 'action', 'lead', 'approval', 'actor', 'user', 'via', 'client', 'key', 'override', 'note', 'prev'] as const) {
     if (entry[key] !== undefined) ordered[key] = entry[key]
   }
   return JSON.stringify(ordered)
@@ -79,7 +79,7 @@ export async function appendAudit(ctx: DeployContext, entry: Omit<AuditEntry, 'v
 export function releaseEntry(release: Release): Omit<AuditEntry, 'v' | 'seq' | 'prev' | 'app' | 'hash'> {
   return {
     at: release.at, kind: 'release', sha: release.sha, ...(release.previous ? { previous: release.previous } : {}), status: release.status,
-    ...(release.action ? { action: release.action } : {}), ...(release.lead ? { lead: release.lead } : {}),
+    ...(release.action ? { action: release.action } : {}), ...(release.lead ? { lead: release.lead } : {}), ...(release.approval ? { approval: release.approval } : {}),
     ...(release.actor ? { actor: release.actor } : {}), user: release.user, ...(release.via ? { via: release.via } : {}),
     ...(release.client ? { client: release.client } : {}), ...(release.key ? { key: release.key } : {}),
     ...(release.override ? { override: release.override } : {}), ...(release.note ? { note: release.note } : {}),
