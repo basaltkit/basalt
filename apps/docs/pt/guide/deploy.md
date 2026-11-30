@@ -792,6 +792,13 @@ No fim, a página mostra a release, o seu URL e as suas migrações:
   contém o comando de restauro do dump anterior ao deploy. É o servidor que
   decide de que cancelamento se trata, por isso um cancelamento já enviado de
   um terminal conta.
+- **Um deploy lançado à mão** (`run`, `env` ou `rollback` num terminal, por
+  cron ou em CI) escreve o mesmo log de execução que as execuções da própria
+  interface, a partir do deploy 0.13.2. A interface acompanha-o como qualquer
+  outra: **Active run**, **Attach**, **Show its log**. O log guarda o que o
+  deploy reporta (passos, linhas, achados, o resultado), com os valores do
+  `.env` ocultados. O output de uma ferramenta em stream (um build, o
+  `docker compose up`) fica só nesse terminal.
 
 ### Histórico e rollback {#history}
 

@@ -766,6 +766,12 @@ When it ends, the page shows the release, its URL and its migrations:
   the deploy mid-step, a migration may be left half-applied, and the log holds
   the restore command for the pre-deploy dump. The server decides which cancel
   it is, so a cancel already sent from a terminal counts.
+- **A deploy started by hand** (`run`, `env` or `rollback` in a terminal, by
+  cron or in CI) writes the same run log as the UI's own runs, from deploy
+  0.13.2. The UI follows it like any other: **Active run**, **Attach**,
+  **Show its log**. The log holds what the deploy reports (steps, lines,
+  findings, the result), with the `.env`'s values redacted. A tool's streamed
+  output (a build, `docker compose up`) stays in that terminal only.
 
 ### History and rollback {#history}
 
