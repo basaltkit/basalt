@@ -331,6 +331,26 @@ command points at it.
 | `dir` | `<stateDir>/backups` | Relative to the checkout. The default is `/var/lib/basalt/<app>/backups` (`0700`) once `install` ran: outside the checkout, so never in an image or a commit. |
 | `urlKey` | `'DATABASE_URL'` | With external infra: the key holding the database URL |
 | `container` | — | With external infra: dump inside this container (`docker exec`), with the server's own `pg_dump` |
+| `verify` | `true` | Read every dump back (`pg_restore --list`, where it was made) before migrating; a dump that does not read back stops the deploy (0.13.0) |
+| `offsite` | — | A copy of every dump on any S3 API, before migrating; see below (0.13.0) |
+
+A dump that stays on the server dies with the server. `offsite` copies each one
+to `<prefix><app>/<file>` in a bucket:
+
+```ts
+backup: {
+  offsite: { endpoint: 'https://s3.eu-west-1.amazonaws.com', bucket: 'acme-backups', prefix: 'prod/', accessKey: 'BACKUP_KEY_ID', secretKey: 'BACKUP_SECRET' },
+},
+```
+
+`accessKey` and `secretKey` name keys of `<state dir>/deploy.env` (or the
+deploy's environment), like [`notify`](#notify): never values in the config. The
+upload streams the file and fails closed: a refused upload stops the deploy
+before migrating. `required: false` turns that into a warning. Give the key
+write access to that prefix only, and let the bucket's lifecycle rules expire
+old dumps.
+
+Test the dumps with [`restore-drill`](/guide/deploy#restore-drill).
 
 For backups on a schedule, see [PostgreSQL backups](/guide/backup).
 

@@ -283,6 +283,22 @@ $ node node_modules/@basaltkit/deploy/dist/bin.js status
     pm2 acme-api: online (pid 4242, /srv/acme)
 ```
 
+### `restore-drill`: testar o último dump {#restore-drill}
+
+Um backup só vale o seu último restore. O `restore-drill` restaura o dump mais
+recente (ou `--dump=<ficheiro>`, um da pasta de backups) numa base de dados
+temporária ao lado da real, conta as tabelas e apaga a base temporária. A base
+real nunca é escrita. Fica com o lock do deploy, por isso um drill nunca coincide
+com uma migração, e fica registado no [log de auditoria](#audit), passe ou falhe.
+
+```console
+$ node node_modules/@basaltkit/deploy/dist/bin.js restore-drill
+    ok /var/lib/basalt/acme/backups/20261130T090000-e8e8e8e.dump restores: 42 table(s) in 6s (scratch database acme_drill_20261130t101500, dropped)
+```
+
+O utilizador da base de dados precisa de `CREATEDB`. Corre-o com agendamento
+(cron, como utilizador da app) para guardar prova de que os backups restauram.
+
 ### `audit`: o log de auditoria {#audit}
 
 O `audit` lista as últimas entradas de `<state dir>/audit.log`: todas as

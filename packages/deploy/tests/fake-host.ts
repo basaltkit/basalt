@@ -107,6 +107,8 @@ export class FakeHost implements Host {
         return result
       }
     }
+    // A dump reads back unless a test says otherwise (RFC 0011 F verifies every dump).
+    if ((command === 'pg_restore' || (command === 'docker' && args.includes('pg_restore'))) && args.includes('--list')) return { code: 0, stdout: PG_RESTORE_LIST, stderr: '' }
     return fail(`fake: no handler for ${command} ${args.join(' ')}`, 127)
   }
 
@@ -203,8 +205,8 @@ export class FakeHost implements Host {
     return this.certificates.get(servername) ?? this.certificates.get('*') ?? { error: 'getaddrinfo ENOTFOUND' }
   }
   async httpGet(url: string, options: { host?: string; socketPath?: string } = {}) { return this.http(url, options.host, options.socketPath) }
-  async httpRequest(url: string, options: { method: string; headers?: Record<string, string>; body?: string }) {
-    const request = { url, method: options.method, headers: options.headers ?? {}, body: options.body ?? '' }
+  async httpRequest(url: string, options: { method: string; headers?: Record<string, string>; body?: string; bodyFile?: string }) {
+    const request = { url, method: options.method, headers: options.headers ?? {}, body: options.bodyFile ? this.file(options.bodyFile) ?? '' : options.body ?? '' }
     this.requests.push(request)
     const answer = this.respond(request)
     return 'error' in answer ? answer : { status: answer.status, body: answer.body ?? '' }
@@ -302,3 +304,15 @@ export function ss(...listeners: Array<[number, number?]>): string {
 export function jlist(...processes: Array<{ name: string; cwd: string; pid?: number; status?: string }>): string {
   return JSON.stringify(processes.map((p) => ({ name: p.name, pid: p.pid ?? 4242, pm2_env: { pm_cwd: p.cwd, status: p.status ?? 'online' } })))
 }
+
+/** What `pg_restore --list` prints for a small dump. */
+export const PG_RESTORE_LIST = [
+  ';',
+  '; Archive created at 2026-10-11 12:00:00 UTC',
+  ';     dbname: acme',
+  '215; 1259 16390 TABLE public company acme',
+  '216; 1259 16398 TABLE public document acme',
+  '3401; 0 16390 TABLE DATA public company acme',
+  '3402; 0 16398 TABLE DATA public document acme',
+  '',
+].join('\n')

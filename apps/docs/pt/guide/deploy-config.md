@@ -338,6 +338,27 @@ restauro aponta para ele.
 | `urlKey` | `'DATABASE_URL'` | Com infra externa: a chave com o URL da base de dados |
 | `container` | — | Com infra externa: faz o dump dentro deste contentor (`docker exec`), com o `pg_dump` do próprio servidor |
 
+| `verify` | `true` | Lê cada dump de volta (`pg_restore --list`, onde foi feito) antes de migrar; um dump que não se lê pára o deploy (0.13.0) |
+| `offsite` | — | Uma cópia de cada dump em qualquer API S3, antes de migrar; vê abaixo (0.13.0) |
+
+Um dump que fica no servidor morre com o servidor. O `offsite` copia cada um
+para `<prefix><app>/<ficheiro>` num bucket:
+
+```ts
+backup: {
+  offsite: { endpoint: 'https://s3.eu-west-1.amazonaws.com', bucket: 'acme-backups', prefix: 'prod/', accessKey: 'BACKUP_KEY_ID', secretKey: 'BACKUP_SECRET' },
+},
+```
+
+O `accessKey` e o `secretKey` dão o nome de chaves de `<state dir>/deploy.env` (ou
+do ambiente do deploy), como no [`notify`](#notify): nunca valores na config. O
+upload envia o ficheiro em stream e falha fechado: um upload recusado pára o
+deploy antes de migrar. O `required: false` transforma isso num aviso. Dá à chave
+escrita só nesse prefixo, e deixa as regras de lifecycle do bucket expirar os
+dumps antigos.
+
+Testa os dumps com o [`restore-drill`](/pt/guide/deploy#restore-drill).
+
 Para backups agendados, vê [Backups PostgreSQL](/pt/guide/backup).
 
 ## `runtime` {#runtime}

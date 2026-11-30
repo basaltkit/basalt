@@ -409,6 +409,33 @@ export interface BackupConfig<E extends object = EnvShape> {
    * user and database come from the URL at `urlKey`.
    */
   container?: string
+  /**
+   * Read every dump back (`pg_restore --list`, where it was made) before
+   * migrating: a dump that does not read back stops the deploy. @default true
+   */
+  verify?: boolean
+  /**
+   * A copy of every dump off this server, to any S3 API (RFC 0011 F). The
+   * keys name entries of `<stateDir>/deploy.env` (or the environment), never
+   * values. A failed upload stops the deploy before migrating, unless
+   * `required: false`.
+   */
+  offsite?: OffsiteConfig
+}
+
+export interface OffsiteConfig {
+  /** e.g. `https://s3.eu-west-1.amazonaws.com`, `https://<account>.r2.cloudflarestorage.com`. */
+  endpoint: string
+  bucket: string
+  /** Before `<app>/<file>`. @default '' */
+  prefix?: string
+  region?: string
+  /** Key of deploy.env holding the access key id. */
+  accessKey: string
+  /** Key of deploy.env holding the secret. */
+  secretKey: string
+  /** @default true */
+  required?: boolean
 }
 
 export type RuntimeConfig = Pm2Runtime | ComposeRuntime
@@ -861,6 +888,16 @@ export function validateConfig<E extends object = EnvShape>(typed: DeployConfig<
     problems.push(`tenants: 'subdomain' behind caddy() needs onDemandTls: { ask: '/…' } — a certificate per tenant host, issued only for hosts the app vouches for`)
   }
   problems.push(...notifyProblems(config.notify))
+  const offsite = config.backup?.offsite
+  if (offsite) {
+    const KEY = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+    let endpoint: URL | undefined
+    try { endpoint = new URL(offsite.endpoint) } catch { endpoint = undefined }
+    if (!endpoint || (endpoint.protocol !== 'https:' && !['127.0.0.1', 'localhost'].includes(endpoint.hostname))) problems.push('backup.offsite.endpoint must be an https:// URL (or http:// to 127.0.0.1)')
+    if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(String(offsite.bucket))) problems.push('backup.offsite.bucket is not a bucket name')
+    if (offsite.prefix !== undefined && !/^[A-Za-z0-9!_.*'()/-]{0,200}$/.test(offsite.prefix)) problems.push('backup.offsite.prefix uses letters, digits and / ! _ . * \' ( ) - only')
+    for (const key of ['accessKey', 'secretKey'] as const) if (!KEY.test(String(offsite[key]))) problems.push(`backup.offsite.${key} names a key of deploy.env, never the value itself`)
+  }
   problems.push(...policyProblems(config.policy))
   if (config.runtime.kind === 'pm2' && config.runtime.zeroDowntime) {
     if (config.proxy?.kind !== 'apache' && config.proxy?.kind !== 'caddy') problems.push('runtime.zeroDowntime needs a proxy (apache() or caddy()): the proxy follows the socket link the deploy moves')

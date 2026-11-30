@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { constants, openSync, closeSync, writeSync } from 'node:fs'
+import { constants, createReadStream, openSync, closeSync, statSync, writeSync } from 'node:fs'
 import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import https from 'node:https'
@@ -72,7 +72,8 @@ export interface Host {
   /** `socketPath`: over a unix socket (the URL then gives only the path and the Host). */
   httpGet(url: string, options?: { host?: string; timeoutMs?: number; socketPath?: string }): Promise<{ status: number } | { error: string }>
   /** Any method, with headers and a body; the response body as text. Never throws. */
-  httpRequest(url: string, options: { method: string; headers?: Record<string, string>; body?: string; timeoutMs?: number }): Promise<{ status: number; body: string } | { error: string }>
+  /** `bodyFile`: the body is this file, streamed (an upload of a dump), never loaded into memory. */
+  httpRequest(url: string, options: { method: string; headers?: Record<string, string>; body?: string; bodyFile?: string; timeoutMs?: number }): Promise<{ status: number; body: string } | { error: string }>
   /** The environment the deploy itself was started with (answers for non-interactive runs). */
   env: Readonly<Record<string, string | undefined>>
   /** Whether a person can answer a prompt (a terminal, not CI). */
@@ -181,6 +182,8 @@ export interface ExecOptions {
   stream?: boolean
   /** Written to the child's stdin, then closed — SQL that carries a password, never an argument. */
   stdin?: string
+  /** The child's stdin is this file, read as is (a dump into `pg_restore`), never loaded into memory. */
+  stdinFile?: string
   /** The child gets this terminal (stdin too): it may ask questions. Nothing is captured. */
   interactive?: boolean
   /**
@@ -345,6 +348,7 @@ export function nodeHost(output: Output = consoleOutput()): Host {
       if (options.stdoutFile) {
         fd = openSync(options.stdoutFile, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC, 0o600)
       }
+      const input = options.stdinFile ? openSync(options.stdinFile, constants.O_RDONLY | constants.O_NOFOLLOW) : undefined
       return new Promise((resolve) => {
         let stdout = ''
         let stderr = ''
@@ -355,7 +359,7 @@ export function nodeHost(output: Output = consoleOutput()): Host {
           stdio: options.interactive ? 'inherit'
             : sink ? ['ignore', 'pipe', 'pipe']
             : options.stream ? ['ignore', 'inherit', 'inherit']
-            : [options.stdin === undefined ? 'ignore' : 'pipe', fd ?? 'pipe', 'pipe'],
+            : [input ?? (options.stdin === undefined ? 'ignore' : 'pipe'), fd ?? 'pipe', 'pipe'],
         })
         if (options.stdin !== undefined) child.stdin?.end(options.stdin)
         const decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') }
@@ -391,6 +395,7 @@ export function nodeHost(output: Output = consoleOutput()): Host {
           finished = true
           if (timer) clearTimeout(timer)
           if (fd !== undefined) closeSync(fd)
+          if (input !== undefined) closeSync(input)
           if (sink) {
             // A process the child left behind may still hold the pipes: stop reading them.
             child.stdout?.destroy()
@@ -629,9 +634,19 @@ export function nodeHost(output: Output = consoleOutput()): Host {
         const target = new URL(url)
         const client = target.protocol === 'https:' ? https : http
         const body = options.body ?? ''
+        let fileSize: number | undefined
+        if (options.bodyFile) {
+          try {
+            fileSize = statSync(options.bodyFile).size
+          } catch (error) {
+            resolve({ error: (error as Error).message })
+            return
+          }
+        }
+        const length = fileSize ?? (body ? Buffer.byteLength(body) : undefined)
         const request = client.request(target, {
           method: options.method,
-          headers: { ...options.headers, ...(body ? { 'content-length': String(Buffer.byteLength(body)) } : {}) },
+          headers: { ...options.headers, ...(length !== undefined ? { 'content-length': String(length) } : {}) },
           timeout: options.timeoutMs ?? 15_000,
         }, (response) => {
           const chunks: Buffer[] = []
@@ -641,7 +656,13 @@ export function nodeHost(output: Output = consoleOutput()): Host {
         })
         request.on('timeout', () => request.destroy(new Error('timed out')))
         request.on('error', (error) => resolve({ error: error.message }))
-        request.end(body)
+        if (options.bodyFile) {
+          const stream = createReadStream(options.bodyFile)
+          stream.on('error', (error) => request.destroy(error))
+          stream.pipe(request)
+        } else {
+          request.end(body)
+        }
       })
     },
   }
