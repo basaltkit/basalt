@@ -119,10 +119,13 @@ jobs:
               return false;
             }
           };
-          // Poll the whole set at once (10 rounds, 30 s apart) rather than
-          // waiting per package: a release can carry dozens of packages.
+          // Poll the whole set at once (30 rounds, 30 s apart: ~15 min) rather
+          // than waiting per package: a release can carry dozens of packages.
+          // npm can take several minutes to serve a new version — deploy@0.13.0
+          // took ~7 min (2026-11-30) and failed the 10-round (~4.5 min) check
+          // although it was published, attested and tagged.
           let missing = published.map(({ name, version }) => `${name}@${version}`);
-          for (let round = 0; round < 10 && missing.length > 0; round++) {
+          for (let round = 0; round < 30 && missing.length > 0; round++) {
             if (round > 0) await sleep(30_000);
             missing = missing.filter((spec) => !attested(spec));
           }
