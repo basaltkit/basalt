@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { readdir, readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -9,8 +10,9 @@ import { APP_CSS, INDEX_HTML } from './page.js'
 import { execRemote, follow, toReply, type FollowOptions, type SshRunner } from './remote.js'
 import { CLIENT_FILE, checkRequest, MAX_BODY_BYTES, SECURITY_HEADERS } from './security.js'
 import { IdleTimer, Session, type TimerApi } from './session.js'
+import { FleetRunner } from './fleet.js'
 import { APP_NAME, MUTATING, NOTE, OVERRIDE, REQUEST_ID, SHA, type RemoteCommand, type RemoteSpec } from './ssh.js'
-import { ACTOR, checkTarget, isLocale, LOCALES, NAME, readTargets, TargetsFileError, writeTargets, type Target, type TargetsFile } from './targets.js'
+import { ACTOR, checkTarget, isLocale, LOCALES, NAME, readTargets, TargetsFileError, writeTargets, type Fleet, type Target, type TargetsFile } from './targets.js'
 
 /**
  * The UI's local server (RFC 0009 §4, §7): `node:http` on 127.0.0.1 and a
@@ -91,6 +93,8 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   const controllers = new Set<AbortController>()
   let sshSessions = 0
   let stopped = false
+  /** Fleet deploys of this session, newest last (RFC 0013): the page polls them. */
+  const fleets: FleetRunner[] = []
 
   const server: Server = createServer((req, res) => {
     handle(req, res).catch((error: unknown) => {
@@ -120,6 +124,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
     stopped = true
     idle.stop()
     for (const controller of controllers) controller.abort()
+    for (const fleet of fleets) fleet.abort()
     await new Promise<void>((resolve) => {
       server.close(() => resolve())
       server.closeAllConnections()
@@ -230,7 +235,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
     try {
       const { file, exists } = await readTargets(options.targetsPath)
       const actor = file.actor ?? osActor
-      return { path: options.targetsPath, exists, ...(actor ? { actor } : {}), ...(file.locale ? { locale: file.locale } : {}), targets: file.targets }
+      return { path: options.targetsPath, exists, ...(actor ? { actor } : {}), ...(file.locale ? { locale: file.locale } : {}), targets: file.targets, ...(file.fleets?.length ? { fleets: file.fleets } : {}) }
     } catch (error) {
       if (error instanceof TargetsFileError) return { path: options.targetsPath, exists: true, targets: [], error: error.message }
       throw error
@@ -396,6 +401,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
       case 'targets/save': {
         const { file } = await loadFile()
         let targets = file.targets
+        let renamed: [string, string] | undefined
         if (body['target'] !== undefined) {
           const checked = checkTarget(body['target'])
           if (!checked.ok) throw new HttpError(422, 'the target is refused', { errors: checked.errors })
@@ -403,6 +409,7 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
           if (checked.value.name !== previous && targets.some((t) => t.name === checked.value.name)) {
             throw new HttpError(422, 'the target is refused', { errors: { name: `"${checked.value.name}" is already a target` } })
           }
+          if (checked.value.name !== previous) renamed = [previous, checked.value.name]
           const index = targets.findIndex((t) => t.name === previous)
           targets = index === -1 ? [...targets, checked.value] : targets.map((t, i) => (i === index ? checked.value : t))
         }
@@ -418,7 +425,8 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
           if (body['locale'] !== null && !isLocale(body['locale'])) throw new HttpError(422, 'the language is refused', { errors: { locale: `one of ${LOCALES.join(', ')}` } })
           locale = body['locale'] ?? undefined
         }
-        await writeTargets(options.targetsPath, { version: 1, ...(actor ? { actor } : {}), ...(locale ? { locale } : {}), targets })
+        const fleets = keepFleets(file.fleets, targets, renamed)
+        await writeTargets(options.targetsPath, { version: 1, ...(actor ? { actor } : {}), ...(locale ? { locale } : {}), targets, ...(fleets.length ? { fleets } : {}) })
         options.log(`targets saved to ${options.targetsPath}`)
         return json(res, 200, await targetsReply())
       }
@@ -426,7 +434,10 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
         const removed = body['name']
         if (typeof removed !== 'string' || !NAME.test(removed)) throw new HttpError(400, 'name: a target name')
         const { file } = await loadFile()
-        await writeTargets(options.targetsPath, { ...file, targets: file.targets.filter((t) => t.name !== removed) })
+        const remaining = file.targets.filter((t) => t.name !== removed)
+        const { fleets: _fleets, ...rest } = file
+        const fleets = keepFleets(file.fleets, remaining)
+        await writeTargets(options.targetsPath, { ...rest, targets: remaining, ...(fleets.length ? { fleets } : {}) })
         questions.delete(removed)
         return json(res, 200, await targetsReply())
       }
@@ -446,6 +457,56 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
         const id = body['id']
         if (typeof id !== 'string' || !REQUEST_ID.test(id)) throw new HttpError(400, 'id: the request id (12 hex digits)')
         return json(res, 200, await collect(t, actor, { command: 'approve', requestId: id }, timeouts.status))
+      }
+      case 'fleet/start': {
+        const name = body['fleet']
+        if (typeof name !== 'string' || !NAME.test(name)) throw new HttpError(400, 'fleet: a fleet name')
+        const { file } = await loadFile()
+        const fleet = file.fleets?.find((f) => f.name === name)
+        if (!fleet) throw new HttpError(404, `no fleet "${name}"`)
+        if (body['confirm'] !== true) throw new HttpError(428, 'a fleet deploy needs a confirmation')
+        if (fleet.protected && body['confirmName'] !== fleet.name) throw new HttpError(428, `${fleet.name} is protected: type its name to confirm`)
+        if (fleets.some((f) => f.run.fleet === name && (f.run.state === 'planning' || f.run.state === 'running'))) throw new HttpError(409, `${name} is already being deployed from this UI`)
+        const members = fleet.targets.map((n) => file.targets.find((t) => t.name === n) as Target)
+        const busyNow = members.filter((t) => busy.has(t.name)).map((t) => t.name)
+        if (busyNow.length > 0) throw new HttpError(409, `a change to ${busyNow.join(', ')} is already in progress from this UI`)
+        const actor = file.actor ?? osActor
+        const runner = new FleetRunner(randomBytes(6).toString('hex'), fleet, members, {
+          plan: async (t) => {
+            const reply = await collect(t, actor, { command: 'plan' }, timeouts.plan)
+            const result = reply.result as Partial<PlanResult> | undefined
+            if (reply.hello && Array.isArray(result?.questions)) questions.set(t.name, new Set(result.questions.map((q) => q.id)))
+            return reply
+          },
+          run: (t, yes) => collect(t, actor, { command: 'run', detach: true, ...(yes ? { yes } : {}) }, timeouts.detach),
+          follow: async (t, runId, signal) => {
+            const release = claim(t.name, 'attach')
+            let ended: { exitCode?: number; reason?: string } = { reason: 'the run was not followed' }
+            try {
+              await follow(options.runner, t, runId, 0, (message) => {
+                if (message.kind === 'state' && message.state === 'ended') ended = { ...(message.exitCode !== undefined ? { exitCode: message.exitCode } : {}), ...(message.reason ? { reason: message.reason } : {}) }
+              }, { signal, ...options.follow })
+            } finally {
+              release()
+            }
+            return ended
+          },
+          now: () => new Date(),
+        })
+        fleets.push(runner)
+        if (fleets.length > 10) fleets.shift()
+        options.log(`fleet ${name}: ${members.map((t) => t.name).join(', ')} in batches of ${fleet.batch ?? 1}`)
+        void runner.go().then((run) => options.log(`fleet ${name}: ${run.state}${run.message ? ` — ${run.message}` : ''}`))
+        return json(res, 200, { run: runner.run })
+      }
+      case 'fleet/status':
+        return json(res, 200, { runs: fleets.map((f) => f.run) })
+      case 'fleet/stop': {
+        const id = body['id']
+        const runner = fleets.find((f) => f.run.id === id)
+        if (!runner) throw new HttpError(404, 'no such fleet deploy')
+        runner.stop()
+        return json(res, 200, { run: runner.run })
       }
       case 'audit': {
         // Read-only on the server (no lock): the audit log and whether its chain holds (deploy 0.13+).
@@ -550,4 +611,12 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
   }
 
   return session.pair ? { port, url, launchUrl: url, pairCode: session.launchCode, close } : { port, url, launchUrl: `${url}#launch=${session.launchCode}`, close }
+}
+
+/** Fleets survive a save: a renamed target is renamed in them, a removed one leaves them, a fleet under two targets goes. */
+export function keepFleets(fleets: Fleet[] | undefined, targets: Target[], renamed?: [string, string]): Fleet[] {
+  const names = new Set(targets.map((t) => t.name))
+  return (fleets ?? [])
+    .map((f) => ({ ...f, targets: f.targets.map((n) => (renamed && n === renamed[0] ? renamed[1] : n)).filter((n) => names.has(n)) }))
+    .filter((f) => f.targets.length >= 2)
 }

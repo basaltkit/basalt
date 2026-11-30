@@ -33,7 +33,22 @@ export interface TargetsFile {
   /** The page's language, as the operator last chose it. */
   locale?: Locale
   targets: Target[]
+  /** Groups of targets deployed together, in batches (RFC 0013). Edited in this file. */
+  fleets?: Fleet[]
 }
+
+/** Several servers of one app, deployed batch by batch; the first failure stops the rest. */
+export interface Fleet {
+  name: string
+  /** Target names, in the order they are deployed. */
+  targets: string[]
+  /** How many deploy at once. @default 1 — one server at a time. */
+  batch?: number
+  /** The fleet's name typed to confirm. */
+  protected?: boolean
+}
+
+export const MAX_FLEETS = 20
 
 /** The languages the page speaks (client/i18n.ts). */
 export const LOCALES = ['en', 'pt'] as const
@@ -50,7 +65,8 @@ export const RELATIVE_PATH = /^[A-Za-z0-9._-][A-Za-z0-9._/-]{0,127}$/
 export const ACTOR = /^[A-Za-z0-9._@+-]{1,64}$/
 
 const TARGET_FIELDS = new Set(['name', 'ssh', 'port', 'dir', 'node', 'config', 'protected'])
-const FILE_FIELDS = new Set(['version', 'actor', 'locale', 'targets'])
+const FILE_FIELDS = new Set(['version', 'actor', 'locale', 'targets', 'fleets'])
+const FLEET_FIELDS = new Set(['name', 'targets', 'batch', 'protected'])
 /** No file the UI reads is larger: a targets file is a few hundred bytes. */
 const MAX_FILE_BYTES = 1024 * 1024
 export const MAX_TARGETS = 100
@@ -128,8 +144,36 @@ export function checkTargetsFile(input: unknown): Checked<TargetsFile> {
       targets.push(checked.value)
     })
   }
+  const fleets: Fleet[] = []
+  const rawFleets = input['fleets']
+  if (rawFleets !== undefined) {
+    if (!Array.isArray(rawFleets) || rawFleets.length > MAX_FLEETS) errors['fleets'] = `fleets must be a list of at most ${MAX_FLEETS}`
+    else {
+      const known = new Set(targets.map((t) => t.name))
+      const names = new Set<string>()
+      rawFleets.forEach((item, index) => {
+        const at = `fleets[${index}]`
+        if (!isObject(item)) { errors[at] = 'a fleet is an object'; return }
+        for (const key of Object.keys(item)) if (!FLEET_FIELDS.has(key)) errors[`${at}.${key}`] = `unknown field "${key}"`
+        const name = item['name']
+        if (typeof name !== 'string' || !NAME.test(name)) errors[`${at}.name`] = 'lowercase letters, digits and -, at most 40'
+        else if (names.has(name)) errors[`${at}.name`] = `"${name}" is used twice`
+        const members = item['targets']
+        if (!Array.isArray(members) || members.length < 2 || members.length > MAX_TARGETS || members.some((m) => typeof m !== 'string' || !known.has(m)) || new Set(members).size !== members.length) {
+          errors[`${at}.targets`] = 'two or more distinct names of targets in this file'
+        }
+        const batch = item['batch']
+        if (batch !== undefined && (typeof batch !== 'number' || !Number.isInteger(batch) || batch < 1 || batch > 20)) errors[`${at}.batch`] = 'a whole number, 1–20'
+        const prot = item['protected']
+        if (prot !== undefined && typeof prot !== 'boolean') errors[`${at}.protected`] = 'true or false'
+        if (Object.keys(errors).some((k) => k.startsWith(at))) return
+        names.add(name as string)
+        fleets.push({ name: name as string, targets: members as string[], ...(batch === undefined ? {} : { batch: batch as number }), ...(prot === true ? { protected: true } : {}) })
+      })
+    }
+  }
   if (Object.keys(errors).length > 0) return { ok: false, errors }
-  return { ok: true, value: { version: 1, ...(actor === undefined ? {} : { actor: actor as string }), ...(locale === undefined ? {} : { locale: locale as Locale }), targets } }
+  return { ok: true, value: { version: 1, ...(actor === undefined ? {} : { actor: actor as string }), ...(locale === undefined ? {} : { locale: locale as Locale }), targets, ...(fleets.length ? { fleets } : {}) } }
 }
 
 /** `$XDG_CONFIG_HOME/basalt/deploy-targets.json` (absolute only, per the spec), `%APPDATA%\basalt\…` on Windows. */

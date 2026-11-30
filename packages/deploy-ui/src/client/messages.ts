@@ -56,5 +56,7 @@ export interface TargetsReply {
   /** The page's language, as the operator last chose it. */
   locale?: 'en' | 'pt'
   targets: TargetView[]
+  /** Groups of targets deployed in batches (RFC 0013), edited in the targets file. */
+  fleets?: Array<{ name: string; targets: string[]; batch?: number; protected?: boolean }>
   error?: string
 }

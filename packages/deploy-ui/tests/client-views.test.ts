@@ -640,6 +640,38 @@ describe('the server screen (metrics, deploy 0.12+)', () => {
   })
 })
 
+describe('fleet', () => {
+  const runView = (state: string, targets: Array<[string, string]>) => ({ id: 'abcdef012345', fleet: 'prod', startedAt: '2026-11-30T12:00:00Z', state, batch: 1, targets: targets.map(([name, s]) => ({ name, state: s })) })
+
+  it('lists the fleets of the targets file; deploying one confirms, starts, then follows its state', async () => {
+    routes['targets'] = () => json({ ...targets, fleets: [{ name: 'prod', targets: ['staging', 'production'], batch: 1, protected: true }] })
+    let polls = 0
+    routes['fleet/status'] = () => json({ runs: polls++ === 0 ? [] : [runView(polls > 2 ? 'ok' : 'running', [['staging', 'ok'], ['production', polls > 2 ? 'ok' : 'running']])] })
+    routes['fleet/start'] = () => json({ run: runView('planning', [['staging', 'planning'], ['production', 'planning']]) })
+    await start()
+    click('Fleet')
+    await until(() => has('2 servers, 1 at a time.'))
+    expect(has('staging → production')).toBe(true)
+    click('Deploy fleet…')
+    await until(() => document.getElementById('confirm-name') !== null)
+    const name = document.getElementById('confirm-name') as HTMLInputElement
+    name.value = 'prod'
+    name.dispatchEvent(new Event('input'))
+    await confirmDialog('Deploy fleet…')
+    await until(() => sent.some((s) => s.route === 'fleet/start'))
+    expect(sent.find((s) => s.route === 'fleet/start')?.body).toEqual({ fleet: 'prod', confirm: true, confirmName: 'prod' })
+    await until(() => has('every server deployed'), 'the fleet to finish')
+  })
+
+  it('no fleet yet: says where to add one', async () => {
+    routes['fleet/status'] = () => json({ runs: [] })
+    await start()
+    click('Fleet')
+    await until(() => has('No fleets yet'))
+    expect(has('"fleets"')).toBe(true)
+  })
+})
+
 describe('delivery', () => {
   const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString()
   const entries = [
