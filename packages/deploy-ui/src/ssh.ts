@@ -36,6 +36,10 @@ export type RemoteCommand = typeof REMOTE_COMMANDS[number]
 export const MUTATING: ReadonlySet<RemoteCommand> = new Set(['env', 'run', 'rollback', 'cancel'])
 
 export const SHA = /^[0-9a-f]{7,40}$/
+/** An app name, as the deploy's config allows it. */
+export const APP_NAME = /^[a-z][a-z0-9-]{1,30}$/
+/** An override reason: 10–300 printable characters, one line (it is quoted as one shell word). */
+export const OVERRIDE = /^[^\u0000-\u001f\u007f-\u009f]{10,300}$/
 
 /** What a remote invocation may carry: every flag is built here, never copied from a request. */
 export interface RemoteSpec {
@@ -48,6 +52,10 @@ export interface RemoteSpec {
   detach?: boolean
   /** run. */
   unhold?: boolean
+  /** run: the app name `policy.confirm` asks for (deploy 0.13+). */
+  yes?: string
+  /** run: the reason to go through the policies' refusals (deploy 0.13+), recorded and notified. */
+  override?: string
   /** rollback; commits (with `from`, or with `rollbackPreview`). */
   to?: string
   /** commits: the older commit of a range. */
@@ -97,6 +105,14 @@ export function remoteCommand(target: Target, spec: RemoteSpec, actor?: string):
   if (spec.unhold) {
     if (spec.command !== 'run') refuse('--unhold off run')
     words.push('--unhold')
+  }
+  if (spec.yes !== undefined) {
+    if (spec.command !== 'run' || !APP_NAME.test(spec.yes)) refuse('the confirmed app name')
+    words.push(`--yes=${spec.yes}`)
+  }
+  if (spec.override !== undefined) {
+    if (spec.command !== 'run' || !OVERRIDE.test(spec.override)) refuse('the override reason')
+    words.push(`--override=${spec.override}`)
   }
   if (spec.command === 'commits') {
     // Two shas, or the rollback preview: never anything else.

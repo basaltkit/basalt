@@ -86,6 +86,9 @@ Options:
   --allow-root        run an app-user command as root anyway (refused by default)
   --unsafe-tool       let install/bootstrap run from files another user can change (refused by default)
   --actor=<name>      who deploys, recorded with the release (default $BASALT_DEPLOY_ACTOR, else $USER)
+  --override=<reason> run: go through the policy's refusals (freeze, window, checks, signature);
+                     the reason (≥10 characters) is recorded with the release and notified
+  --yes=<app>         run: the typed confirmation policy.confirm asks for
   --skip=<steps>      ${SKIPPABLE.join(', ')} (comma-separated); --no-fetch = --skip=fetch
   -h, --help
 `
@@ -427,6 +430,10 @@ function outcomeError(command: string, writer: EventWriter): EventBody {
 function checkFlags(flags: Flags, json: boolean, env: Host['env']): void {
   const via = flags.values.get('via')
   if (via !== undefined && via !== 'ui') throw usage('--via takes only ui')
+  for (const name of ['override', 'yes']) {
+    if ((flags.values.has(name) || flags.switches.has(name)) && flags.command !== 'run') throw usage(`--${name}=<…> is an option of run`)
+    if (flags.switches.has(name)) throw usage(`--${name} needs a value: --${name}=<…>`)
+  }
   if ((flags.switches.has('first-only') || flags.values.has('first-only')) && (flags.command !== 'cancel' || flags.values.has('first-only'))) throw usage('--first-only is a switch of cancel')
   const protocolOnly = ['answers', 'answer-timeout', 'detach', 'from-seq', 'follow', 'run-id']
   if (!json) {
@@ -483,7 +490,7 @@ function commitsRequest(flags: Flags): { from: string; to: string } | { rollback
 /** The flags a detached child gets again — never an answer. */
 function forwarded(flags: Flags): string[] {
   const out: string[] = []
-  for (const name of ['actor', 'via', 'skip', 'to', 'config', 'overrides']) {
+  for (const name of ['actor', 'via', 'skip', 'to', 'config', 'overrides', 'override', 'yes']) {
     const value = flags.values.get(name)
     if (value !== undefined) out.push(`--${name}=${value}`)
   }
@@ -562,7 +569,11 @@ async function session(flags: Flags, host: Host, cwd: string, reporter: Reporter
     }
     const ctx = await createContext(host, cwd, config)
     const via = flags.values.get('via') === 'ui' ? { via: 'ui' as const } : {}
-    const actor = { ...(flags.values.has('actor') ? { actor: flags.values.get('actor') as string } : {}), allowRoot, ...via }
+    const policy = {
+      ...(flags.values.has('override') ? { override: flags.values.get('override') as string } : {}),
+      ...(flags.values.has('yes') ? { yes: flags.values.get('yes') as string } : {}),
+    }
+    const actor = { ...(flags.values.has('actor') ? { actor: flags.values.get('actor') as string } : {}), allowRoot, ...via, ...policy }
     const detaching = machine !== undefined && flags.switches.has('detach')
     const options: RunOptions = { ...actor, ...(machine && LOCKED.has(flags.command) && !detaching ? { protocol: await protocolHooks(machine, ctx) } : {}) }
     const detachRequest = (command: 'run' | 'rollback') => ({

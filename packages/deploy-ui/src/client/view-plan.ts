@@ -130,6 +130,14 @@ function deployForm(app: App, questions: PromptDescriptor[], blocking: boolean):
   const message = el('div', { aria: { live: 'polite' } })
   const hold = app.status?.hold
   const unhold = el('input', { type: 'checkbox', id: 'unhold' })
+  // deploy 0.13+: only policies stop the run (freeze, window, checks, signature) — a reason lets it through.
+  const stops = (app.plan?.findings ?? []).filter((f) => f.level === 'error')
+  const policyOnly = blocking && stops.length > 0 && stops.every((f) => f.id.startsWith('policy.') && f.id !== 'policy.confirm')
+  const override = el('textarea', { id: 'override', aria: { describedby: 'override-help' } }) as HTMLTextAreaElement
+  override.rows = 2
+  override.maxLength = 300
+  const confirmApp = app.plan?.confirm?.app
+  const typeName = confirmApp ?? (target?.protected ? target.name : undefined)
   const attended = el('input', { type: 'checkbox', id: 'attended' })
 
   const showFieldError = (id: string, text: string) => {
@@ -155,7 +163,7 @@ function deployForm(app: App, questions: PromptDescriptor[], blocking: boolean):
       ],
       confirmLabel: deploy ? t('plan.deploy') : t('plan.writeEnv'),
       danger: true,
-      ...(target.protected ? { typeToConfirm: target.name } : {}),
+      ...(deploy && typeName !== undefined ? { typeToConfirm: typeName } : target.protected ? { typeToConfirm: target.name } : {}),
     })
     if (!ok) return
     const answers = collectAnswers(fields)
@@ -166,6 +174,9 @@ function deployForm(app: App, questions: PromptDescriptor[], blocking: boolean):
       return
     }
     if (unhold.checked) body['unhold'] = true
+    if (confirmApp !== undefined) body['yes'] = confirmApp
+    const reason = override.value.trim()
+    if (policyOnly && reason.length > 0) body['override'] = reason
     if (attended.checked) {
       body['attended'] = true
       app.attended(t('plan.runAttended', { name: target.name }), 'run', body)
@@ -205,9 +216,18 @@ function deployForm(app: App, questions: PromptDescriptor[], blocking: boolean):
         hold ? el('div', { class: 'field check' }, el('label', { for: 'unhold' }, unhold, el('span', {}, t('plan.unhold'), el('code', {}, hold.sha.slice(0, 12)), t('plan.unholdTail')))) : null,
         el('details', { class: 'advanced' }, el('summary', {}, t('plan.advanced')),
           el('div', { class: 'field check' }, el('label', { for: 'attended' }, attended, el('span', {}, t('plan.attended')))))),
-      blocking ? banner('err', t('plan.blocks')) : null,
+      blocking && !policyOnly ? banner('err', t('plan.blocks')) : null,
+      policyOnly ? banner('warn', t('plan.policyBlocks')) : null,
+      policyOnly ? el('div', { class: 'field' }, el('label', { for: 'override' }, t('plan.overrideLabel')), override, el('span', { id: 'override-help', class: 'muted' }, t('plan.overrideHelp'))) : null,
       message),
     el('div', { class: 'card-foot' },
       button(t('plan.writeEnvOnly'), () => { void send('env') }),
-      el('button', { type: 'submit', class: 'primary', disabled: blocking }, t('plan.deployEllipsis'))))
+      deployButton(blocking, policyOnly, override)))
+}
+
+/** Disabled while the plan blocks — unless only policies block and a reason of 10+ characters is typed. */
+function deployButton(blocking: boolean, policyOnly: boolean, override: HTMLTextAreaElement): HTMLElement {
+  const submit = el('button', { type: 'submit', class: 'primary', disabled: blocking }, t('plan.deployEllipsis')) as HTMLButtonElement
+  if (policyOnly) override.addEventListener('input', () => { submit.disabled = override.value.trim().length < 10 })
+  return submit
 }

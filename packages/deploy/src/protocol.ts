@@ -57,6 +57,8 @@ export interface Release {
   client?: string
   /** `ssh`, `ci`, `terminal` or `batch`. */
   via?: string
+  /** `--override=<reason>`: the policies this release went through anyway (0.13.0). */
+  override?: string
 }
 
 /**
@@ -303,6 +305,8 @@ export interface PlanResult {
   blocking: boolean
   /** What a run would deploy: from the checkout's HEAD to the branch's tip on the remote. */
   commits?: Commits
+  /** `policy.confirm` (0.13.0): a run needs `--yes=<app>` (the UI asks to type the name). */
+  confirm?: { app: string }
 }
 
 /** `commits`: the commits between two releases, or what a rollback would take out of production. */

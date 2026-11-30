@@ -54,6 +54,7 @@ const en = defineMessages({
   'feature.commits': 'the commit lists in Plan, History and Rollback ({since})',
   'feature.source': 'the app\'s git source in the target bar ({since})',
   'feature.metrics': 'the Server screen ({since})',
+  'feature.policies': 'deploy policies: confirmation and overrides ({since})',
   'targets.identity': 'app {app} · {source}',
   'targets.app': 'app {app}',
 
@@ -245,6 +246,9 @@ const en = defineMessages({
   'plan.advanced': 'Advanced',
   'plan.attended': ' Attended: the run stops at its next step if this page closes or the UI quits',
   'plan.blocks': 'The plan found problems that stop a run: fix them first.',
+  'plan.policyBlocks': 'Only the deploy policy stops this run (freeze, window, checks or signature). You can go through it with a reason: it is recorded with the release and notified.',
+  'plan.overrideLabel': 'Reason to override the policy',
+  'plan.overrideHelp': 'At least 10 characters, one line.',
   'plan.writeEnvOnly': 'Write .env only…',
   'plan.deployEllipsis': 'Deploy…',
 
@@ -457,6 +461,7 @@ const pt: Record<MessageKey, MessageValue> = {
   'feature.commits': 'as listas de commits no Plano, Histórico e Rollback ({since})',
   'feature.source': 'a origem git da app na barra do destino ({since})',
   'feature.metrics': 'o ecrã Servidor ({since})',
+  'feature.policies': 'políticas de deploy: confirmação e overrides ({since})',
   'targets.identity': 'app {app} · {source}',
   'targets.app': 'app {app}',
 
@@ -641,6 +646,9 @@ const pt: Record<MessageKey, MessageValue> = {
   'plan.advanced': 'Avançado',
   'plan.attended': ' Assistida: a execução pára no passo seguinte se esta página fechar ou a UI sair',
   'plan.blocks': 'O plano encontrou problemas que impedem uma execução: corrige-os primeiro.',
+  'plan.policyBlocks': 'Só a política de deploy impede esta execução (congelamento, janela, verificações ou assinatura). Podes avançar com um motivo: fica registado com a release e é notificado.',
+  'plan.overrideLabel': 'Motivo para ultrapassar a política',
+  'plan.overrideHelp': 'Pelo menos 10 caracteres, uma linha.',
   'plan.writeEnvOnly': 'Escrever só o .env…',
   'plan.deployEllipsis': 'Fazer deploy…',
 

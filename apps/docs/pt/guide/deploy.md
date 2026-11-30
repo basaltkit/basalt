@@ -391,7 +391,8 @@ comando termina primeiro.
 
 Opções úteis: `--skip=fetch,backup,tls,disk`, `--config=<file>`,
 `--actor=<name>` (registado com a release; por omissão `$BASALT_DEPLOY_ACTOR`,
-senão `$USER`). O `--json` muda para o modo máquina: eventos NDJSON, usados
+senão `$USER`) e, com uma [`policy`](/pt/guide/deploy-config#policy),
+`--override="<motivo>"` e `--yes=<app>`. O `--json` muda para o modo máquina: eventos NDJSON, usados
 pela interface e por scripts. O modo máquina também permite execuções
 destacadas: `run --json=1 --detach`, `attach <runId> --json --follow` e
 `cancel <runId>`. Vê o
@@ -585,6 +586,13 @@ commits que traz aparecem com ele. Se o branch foi reescrito no remoto, o
 cartão avisa que uma execução o recusaria e lista os commits que só o servidor
 tem. Se a lista não puder ser lida, o cartão diz porquê, e o **Deploy…**
 continua a funcionar.
+
+Com uma [`policy`](/pt/guide/deploy-config#policy) (deploy 0.13.0): quando só a
+política bloqueia (um congelamento, a janela, as verificações, a assinatura), a
+página di-lo e mostra o campo **motivo para ultrapassar a política**. O
+**Deploy…** fica activo quando o motivo tem 10 caracteres, e o motivo fica
+registado com a release. Com `confirm: true`, o diálogo de confirmação pede
+para escrever o nome da app.
 
 ![What will go out: 57 commits de d4d4d4d a e8e8e8e, do mais recente para o mais antigo: um merge do pull request #218, três commits de Ana Silva e renovate[bot], um assunto longo cortado com reticências, e "+ 52 older commits not shown — the server sends at most 50 per list"](/guide/deploy/ui-plan-commits.png)
 

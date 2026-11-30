@@ -534,6 +534,38 @@ O que o `basalt-deploy bootstrap` prepara num servidor novo.
 | `swapGb` | `4` | Swap criada quando a RAM tem menos de 6 GB e não há swap; `0` quer dizer nunca |
 | `firewall` | `true` | ufw: SSH, mais 80/443 atrás de um proxy. Só é ligada quando nada mais está a escutar. |
 
+## `policy` {#policy}
+
+Quando um deploy pode correr, e o que o commit que traz tem de provar (0.13.0,
+[RFC 0011](https://github.com/basaltkit/basalt/blob/main/docs/rfcs/0011-deploy-enterprise-controls.md)).
+
+```ts
+policy: {
+  freeze: [{ from: '2026-12-20', to: '2027-01-05', reason: 'fecho de ano' }],
+  windows: { days: ['mon', 'tue', 'wed', 'thu'], hours: [9, 17], tz: 'Africa/Luanda' },
+  requireChecks: { provider: 'github', repo: 'acme/api', token: 'GITHUB_CHECKS_TOKEN' },
+  requireSigned: { allowedSigners: '/etc/basalt/acme.allowed_signers' },
+  confirm: true,
+},
+```
+
+| Regra | Verificada | Recusa quando |
+|---|---|---|
+| `freeze` | preflight (também no `plan`) | agora está entre `from` (incluído) e `to` (excluído); o `reason` é mostrado |
+| `windows` | preflight (também no `plan`) | o dia não está em `days`, ou a hora está fora de `hours` (`[9, 17]` = 09:00–16:59), no `tz` (por omissão UTC) |
+| `requireChecks` | o commit que chega, antes do merge (também no `plan`) | no GitHub, um status ou check run falhou, ainda está a correr, ou não há nenhum. O `token` dá o nome de uma chave de `<state dir>/deploy.env`; basta um token fine-grained com leitura de commit statuses e checks. |
+| `requireSigned` | o commit que chega, antes do merge (também no `plan`) | o `git verify-commit` falha. Com `allowedSigners` (um caminho absoluto no servidor, nunca no repositório), as assinaturas SSH são verificadas contra esse ficheiro. |
+| `confirm` | antes do fetch | o `run` pede para escrever o nome da app. Sem terminal, precisa de `--yes=<app>`; a interface pede o nome. |
+
+Uma recusa é um erro de preflight com um id `policy.*`, e nada muda no servidor.
+O `run --override="<motivo>"` deixa passar um run recusado: o motivo (pelo
+menos 10 caracteres) transforma os erros da política em avisos, fica registado
+como `override` da release e segue nas [notificações](#notify). Nunca salta
+outras verificações, nem substitui o `--yes`.
+
+Um `rollback` nunca é parado pelo `freeze` nem pelas `windows`: repor o serviço
+não é uma mudança.
+
 ## `notify` {#notify}
 
 O Slack, o Microsoft Teams ou um webhook vosso ficam a saber quando um run
