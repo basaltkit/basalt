@@ -15,6 +15,8 @@ import { applyInfra, describeInfra, dockerPostgres, maintainServices, planInfra,
 import { appRoleOf, describeServices, dumpContainer, dumpUrlKey, externalOf, externalPostgres, grantTenantSchemas } from './services.js'
 import { pm2List, pm2Preflight, pm2Release, resolvePort, pm2Retire, pm2StartColour } from './pm2.js'
 import { activeColour, colourName, currentSocket, listenEnv, other, proxiedSockets, requireSocketDir, socketDirProblem, socketPath, switchTo, zeroDowntime, type Colour } from './zero.js'
+import { approvalFor, approvalsResult, approveRequest, consumeRequest, createRequest, listRequests } from './approval.js'
+import type { ApprovalRequest } from './protocol.js'
 import { appendAudit, sshKeyFingerprint } from './audit-log.js'
 import { applyOverride, checkOverride, commitFindings, confirmDeploy, timeFindings } from './policy.js'
 import { notifyQuietly, releasePayload } from './notify.js'
@@ -620,6 +622,7 @@ export async function plan(ctx: DeployContext, options: RunOptions = {}): Promis
     blocking,
     commits,
     ...(config.policy?.confirm ? { confirm: { app: config.app } } : {}),
+    ...(config.policy?.approval ? { approval: await planApproval(ctx, commits) } : {}),
   })
   return blocking ? 1 : 0
 }
@@ -726,6 +729,17 @@ async function runLocked(ctx: DeployContext, options: RunOptions): Promise<numbe
 
   const previous = await git(ctx, ['rev-parse', 'HEAD'])
   let heldOverride = false
+  let approved: ApprovalRequest | undefined
+  // Two-person approval (RFC 0011 G): never overridden; consumed once the commit is in the checkout.
+  const gate = async (commit: string) => {
+    if (!config.policy?.approval) return
+    const found = await approvalFor(ctx, commit)
+    if ('finding' in found) stopOnErrors(ctx, [found.finding], 'policy')
+    else {
+      approved = found.request
+      host.out.ok(`approved: request ${found.request.id} by ${found.request.requestedBy.actor}, approved by ${found.request.approvedBy?.actor ?? '?'}`)
+    }
+  }
   if (!skip.has('fetch')) {
     const target = gitTarget(ctx)
     await step(ctx, 'fetch', async () => {
@@ -734,16 +748,22 @@ async function runLocked(ctx: DeployContext, options: RunOptions): Promise<numbe
       heldOverride = await refuseHeld(ctx, incoming, options)
       // Before the merge: a commit the policies refuse never reaches the checkout.
       stopOnErrors(ctx, applyOverride(await commitFindings(ctx, incoming), options.override), 'policy')
+      await gate(incoming)
       await git(ctx, ['merge', '--ff-only', target.tracking])
     })
   } else {
     heldOverride = await refuseHeld(ctx, previous, options)
     stopOnErrors(ctx, applyOverride(await commitFindings(ctx, previous), options.override), 'policy')
+    await gate(previous)
   }
   const sha = await git(ctx, ['rev-parse', 'HEAD'])
   host.out.info(sha === previous ? `already at ${sha.slice(0, 7)}` : `${previous.slice(0, 7)} → ${sha.slice(0, 7)}`)
   const applied = sha === previous ? [] : migrationNames((await git(ctx, ['diff', '--name-only', previous, sha])).split('\n'))
   const record: Release = { sha, previous, at: host.now().toISOString(), user: host.env['USER'] ?? String(host.uid()), status: 'failed', migrations: applied, action: 'run', ...(options.override ? { override: options.override.trim() } : {}) }
+  if (approved) {
+    await consumeRequest(ctx, approved)
+    record.approval = `${approved.id} by ${approved.requestedBy.actor}, approved by ${approved.approvedBy?.actor ?? '?'}`
+  }
   const lead = sha === previous ? undefined : await leadTime(ctx, previous, sha)
   if (lead) record.lead = lead
   const { status: _status, ...starting } = releasePayload(ctx, { ...ctx.audit, ...record })
@@ -1216,4 +1236,60 @@ export async function drill(ctx: DeployContext, dump: string | undefined, option
     host.out.result?.('restore-drill', { dump: file, ok: true, tables: outcome.tables, seconds: outcome.seconds })
     return 0
   })
+}
+
+/**
+ * `basalt-deploy request [--note=…]` (RFC 0011 G): fetch, pin the branch's
+ * tip, and record a request someone else approves. Changes no code.
+ */
+export async function requestCommand(ctx: DeployContext, note: string | undefined, options: RunOptions = {}): Promise<number> {
+  return locked(ctx, 'request', options, false, async () => {
+    const { host } = ctx
+    if (!ctx.config.policy?.approval) throw new DeployError('this app has no policy.approval: a run needs no request')
+    const target = gitTarget(ctx)
+    await git(ctx, fetchArgs(target), { noPrompt: !host.interactive() })
+    const sha = await git(ctx, ['rev-parse', '--verify', '--end-of-options', `${target.tracking}^{commit}`])
+    const request = await createRequest(ctx, sha, note)
+    host.out.ok(`request ${request.id} for ${sha.slice(0, 7)} (${target.branch}), by ${request.requestedBy.actor}${request.requestedBy.key ? ` (${request.requestedBy.key})` : ''}; expires ${request.expiresAt}`)
+    if (!request.requestedBy.key) host.out.warn('no SSH key fingerprint (ExposeAuthInfo yes in sshd): the approval tells people apart by their declared name only')
+    host.out.info(`someone else approves it: basalt-deploy approve ${request.id}`)
+    host.out.result?.('approvals', approvalsResult(ctx, [request]))
+    return 0
+  })
+}
+
+/** `basalt-deploy approve <id>`. */
+export async function approveCommand(ctx: DeployContext, id: string | undefined, options: RunOptions = {}): Promise<number> {
+  if (!id) throw new DeployError('approve <id>: basalt-deploy approvals lists the requests')
+  return locked(ctx, 'approve', options, false, async () => {
+    const request = await approveRequest(ctx, id)
+    ctx.host.out.ok(`request ${request.id} for ${request.sha.slice(0, 7)} approved by ${request.approvedBy?.actor}: the next run deploys it (until ${request.expiresAt})`)
+    ctx.host.out.result?.('approvals', approvalsResult(ctx, [request]))
+    return 0
+  })
+}
+
+/** `basalt-deploy approvals`: the requests and their state; read-only. */
+export async function approvalsCommand(ctx: DeployContext): Promise<number> {
+  const result = approvalsResult(ctx, await listRequests(ctx))
+  if (result.requests.length === 0) ctx.host.out.info(result.required ? 'no approval requests yet: basalt-deploy request' : 'this app has no policy.approval')
+  for (const r of result.requests.slice(-20)) {
+    ctx.host.out.info(`${r.id} ${r.state.padEnd(8)} ${r.sha.slice(0, 7)} by ${r.requestedBy.actor}${r.approvedBy ? `, approved by ${r.approvedBy.actor}` : ''}${r.note ? ` — ${r.note}` : ''}`)
+  }
+  ctx.host.out.result?.('approvals', result)
+  return 0
+}
+
+/** What `plan` says of the approval: the commit a run would bring and its request. */
+async function planApproval(ctx: DeployContext, commits: Commits): Promise<{ required: true; sha?: string; request?: ApprovalRequest }> {
+  // The commit list may be unreadable; the remote branch's tip still says what a run would bring.
+  let sha = commits.ok ? commits.range.to : undefined
+  if (!sha) {
+    const tip = await ctx.host.exec('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `${gitTarget(ctx).tracking}^{commit}`], { cwd: ctx.dir })
+    sha = tip.code === 0 && /^[0-9a-f]{40}$/.test(tip.stdout.trim()) ? tip.stdout.trim() : undefined
+  }
+  if (!sha) return { required: true }
+  const result = approvalsResult(ctx, (await listRequests(ctx)).filter((r) => r.sha === sha))
+  const request = result.requests.find((r) => r.state === 'approved') ?? result.requests.find((r) => r.state === 'pending')
+  return { required: true, sha, ...(request ? { request } : {}) }
 }

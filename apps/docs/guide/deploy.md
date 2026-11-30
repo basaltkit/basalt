@@ -274,6 +274,25 @@ $ node node_modules/@basaltkit/deploy/dist/bin.js status
     pm2 acme-api: online (pid 4242, /srv/acme)
 ```
 
+### `request`, `approve`, `approvals`: two-person approval {#approvals}
+
+With [`policy.approval`](/guide/deploy-config#policy), a run needs a second
+person's approval for the exact commit it brings.
+
+```console
+alice$ node node_modules/@basaltkit/deploy/dist/bin.js request --note="release 2026.12"
+    ok request 3f9a1c0e5b7d for e8e8e8e (main), by alice (SHA256:…); expires 2026-12-01T10:00:00.000Z
+bob$ node node_modules/@basaltkit/deploy/dist/bin.js approve 3f9a1c0e5b7d
+    ok request 3f9a1c0e5b7d for e8e8e8e approved by bob: the next run deploys it (until 2026-12-01T10:00:00.000Z)
+alice$ node node_modules/@basaltkit/deploy/dist/bin.js run
+```
+
+`approvals` lists the requests and their state (pending, approved, used,
+expired). The request, the approval and the release that used it are all in the
+[audit log](#audit). In the UI, **Plan & deploy** shows the request, a
+**Request approval** button, and **Approve** for the second person; **Deploy…**
+waits for an approved request.
+
 ### `restore-drill`: test the last dump {#restore-drill}
 
 A backup is only as good as its last restore. `restore-drill` restores the

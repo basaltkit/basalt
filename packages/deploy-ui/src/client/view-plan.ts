@@ -1,4 +1,4 @@
-import type { DetachResult, Finding, PromptDescriptor } from '@basaltkit/deploy/protocol'
+import type { ApprovalRequest, DetachResult, Finding, PlanResult, PromptDescriptor } from '@basaltkit/deploy/protocol'
 import type { App } from './app.js'
 import { confirmDialog } from './dialog.js'
 import { append, button, card, el, emptyState, pageHead, replace, type Child } from './dom.js'
@@ -8,6 +8,7 @@ import type { CommandReply } from './messages.js'
 import { banner, describe, diagnosticsBlock, problem } from './reply.js'
 import { ApiError } from './api.js'
 import { commitsBlock, rangeSpan, validCommits } from './view-commits.js'
+import { clean, short } from './sanitize.js'
 
 /** Plan & deploy: what a run would do, the questions it would ask, and the `.env` form. */
 export function renderPlan(app: App): HTMLElement {
@@ -34,7 +35,11 @@ export function renderPlan(app: App): HTMLElement {
     { bodyClass: 'flush' }))
   }
   if (reply.diagnostics.length > 0) append(root, diagnosticsBlock(reply.diagnostics))
-  append(root, deployForm(app, plan.questions, plan.blocking))
+  // deploy 0.13+: policy.approval — the run needs someone else's approval for this exact commit.
+  const approval = plan.approval
+  if (approval) append(root, approvalCard(app, approval))
+  const waiting = approval !== undefined && approval.request?.state !== 'approved'
+  append(root, deployForm(app, plan.questions, plan.blocking || waiting))
   return root
 }
 
@@ -230,4 +235,47 @@ function deployButton(blocking: boolean, policyOnly: boolean, override: HTMLText
   const submit = el('button', { type: 'submit', class: 'primary', disabled: blocking }, t('plan.deployEllipsis')) as HTMLButtonElement
   if (policyOnly) override.addEventListener('input', () => { submit.disabled = override.value.trim().length < 10 })
   return submit
+}
+
+/** policy.approval: who asked, who approved, and the buttons that ask or approve (each person from their own UI). */
+function approvalCard(app: App, approval: NonNullable<PlanResult['approval']>): HTMLElement {
+  const message = el('div', { aria: { live: 'polite' } })
+  const request: ApprovalRequest | undefined = approval.request
+  const note = el('input', { id: 'approval-note', type: 'text', placeholder: t('approval.notePlaceholder') }) as HTMLInputElement
+  note.maxLength = 300
+  const send = async (route: 'request' | 'approve') => {
+    const target = app.current
+    if (!target) return
+    replace(message, el('p', { class: 'muted' }, t('approval.sending')))
+    let reply: CommandReply
+    try {
+      reply = await app.api.post<CommandReply>(route, route === 'request'
+        ? { target: target.name, ...(note.value.trim() ? { note: note.value.trim() } : {}) }
+        : { target: target.name, id: request?.id })
+    } catch (error) {
+      replace(message, problem(undefined, error))
+      return
+    }
+    if (!reply.ok) { replace(message, problem(reply)); return }
+    replace(message)
+    void app.runPlan()
+  }
+  const sha = approval.sha ? short(approval.sha) : '—'
+  const body: Child[] = []
+  if (!request) {
+    body.push(banner('warn', t('approval.none', { sha })), el('div', { class: 'field' }, el('label', { for: 'approval-note' }, t('approval.noteLabel')), note))
+  } else if (request.state === 'pending') {
+    body.push(banner('warn', t('approval.pending', { id: request.id, sha, by: clean(request.requestedBy.actor) })),
+      request.note ? el('p', { class: 'muted' }, clean(request.note)) : null,
+      el('p', { class: 'form-note' }, t('approval.someoneElse')))
+  } else {
+    body.push(banner('ok', t('approval.approved', { id: request.id, sha, by: clean(request.requestedBy.actor), approver: clean(request.approvedBy?.actor ?? '?') })))
+  }
+  body.push(message)
+  return card(t('approval.title'), body, {
+    foot: [
+      !request ? button(t('approval.request'), () => { void send('request') }, { class: 'primary' }) : null,
+      request?.state === 'pending' ? button(t('approval.approve'), () => { void send('approve') }, { class: 'primary' }) : null,
+    ],
+  })
 }

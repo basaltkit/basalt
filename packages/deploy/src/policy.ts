@@ -1,4 +1,5 @@
 import { DeployError, type DeployContext, type Finding } from './context.js'
+import { approvalProblems, type ApprovalConfig } from './approval.js'
 import { secretsReader } from './notify.js'
 
 /**
@@ -30,6 +31,8 @@ export interface PolicyConfig {
   requireSigned?: { allowedSigners?: string }
   /** `run` asks to type the app's name; without a terminal, `--yes=<app>`. */
   confirm?: boolean
+  /** Two-person approval (`request`, then someone else's `approve`): never overridden. */
+  approval?: ApprovalConfig
 }
 
 export const OVERRIDE_MIN = 10
@@ -59,6 +62,7 @@ export function policyProblems(policy: PolicyConfig | undefined): string[] {
   }
   const s = policy.requireSigned
   if (s?.allowedSigners !== undefined && (typeof s.allowedSigners !== 'string' || !s.allowedSigners.startsWith('/') || s.allowedSigners.includes('\0'))) problems.push('policy.requireSigned.allowedSigners is an absolute path on the server')
+  problems.push(...approvalProblems(policy.approval))
   return problems
 }
 

@@ -29,17 +29,21 @@ export const SSH_OPTIONS = [
 /** The app's lockfile-pinned copy of the deploy, the invocation the CLI documents — never npx. */
 export const DEPLOY_BIN = 'node_modules/@basaltkit/deploy/dist/bin.js'
 
-export const REMOTE_COMMANDS = ['status', 'metrics', 'audit', 'plan', 'env', 'run', 'rollback', 'commits', 'attach', 'cancel'] as const
+export const REMOTE_COMMANDS = ['status', 'metrics', 'audit', 'request', 'approve', 'plan', 'env', 'run', 'rollback', 'commits', 'attach', 'cancel'] as const
 export type RemoteCommand = typeof REMOTE_COMMANDS[number]
 
 /** The commands that change the server (one at a time per target). */
-export const MUTATING: ReadonlySet<RemoteCommand> = new Set(['env', 'run', 'rollback', 'cancel'])
+export const MUTATING: ReadonlySet<RemoteCommand> = new Set(['env', 'run', 'rollback', 'cancel', 'request', 'approve'])
 
 export const SHA = /^[0-9a-f]{7,40}$/
 /** An app name, as the deploy's config allows it. */
 export const APP_NAME = /^[a-z][a-z0-9-]{1,30}$/
 /** An override reason: 10–300 printable characters, one line (it is quoted as one shell word). */
 export const OVERRIDE = /^[^\u0000-\u001f\u007f-\u009f]{10,300}$/
+/** An approval request's id. */
+export const REQUEST_ID = /^[0-9a-f]{12}$/
+/** A request's note: 1–300 printable characters, one line. */
+export const NOTE = /^[^\u0000-\u001f\u007f-\u009f]{1,300}$/
 
 /** What a remote invocation may carry: every flag is built here, never copied from a request. */
 export interface RemoteSpec {
@@ -56,6 +60,10 @@ export interface RemoteSpec {
   yes?: string
   /** run: the reason to go through the policies' refusals (deploy 0.13+), recorded and notified. */
   override?: string
+  /** request: what it is for (deploy 0.13+). */
+  note?: string
+  /** approve: the request's id (deploy 0.13+). */
+  requestId?: string
   /** rollback; commits (with `from`, or with `rollbackPreview`). */
   to?: string
   /** commits: the older commit of a range. */
@@ -93,6 +101,10 @@ export function remoteCommand(target: Target, spec: RemoteSpec, actor?: string):
     if (spec.runId === undefined || !RUN_ID.test(spec.runId)) refuse('the run id')
     words.push(spec.runId as string)
   }
+  if (spec.command === 'approve') {
+    if (spec.requestId === undefined || !REQUEST_ID.test(spec.requestId)) refuse('the request id')
+    words.push(spec.requestId as string)
+  } else if (spec.requestId !== undefined) refuse('a request id off approve')
   words.push('--json=1')
   if (spec.answers) {
     if (spec.command !== 'env' && spec.command !== 'run') refuse('answers on a command that asks nothing')
@@ -109,6 +121,10 @@ export function remoteCommand(target: Target, spec: RemoteSpec, actor?: string):
   if (spec.yes !== undefined) {
     if (spec.command !== 'run' || !APP_NAME.test(spec.yes)) refuse('the confirmed app name')
     words.push(`--yes=${spec.yes}`)
+  }
+  if (spec.note !== undefined) {
+    if (spec.command !== 'request' || !NOTE.test(spec.note)) refuse('the request note')
+    words.push(`--note=${spec.note}`)
   }
   if (spec.override !== undefined) {
     if (spec.command !== 'run' || !OVERRIDE.test(spec.override)) refuse('the override reason')
@@ -137,7 +153,7 @@ export function remoteCommand(target: Target, spec: RemoteSpec, actor?: string):
     if (spec.follow) words.push('--follow')
     words.push(`--from-seq=${from}`)
   }
-  if (spec.command === 'env' || spec.command === 'run' || spec.command === 'rollback') {
+  if (spec.command === 'env' || spec.command === 'run' || spec.command === 'rollback' || spec.command === 'request' || spec.command === 'approve') {
     words.push('--via=ui')
     if (actor !== undefined) {
       if (!ACTOR.test(actor)) refuse('the actor')

@@ -65,6 +65,8 @@ export interface Release {
   action?: 'run' | 'rollback'
   /** `run` (0.13.0): the commits it brought, and the median time from their commit to this release. */
   lead?: { commits: number; medianSeconds: number }
+  /** `policy.approval` (0.13.0): the request this run used, and who approved it. */
+  approval?: string
 }
 
 /**
@@ -315,6 +317,8 @@ export interface PlanResult {
   commits?: Commits
   /** `policy.confirm` (0.13.0): a run needs `--yes=<app>` (the UI asks to type the name). */
   confirm?: { app: string }
+  /** `policy.approval` (0.13.0): the commit a run would bring, and its request, if any. */
+  approval?: { required: true; sha?: string; request?: ApprovalRequest }
 }
 
 /** `commits`: the commits between two releases, or what a rollback would take out of production. */
@@ -406,7 +410,7 @@ export interface AuditEntry {
   v: 1
   seq: number
   at: string
-  kind: 'release' | 'hold' | 'drill'
+  kind: 'release' | 'hold' | 'drill' | 'request' | 'approve'
   app: string
   sha: string
   previous?: string
@@ -420,6 +424,7 @@ export interface AuditEntry {
   note?: string
   action?: 'run' | 'rollback'
   lead?: { commits: number; medianSeconds: number }
+  approval?: string
   /** SHA-256 of the line before (64 zeros for the first). */
   prev: string
   /** SHA-256 of this entry without `hash`: an edit to any line shows. */
@@ -433,6 +438,27 @@ export interface AuditResult {
   total: number
   /** `head`: the last line's hash — what the syslog line's `chain=` anchors off the server. */
   verified: { ok: boolean; lines: number; head?: string; brokenAt?: number; reason?: string }
+}
+
+/** A two-person approval request (0.13.0), in `<stateDir>/approvals/<id>.json`. */
+export interface ApprovalRequest {
+  id: string
+  /** The exact commit it allows. */
+  sha: string
+  state: 'pending' | 'approved' | 'used' | 'expired'
+  requestedBy: { actor: string; key?: string }
+  requestedAt: string
+  expiresAt: string
+  note?: string
+  approvedBy?: { actor: string; key?: string }
+  approvedAt?: string
+  usedAt?: string
+}
+
+/** `request`, `approve`, `approvals` (0.13.0+). */
+export interface ApprovalsResult {
+  required: boolean
+  requests: ApprovalRequest[]
 }
 
 /** `restore-drill` (0.13.0+): the dump restored into a scratch database, and what came back. */
@@ -457,6 +483,7 @@ export interface ResultPayloads {
   notify: NotifyResult
   audit: AuditResult
   'restore-drill': DrillResult
+  approvals: ApprovalsResult
   check: CheckResult
   plan: PlanResult
   run: RunResult | DetachResult

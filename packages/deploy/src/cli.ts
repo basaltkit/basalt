@@ -26,7 +26,7 @@ import { metrics } from './server-metrics.js'
 import { notifyCommand } from './notify.js'
 import { currentSocket } from './zero.js'
 import { auditCommand } from './audit-log.js'
-import { commitsCommand, drill, envCommand, plan, refuseRoot, rollback, run, SKIPPABLE, status, type ProtocolHooks, type RunOptions, type Skippable } from './pipeline.js'
+import { approvalsCommand, approveCommand, commitsCommand, drill, envCommand, plan, requestCommand, refuseRoot, rollback, run, SKIPPABLE, status, type ProtocolHooks, type RunOptions, type Skippable } from './pipeline.js'
 
 export const USAGE = `basalt-deploy — deploy this Basalt app on this server (RFC 0006)
 
@@ -42,6 +42,10 @@ As the app user, in the checkout (node node_modules/@basaltkit/deploy/dist/bin.j
   status             the last releases, the process, the lock
   metrics            what the server has left: disk, memory, load, Docker's space;
                      read-only (no lock), safe while a deploy runs
+  request [--note=<text>]
+                     policy.approval: fetch, pin the branch's tip, ask a second person
+  approve <id>       approve someone else's request (another SSH key, an allowed approver)
+  approvals          the requests and their state; read-only
   restore-drill [--dump=<file>]
                      restore the newest dump (or the one named) into a scratch database,
                      count its tables, drop it; recorded in the audit log
@@ -82,7 +86,7 @@ Exit codes: 0 done · 1 failed (or refused) · 3 another deploy holds the lock �
   (a second signal ends the process at once: 130/129/143)
 
 Machine mode (RFC 0008): stdout carries NDJSON events only
-  --json[=1]          status, metrics, audit, restore-drill, notify, check, plan, run, env, rollback, commits, install-plan, attach, cancel
+  --json[=1]          status, metrics, audit, restore-drill, request, approve, approvals, notify, check, plan, run, env, rollback, commits, install-plan, attach, cancel
   --answers=stdin     run/env: answer lines {"v":1,"type":"answer","id":"env.KEY","value":"…"} on stdin
   --answer-timeout=<s>  how long a prompt waits for its answer (1–3600, default 600)
   --detach            run/rollback: in their own session; returns the runId once the lock is held
@@ -151,7 +155,7 @@ function parse(argv: string[]): Flags {
   return { command, args, values, switches }
 }
 
-const COMMANDS = ['init', 'check', 'plan', 'run', 'env', 'rollback', 'status', 'metrics', 'audit', 'restore-drill', 'notify', 'commits', 'install-plan', 'vhost', 'install', 'bootstrap', 'attach', 'cancel', 'ui']
+const COMMANDS = ['init', 'check', 'plan', 'run', 'env', 'rollback', 'status', 'metrics', 'audit', 'restore-drill', 'request', 'approve', 'approvals', 'notify', 'commits', 'install-plan', 'vhost', 'install', 'bootstrap', 'attach', 'cancel', 'ui']
 /** The commands that take the deploy lock, and so write a run log under --json. */
 const LOCKED = new Set(['run', 'env', 'rollback'])
 
@@ -475,6 +479,8 @@ function checkFlags(flags: Flags, json: boolean, env: Host['env']): void {
   }
   if (command === 'install-plan' && flags.values.get('out') === '-') throw usage('install-plan --json: the plan is in the result event, not on stdout (--out=- is refused)')
   if ((command === 'attach' || command === 'cancel') && !flags.args[0]) throw usage(`${command} <runId>`)
+  if (command === 'approve' && !/^[0-9a-f]{12}$/.test(flags.args[0] ?? '')) throw usage('approve <id>: the 12 hex digits approvals lists')
+  if (flags.values.has('note') && command !== 'request') throw usage('--note is an option of request')
 }
 
 const SHA = /^[0-9a-f]{7,40}$/
@@ -604,6 +610,9 @@ async function session(flags: Flags, host: Host, cwd: string, reporter: Reporter
       case 'metrics': return await metrics(ctx)
       case 'notify': return await notifyCommand(ctx, flags.values.get('event'))
       case 'restore-drill': return await drill(ctx, flags.values.get('dump'), actor)
+      case 'request': return await requestCommand(ctx, flags.values.get('note'), actor)
+      case 'approve': return await approveCommand(ctx, flags.args[0], actor)
+      case 'approvals': return await approvalsCommand(ctx)
       case 'audit': {
         const format = flags.values.get('format')
         if (format !== undefined && format !== 'csv' && format !== 'json') throw usage('--format takes csv or json')
