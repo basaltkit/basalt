@@ -506,6 +506,29 @@ describe('human mode is unchanged', () => {
     expect([...host.files.keys()].some((p) => p.endsWith(`/runs/${runId}.ndjson`))).toBe(true)
   })
 
+  it('a terminal run: the app name stays readable when a key holds it; streamed tool output reaches the log', async () => {
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    try {
+      // An S3 access key that defaulted to the app's name (Mukanda, 2026-11-30): it must not redact "acme" everywhere.
+      await writeFile(join(dir, 'deploy.acmeapp.mjs'), ACME_CONFIG.replace("app: 'acme'", "app: 'acmeapp'"))
+      const host = server({ dir, env: `${COMPLETE_ENV}S3_ACCESS_KEY_ID=acmeapp\n` }).host
+      host.handlers.unshift(({ command, args }) => (command === 'pnpm' && args[0] === 'install' ? ok('Packages: +368 resolved for acmeapp-web\n') : undefined))
+      host.handlers.unshift(({ command, args }) => (command === 'pm2' && args[0] === 'jlist' ? ok(jlist({ name: 'acmeapp-api', cwd: dir })) : undefined))
+      host.put('/etc/apache2/sites-available/acmeapp.conf', (host.file('/etc/apache2/sites-available/acme.conf') ?? '').replaceAll('"acme"', '"acmeapp"'))
+      host.files.set('/etc/apache2/sites-enabled/acmeapp.conf', { kind: 'symlink', target: '../sites-available/acmeapp.conf' })
+      const code = await main(['run', '--config=deploy.acmeapp.mjs'], host, dir)
+      expect(code).toBe(0)
+      const log = [...host.files.keys()].find((p) => /\/runs\/.*\.ndjson$/.test(p)) as string
+      const text = host.file(log) ?? ''
+      expect(text).not.toContain('[redacted:S3_ACCESS_KEY_ID]')
+      expect(text).toContain('acmeapp-api')
+      expect(text).toContain('Packages: +368 resolved for acmeapp-web')
+      expect(write).toHaveBeenCalledWith('Packages: +368 resolved for acmeapp-web\n')
+    } finally {
+      write.mockRestore()
+    }
+  })
+
   it('a pm2 status, a held lock and errors read as they did', async () => {
     const host = server({ dir, env: COMPLETE_ENV }).host
     host.on(({ command }) => (command === 'pm2' ? ok(jlist()) : undefined))

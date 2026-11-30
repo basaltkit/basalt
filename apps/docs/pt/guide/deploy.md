@@ -796,9 +796,11 @@ No fim, a página mostra a release, o seu URL e as suas migrações:
   cron ou em CI) escreve o mesmo log de execução que as execuções da própria
   interface, a partir do deploy 0.13.2. A interface acompanha-o como qualquer
   outra: **Active run**, **Attach**, **Show its log**. O log guarda o que o
-  deploy reporta (passos, linhas, achados, o resultado), com os valores do
-  `.env` ocultados. O output de uma ferramenta em stream (um build, o
-  `docker compose up`) fica só nesse terminal.
+  deploy reporta (passos, linhas, achados, o resultado) e, a partir da 0.13.4,
+  o output de uma ferramenta em stream (um build, o `docker compose up`), com
+  os valores do `.env` ocultados. Esse output aparece no terminal à medida que
+  chega; as ferramentas veem um pipe, não um terminal, por isso o Docker mostra
+  o progresso simples em vez do animado.
 
 ### Histórico e rollback {#history}
 

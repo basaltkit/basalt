@@ -770,8 +770,10 @@ When it ends, the page shows the release, its URL and its migrations:
   cron or in CI) writes the same run log as the UI's own runs, from deploy
   0.13.2. The UI follows it like any other: **Active run**, **Attach**,
   **Show its log**. The log holds what the deploy reports (steps, lines,
-  findings, the result), with the `.env`'s values redacted. A tool's streamed
-  output (a build, `docker compose up`) stays in that terminal only.
+  findings, the result) and, from 0.13.4, a tool's streamed output (a build,
+  `docker compose up`), with the `.env`'s values redacted. That output is shown
+  on the terminal as it comes; the tools see a pipe, not a terminal, so Docker
+  prints its plain progress rather than the animated one.
 
 ### History and rollback {#history}
 
