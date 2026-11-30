@@ -13,6 +13,7 @@ import { envValues } from './dotenv.js'
 import { applyInfra, describeInfra, dockerPostgres, maintainServices, planInfra, type InfraPlan } from './infra.js'
 import { appRoleOf, describeServices, dumpContainer, dumpUrlKey, externalOf, externalPostgres, grantTenantSchemas } from './services.js'
 import { pm2List, pm2Preflight, pm2Release, resolvePort } from './pm2.js'
+import { notifyQuietly, releasePayload } from './notify.js'
 import { clearHold, migrationNames, readHold, readReleases, recordRelease, rollbackTarget, writeHold, type Release } from './state.js'
 import { commitRange, commitSubjects, incomingCommits, remoteSource, resolveCommit } from './commits.js'
 import { acquireLock, describeHolder, readLock } from './lock.js'
@@ -710,6 +711,8 @@ async function runLocked(ctx: DeployContext, options: RunOptions): Promise<numbe
   host.out.info(sha === previous ? `already at ${sha.slice(0, 7)}` : `${previous.slice(0, 7)} → ${sha.slice(0, 7)}`)
   const applied = sha === previous ? [] : migrationNames((await git(ctx, ['diff', '--name-only', previous, sha])).split('\n'))
   const record: Release = { sha, previous, at: host.now().toISOString(), user: host.env['USER'] ?? String(host.uid()), status: 'failed', migrations: applied }
+  const { status: _status, ...starting } = releasePayload(ctx, { ...ctx.audit, ...record })
+  await notifyQuietly(ctx, { ...starting, event: 'started' })
   /** The payload, once the release is recorded (RFC 0008 §4.3). */
   const result = (url?: string) => host.out.result?.('run', runResult(record, heldOverride, url))
 

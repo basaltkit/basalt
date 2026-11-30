@@ -6,6 +6,7 @@
  * without running anything.
  */
 
+import { notifyProblems, type NotifyTarget } from './notify.js'
 import { systemPackageProblems } from './system.js'
 import { ASK_PATH, isApiPrefix, caddyExtraProblem, CERT_NAME, envLocationProblem, isConfigRoot, isWebRoot, vhostFileProblem } from './trust.js'
 
@@ -90,6 +91,12 @@ export interface DeployConfig<E extends object = EnvShape> {
    * release to the system log (`logger -t basalt-deploy`).
    */
   audit?: { syslog?: boolean }
+  /**
+   * Slack, Teams or a signed webhook on a run's start and on every release
+   * outcome (RFC 0011 §1). `url`/`secret` name keys of `<stateDir>/deploy.env`
+   * (or the environment), never values. Best effort: never fails a deploy.
+   */
+  notify?: NotifyTarget[]
   /**
    * What the app needs from the operating system, outside node_modules
    * (RFC 0007 §12, system packages). Checked on every deploy (C12, before
@@ -836,6 +843,7 @@ export function validateConfig<E extends object = EnvShape>(typed: DeployConfig<
   if (config.proxy?.kind === 'caddy' && config.tenants === 'subdomain' && !config.proxy.onDemandTls) {
     problems.push(`tenants: 'subdomain' behind caddy() needs onDemandTls: { ask: '/…' } — a certificate per tenant host, issued only for hosts the app vouches for`)
   }
+  problems.push(...notifyProblems(config.notify))
   if (problems.length > 0) throw new DeployConfigError(problems)
   return typed
 }

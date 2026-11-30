@@ -221,6 +221,7 @@ As the app user, in the checkout (`node node_modules/@basaltkit/deploy/dist/bin.
 | `rollback [--to=<sha>]` | the last healthy release. Code only — the database keeps its migrations. Holds the commit it left. |
 | `status` | where the code comes from (remote, branch, address without credentials), the last releases (who, from where), the process, the deploy lock, a hold |
 | `metrics` | (0.12.0) what the server has left: the disks the deploy writes to (against the thresholds `plan`/`run` use), memory, load, and Docker's space with this app's images. Read-only: no lock, safe while a deploy runs. Never removes anything; other apps' images are summed, never named. |
+| `notify [--event=<e>]` | (0.13.0) a test message to every `notify` target (Slack, Teams, a signed webhook), and each one's answer. No lock. |
 | `commits --from=<sha> --to=<sha>` | the commits between two releases. Read-only: no lock, no fetch. |
 | `commits --rollback [--to=<sha>]` | what `rollback` would take out of production, to the commit it would choose |
 | `install-plan [--out=<file>\|-]` | what `install` needs, as JSON (default `<state dir>/install-plan.json`, 0600), and the root command to run |
@@ -266,7 +267,10 @@ Every release in `releases.json` records the sha, the status, the migrations it
 applied, the dump taken before them, the OS user and the actor, the SSH client
 address (`$SSH_CONNECTION`) and how it ran (`ssh`, `ci`, `terminal`, `batch`).
 `audit: { syslog: true }` also sends one line per release to `logger -t
-basalt-deploy`.
+basalt-deploy`. `notify` (0.13.0) tells Slack, Teams or a signed webhook when a
+run starts and how each release ended; its URLs are keys of `<state
+dir>/deploy.env`, never values in the config. A notification never fails a
+deploy.
 
 A rollback onto a commit that does not answer either exits 1 and records it as
 `rollback-unhealthy`; the next rollback never picks it. A manual rollback
