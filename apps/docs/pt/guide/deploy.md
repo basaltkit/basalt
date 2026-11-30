@@ -585,6 +585,27 @@ releases (`runtime.keepImages`) para um rollback não precisar de build: apagar
 uma faz esse rollback reconstruir. Um servidor com um deploy anterior à 0.12
 diz isso mesmo, com a versão que traz o comando.
 
+### Entrega {#ui-delivery}
+
+O **Delivery** corre o [`audit`](#audit) no servidor (deploy 0.13.0) e mostra:
+
+- se a cadeia do log de auditoria está íntegra, e a sua cabeça;
+- as quatro métricas [DORA](https://dora.dev/guides/dora-metrics-four-keys/) dos
+  últimos 30 ou 90 dias, cada uma com o seu nível de desempenho de 2023:
+  - **frequência de deploy**: execuções que chegaram à produção, por semana;
+  - **lead time das mudanças**: a mediana do tempo do commit à release (as
+    execuções a partir da 0.13.0 registam-no);
+  - **taxa de falha das mudanças**: a parte dessas execuções revertida, pelo
+    deploy ou à mão;
+  - **tempo de reposição**: dessa release até à release saudável que a
+    substituiu;
+- as últimas entradas: quem, de onde, que chave SSH, qualquer override da
+  política.
+
+O **Download CSV** guarda as entradas que a página tem (as últimas 500). Para o
+log inteiro, corre `audit --format=csv` no servidor. A página calcula as
+métricas ela própria: o servidor não guarda nada para isso.
+
 ### Plan & deploy {#plan-and-deploy}
 
 **Plan & deploy → Run plan** corre o `plan` no servidor. Nada muda lá. Primeiro

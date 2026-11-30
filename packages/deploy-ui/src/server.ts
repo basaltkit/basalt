@@ -434,6 +434,11 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
         const { target: t, actor } = await target(body)
         return json(res, 200, await collect(t, actor, { command: 'status' }, timeouts.status))
       }
+      case 'audit': {
+        // Read-only on the server (no lock): the audit log and whether its chain holds (deploy 0.13+).
+        const { target: t, actor } = await target(body)
+        return json(res, 200, await collect(t, actor, { command: 'audit' }, timeouts.status))
+      }
       case 'metrics': {
         // Read-only on the server (no lock): disk, memory, load and Docker's space (deploy 0.12+).
         const { target: t, actor } = await target(body)

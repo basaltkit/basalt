@@ -1,6 +1,6 @@
 # RFC 0011 — `basalt-deploy`: notifications, policies, an audit you can prove, and the numbers
 
-- **Status:** Accepted — phases 1 (notifications), 2 (policies) and 3 (audit log) implemented; phase 4 to follow, one PR each
+- **Status:** Accepted — all four phases implemented (notifications, policies, audit log, DORA metrics), one PR each
 - **Author:** Marcio Zebedeu
 - **Date:** 2026-11-30
 - **Affects:** `@basaltkit/deploy` (config, pipeline, two read-only commands), `@basaltkit/deploy-ui` (screens over what the CLI already reports)
@@ -90,7 +90,10 @@ run through and is recorded on the release and in the audit log, and notified.
 
 ## 4. DORA metrics (phase 4)
 
-The deploy-ui computes them from what `status` and `commits` already return:
-deploys per week, median lead time (commit → healthy release), change failure
-rate (releases rolled back or failed after release), and time to restore (a
-failed release → the next healthy one). No new state on the server.
+The deploy-ui's **Delivery** screen computes them from the audit log
+(`audit --json`, the last 500 entries): deploys per week, median lead time,
+change failure rate (runs rolled back by the deploy or by hand later), and time
+to restore (that release → the next healthy one). The deploy adds two facts to
+each release so the numbers need no guessing: `action` (`run` or `rollback`)
+and `lead` (the commits a run brought and their median commit → release time,
+from `git log --format=%ct`). No other state on the server.

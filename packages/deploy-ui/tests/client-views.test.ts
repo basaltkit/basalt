@@ -617,6 +617,44 @@ describe('the server screen (metrics, deploy 0.12+)', () => {
   })
 })
 
+describe('delivery', () => {
+  const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString()
+  const entries = [
+    { v: 1, seq: 1, at: day(20), kind: 'release', app: 'myapp', sha: 'a'.repeat(40), status: 'ok', action: 'run', lead: { commits: 3, medianSeconds: 7200 }, actor: 'alice', via: 'ui', key: 'SHA256:abc', prev: '0'.repeat(64), hash: '1'.repeat(64) },
+    { v: 1, seq: 2, at: day(10), kind: 'release', app: 'myapp', sha: 'b'.repeat(40), previous: 'a'.repeat(40), status: 'rolled-back', action: 'run', actor: 'bob', override: 'hotfix for INC-1234', prev: '1'.repeat(64), hash: '2'.repeat(64) },
+  ]
+  const audit = { path: '/var/lib/basalt/myapp/audit.log', entries, total: 2, verified: { ok: true, lines: 2, head: '2'.repeat(64) } }
+
+  it('DORA tiles, the chain intact, the log with keys and overrides', async () => {
+    routes['audit'] = () => json(reply(audit))
+    await start()
+    click('Delivery')
+    await until(() => has('Audit log intact'))
+    expect(has('Audit log intact: 2 entries chained, head 2222222222222222.')).toBe(true)
+    expect(has('Deployment frequency')).toBe(true)
+    expect(has('2 runs reached production')).toBe(true)
+    expect(has('1 rolled back, by the deploy or by hand')).toBe(true)
+    expect(has('50%')).toBe(true)
+    expect(has('SHA256:abc')).toBe(true)
+    expect(has('policy overridden: hotfix for INC-1234')).toBe(true)
+    click('90 days')
+    expect(has('DORA — the last 90 days')).toBe(true)
+    expect(sent.filter((s) => s.route === 'audit')).toHaveLength(1)
+  })
+
+  it('a broken chain is an error; an older server says which release brings it', async () => {
+    routes['audit'] = () => json(reply({ ...audit, verified: { ok: false, lines: 2, brokenAt: 2, reason: 'the line does not match its own hash: it was edited' } }))
+    await start()
+    click('Delivery')
+    await until(() => has('broken at line 2 of 2'))
+    expect(document.querySelector('.banner.err')?.textContent).toContain('it was edited')
+
+    routes['audit'] = () => json(reply(undefined, { ok: false, exitCode: 1, error: { v: 1, ts: '', seq: 1, type: 'error', code: 'usage', message: 'unknown command "audit"' } as never }))
+    await app.refreshAudit()
+    await until(() => has('no audit log yet (0.13.0)'))
+  })
+})
+
 describe('a deploy that went on while the page was closed', () => {
   const active = { runId: RUN, pid: 5100, command: 'run', actor: 'bob', startedAt: '2026-10-11T12:00:00.000Z', alive: true }
 

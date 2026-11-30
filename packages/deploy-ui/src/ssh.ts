@@ -29,7 +29,7 @@ export const SSH_OPTIONS = [
 /** The app's lockfile-pinned copy of the deploy, the invocation the CLI documents — never npx. */
 export const DEPLOY_BIN = 'node_modules/@basaltkit/deploy/dist/bin.js'
 
-export const REMOTE_COMMANDS = ['status', 'metrics', 'plan', 'env', 'run', 'rollback', 'commits', 'attach', 'cancel'] as const
+export const REMOTE_COMMANDS = ['status', 'metrics', 'audit', 'plan', 'env', 'run', 'rollback', 'commits', 'attach', 'cancel'] as const
 export type RemoteCommand = typeof REMOTE_COMMANDS[number]
 
 /** The commands that change the server (one at a time per target). */

@@ -10,11 +10,12 @@ import { renderHistory } from './view-history.js'
 import { renderPlan } from './view-plan.js'
 import { RunView } from './view-run.js'
 import { renderServer } from './view-server.js'
+import { renderDelivery } from './view-delivery.js'
 import { renderStatus } from './view-status.js'
 import { renderTargets } from './view-targets.js'
 import { behind, sourceText, validSource } from './version.js'
 
-export type Screen = 'targets' | 'status' | 'server' | 'plan' | 'history' | 'run'
+export type Screen = 'targets' | 'status' | 'server' | 'plan' | 'history' | 'delivery' | 'run'
 
 /** This tab's session (sessionStorage): the bearer token, and the key the server proves itself with. */
 export const TOKEN_KEY = 'basalt-deploy-ui:token'
@@ -37,7 +38,7 @@ export interface Shell {
   session: HTMLElement
 }
 
-const SCREENS: Array<[Screen, MessageKey, IconName]> = [['status', 'screen.status', 'status'], ['server', 'screen.server', 'server'], ['plan', 'screen.plan', 'plan'], ['history', 'screen.history', 'history'], ['run', 'screen.run', 'run'], ['targets', 'screen.targets', 'targets']]
+const SCREENS: Array<[Screen, MessageKey, IconName]> = [['status', 'screen.status', 'status'], ['server', 'screen.server', 'server'], ['plan', 'screen.plan', 'plan'], ['history', 'screen.history', 'history'], ['delivery', 'screen.delivery', 'delivery'], ['run', 'screen.run', 'run'], ['targets', 'screen.targets', 'targets']]
 
 /**
  * The page's fixed shell (page.ts) in the current language: the document's
@@ -62,6 +63,10 @@ export class App {
   /** `metrics` (deploy 0.12+): disk, memory, load, Docker — read on demand. */
   metricsReply: CommandReply | undefined
   metricsBusy = false
+  auditReply: CommandReply | undefined
+  auditBusy = false
+  /** The Delivery screen's window, in days. */
+  deliveryDays: 30 | 90 = 30
   run: RunView | undefined
   screen: Screen = 'targets'
   statusBusy = false
@@ -185,6 +190,7 @@ export class App {
     this.statusReply = undefined
     this.planReply = undefined
     this.metricsReply = undefined
+    this.auditReply = undefined
   }
 
   show(screen: Screen): void {
@@ -202,6 +208,11 @@ export class App {
     }
     if (screen === 'plan') return replace(main, renderPlan(this))
     if (screen === 'history') return replace(main, renderHistory(this))
+    if (screen === 'delivery') {
+      replace(main, renderDelivery(this))
+      if (!this.auditReply && !this.auditBusy) void this.refreshAudit()
+      return
+    }
     const active = this.status?.activeRun
     replace(main, this.run ? this.run.element : el('section', { aria: { label: t('screen.run') } },
       active
@@ -290,6 +301,22 @@ export class App {
       this.metricsBusy = false
     }
     if (this.current?.name === target.name && this.screen === 'server') this.refresh()
+  }
+
+  async refreshAudit(): Promise<void> {
+    const target = this.current
+    if (!target) return
+    this.auditBusy = true
+    if (this.screen === 'delivery') this.refresh()
+    try {
+      this.auditReply = await this.api.post<CommandReply>('audit', { target: target.name })
+      if (this.auditReply.hello) this.hello = this.auditReply.hello
+    } catch (error) {
+      this.auditReply = { ok: false, failure: { code: 'local', message: describe(error) }, diagnostics: [] }
+    } finally {
+      this.auditBusy = false
+    }
+    if (this.current?.name === target.name && this.screen === 'delivery') this.refresh()
   }
 
   async runPlan(): Promise<void> {

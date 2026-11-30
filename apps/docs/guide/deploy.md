@@ -566,6 +566,25 @@ releases (`runtime.keepImages`) so a rollback needs no build: removing one makes
 that rollback rebuild. A server whose deploy is older than 0.12 says so, with
 the release that brings the command.
 
+### Delivery {#ui-delivery}
+
+**Delivery** runs [`audit`](#audit) on the server (deploy 0.13.0) and shows:
+
+- whether the audit log's chain holds, and its head;
+- the four [DORA](https://dora.dev/guides/dora-metrics-four-keys/) metrics over
+  the last 30 or 90 days, each with its 2023 performance tier:
+  - **deployment frequency**: runs that reached production, per week;
+  - **lead time for changes**: the median time from commit to release (runs
+    from 0.13.0 on record it);
+  - **change failure rate**: the share of those runs rolled back, by the deploy
+    or by hand;
+  - **time to restore**: from that release to the healthy one that replaced it;
+- the latest entries: who, from where, which SSH key, any policy override.
+
+**Download CSV** saves the entries the page has (the last 500). For the whole
+log, run `audit --format=csv` on the server. The page computes the metrics
+itself: the server stores nothing for them.
+
 ### Plan & deploy {#plan-and-deploy}
 
 **Plan & deploy → Run plan** runs `plan` on the server. Nothing changes there.

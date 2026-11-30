@@ -88,7 +88,7 @@ describe('the page in Portuguese', () => {
     expect(document.documentElement.lang).toBe('pt')
     expect(document.getElementById('nav')?.getAttribute('aria-label')).toBe('Ecrãs')
     expect(document.querySelector('.local-label')?.textContent).toBe('Só local')
-    expect(nav()).toEqual(['Estado', 'Servidor', 'Plano e deploy', 'Histórico', 'Execução', 'Destinos'])
+    expect(nav()).toEqual(['Estado', 'Servidor', 'Plano e deploy', 'Histórico', 'Entrega', 'Execução', 'Destinos'])
     expect(main().textContent).toContain('saudável')
     expect(document.querySelector('.target-bar')?.textContent).toBe('staging · deploy@staging.example.com · /srv/myapp · host server-1 · deploy 0.8.0 · app myapp')
     expect((document.getElementById('locale-select') as HTMLSelectElement).value).toBe('pt')
