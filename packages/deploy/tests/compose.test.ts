@@ -365,6 +365,10 @@ describe('zero-downtime (RFC 0012 phase 2)', () => {
     const ups: string[][] = []
     host.handlers.unshift(({ command, args, options: o }) => {
       if (command !== 'docker' || args[0] !== 'compose') return undefined
+      // As compose: a -f that does not exist is refused (the 0.13.1 first-run bug).
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] === '-f' && !host.files.has(args[i + 1] as string)) return fail(`open ${args[i + 1]}: no such file or directory`, 1)
+      }
       if (args.includes('config') && args.includes('json')) return ok(JSON.stringify({ services: { api: { image: o.env?.['GLOBEX_IMAGE'], ports: [{ target: 3001, published: '3001' }], environment: { NODE_ENV: 'production' } } } }))
       if (args.includes('--services')) return ok('api\nworker\ningest-worker\napi-blue\napi-green\n')
       if (args.includes('up')) {
@@ -394,6 +398,16 @@ describe('zero-downtime (RFC 0012 phase 2)', () => {
     expect(override).toMatch(/NODE_OPTIONS: "--import=data:text\/javascript,/)
     expect(override).toContain('BASALT_LISTEN_KEEP_PORT: "1"')
     expect(override).toContain('    group_add:\n      - "33"')
+  })
+
+  it('the first zero-downtime run: preflight and plan see the app\'s file only, the release writes the override then uses it', async () => {
+    const { host, ctx } = zero()
+    expect(await plan(ctx)).toBe(0)
+    const before = host.calls.filter((c) => c.command === 'docker' && c.args[0] === 'compose')
+    expect(before.some((c) => c.args.includes(`${DIR}/.basalt/compose.zero.yml`))).toBe(false)
+    expect(await run(ctx)).toBe(0)
+    const colourUp = host.calls.find((c) => c.command === 'docker' && c.args.includes('api-blue') && c.args.includes('up'))!
+    expect(colourUp.args).toContain(`${DIR}/.basalt/compose.zero.yml`)
   })
 
   it('the others --no-deps, then the colour recreated; the legacy api keeps its port until the proxy is on the socket', async () => {
