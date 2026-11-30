@@ -534,6 +534,42 @@ O que o `basalt-deploy bootstrap` prepara num servidor novo.
 | `swapGb` | `4` | Swap criada quando a RAM tem menos de 6 GB e não há swap; `0` quer dizer nunca |
 | `firewall` | `true` | ufw: SSH, mais 80/443 atrás de um proxy. Só é ligada quando nada mais está a escutar. |
 
+## `notify` {#notify}
+
+O Slack, o Microsoft Teams ou um webhook vosso ficam a saber quando um run
+começa e de cada release que ele regista (0.13.0, [RFC 0011](https://github.com/basaltkit/basalt/blob/main/docs/rfcs/0011-deploy-enterprise-controls.md)).
+
+```ts
+notify: [
+  { kind: 'slack', url: 'SLACK_DEPLOY_WEBHOOK', on: ['started', 'ok', 'failed', 'rolled-back'] },
+  { kind: 'teams', url: 'TEAMS_DEPLOY_WEBHOOK' },
+  { kind: 'webhook', url: 'OPS_WEBHOOK', secret: 'OPS_WEBHOOK_SECRET' },
+],
+```
+
+O `url` e o `secret` dão o nome de **chaves**, nunca valores: quem tiver o URL de
+um webhook do Slack ou do Teams pode publicar no canal, e o `deploy.config.ts`
+vai para o repositório. O deploy lê as chaves de `<state dir>/deploy.env`
+(cria-o com 0600, como utilizador da app) e depois do seu próprio ambiente (CI).
+Esse ficheiro é do deploy: ao contrário do `.env`, a app nunca o lê.
+
+| Opção | Por omissão | O que faz |
+|---|---|---|
+| `kind` | — | `slack` (incoming webhook), `teams` (webhook de Workflows, um Adaptive Card) ou `webhook` (JSON) |
+| `url` | — | A chave com o URL: `https://`, ou `http://` só para 127.0.0.1 |
+| `secret` | — | Só `webhook`: a chave de um segredo HMAC. O corpo vai assinado em `x-basalt-signature: t=<unix>,v1=<hex>`, o HMAC-SHA256 de `<t>.<corpo>`. |
+| `on` | todos os estados de release | Entre `started`, `ok`, `failed`, `failed-migration`, `rolled-back`, `rollback-unhealthy`, `public-unreachable`, `aborted` |
+| `name` | `<kind>:<chave do url>` | Como os avisos e o `notify` chamam o destino |
+
+O corpo do webhook é `{ v: 1, event, app, domain, host, sha, previous, status,
+actor, via, client, note, at, url }`. As mensagens do Slack e do Teams nunca
+levam o endereço do cliente SSH. Nenhuma mensagem leva valores do `.env` nem
+output de comandos.
+
+Uma notificação é best effort: 5 segundos por destino, depois de a release
+estar registada. Um destino que falha é um aviso no run, nunca um deploy
+falhado. Envia um teste com o [`notify`](/pt/guide/deploy#notify).
+
 ## `audit` {#audit}
 
 Cada registo de release já diz quem a fez (`--actor` ou `$USER`), de onde

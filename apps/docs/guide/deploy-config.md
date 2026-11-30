@@ -523,6 +523,41 @@ What `basalt-deploy bootstrap` sets up on a fresh server.
 | `swapGb` | `4` | Swap created when RAM is under 6 GB and there is none; `0` means never |
 | `firewall` | `true` | ufw: SSH, plus 80/443 behind a proxy. Turned on only when nothing else listens. |
 
+## `notify` {#notify}
+
+Slack, Microsoft Teams or your own webhook hear about a run when it starts and
+about every release it records (0.13.0, [RFC 0011](https://github.com/basaltkit/basalt/blob/main/docs/rfcs/0011-deploy-enterprise-controls.md)).
+
+```ts
+notify: [
+  { kind: 'slack', url: 'SLACK_DEPLOY_WEBHOOK', on: ['started', 'ok', 'failed', 'rolled-back'] },
+  { kind: 'teams', url: 'TEAMS_DEPLOY_WEBHOOK' },
+  { kind: 'webhook', url: 'OPS_WEBHOOK', secret: 'OPS_WEBHOOK_SECRET' },
+],
+```
+
+`url` and `secret` name **keys**, never values: a Slack or Teams webhook URL
+lets anyone who has it post to the channel, and `deploy.config.ts` is
+committed. The deploy reads the keys from `<state dir>/deploy.env` (create it
+0600, as the app user), then from its own environment (CI). That file is the
+deploy's: the app never reads it, unlike the app's `.env`.
+
+| Option | Default | What it does |
+|---|---|---|
+| `kind` | — | `slack` (incoming webhook), `teams` (Workflows webhook, an Adaptive Card) or `webhook` (JSON) |
+| `url` | — | The key holding the URL: `https://`, or `http://` to 127.0.0.1 only |
+| `secret` | — | `webhook` only: the key of an HMAC secret. The body is signed in `x-basalt-signature: t=<unix>,v1=<hex>`, the HMAC-SHA256 of `<t>.<body>`. |
+| `on` | every release status | Among `started`, `ok`, `failed`, `failed-migration`, `rolled-back`, `rollback-unhealthy`, `public-unreachable`, `aborted` |
+| `name` | `<kind>:<url key>` | How the warnings and `notify` name the target |
+
+The webhook body is `{ v: 1, event, app, domain, host, sha, previous, status,
+actor, via, client, note, at, url }`. Slack and Teams messages never carry the
+SSH client address. A message never carries a `.env` value or command output.
+
+A notification is best effort: 5 seconds per target, after the release is
+recorded. A target that fails is a warning in the run, never a failed deploy.
+Send a test with [`notify`](/guide/deploy#notify).
+
 ## `audit` {#audit}
 
 Every release record already says who ran it (`--actor` or `$USER`), from where

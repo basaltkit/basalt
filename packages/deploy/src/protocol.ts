@@ -389,11 +389,17 @@ export interface MetricsResult {
   thresholds: { disk: { error: { freeBytes: number; usedPercent: number }; warning: { freeBytes: number; usedPercent: number } } }
   findings: Finding[]
 }
+/** `notify` (0.13.0+): a test message to each target, and each one's answer. */
+export interface NotifyResult {
+  targets: Array<{ name: string; ok: boolean; status?: number; error?: string }>
+}
+
 export interface DockerSpace { sizeBytes: number; reclaimableBytes: number; count: number }
 
 export interface ResultPayloads {
   status: StatusResult
   metrics: MetricsResult
+  notify: NotifyResult
   check: CheckResult
   plan: PlanResult
   run: RunResult | DetachResult

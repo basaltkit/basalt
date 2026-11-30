@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { syslogRelease } from './audit.js'
+import { notifyQuietly, releasePayload } from './notify.js'
 import type { DeployContext } from './context.js'
 import type { Hold, Release } from './protocol.js'
 
@@ -34,6 +35,7 @@ export async function recordRelease(ctx: DeployContext, release: Release): Promi
   await ctx.host.mkdir(ctx.stateDir, 0o700)
   await ctx.host.writeFile(releasesFile(ctx), `${JSON.stringify(releases, null, 2)}\n`, 0o600)
   await syslogRelease(ctx, stamped)
+  await notifyQuietly(ctx, releasePayload(ctx, stamped))
 }
 
 /** Statuses that say the commit's code did not answer when released. */

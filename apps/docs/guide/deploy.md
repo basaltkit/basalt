@@ -274,6 +274,18 @@ $ node node_modules/@basaltkit/deploy/dist/bin.js status
     pm2 acme-api: online (pid 4242, /srv/acme)
 ```
 
+### `notify`: test the notifications {#notify}
+
+`notify` sends a test message to every [`notify`](/guide/deploy-config#notify)
+target and says how each answered. It takes no lock. `--event=<e>` sends the
+message of one event instead, for example `--event=rolled-back`.
+
+```console
+$ node node_modules/@basaltkit/deploy/dist/bin.js notify
+    ok slack:SLACK_DEPLOY_WEBHOOK: sent (200)
+    error webhook:OPS_WEBHOOK: OPS_WEBHOOK is not set (in /var/lib/basalt/acme/deploy.env or the environment)
+```
+
 ### `metrics`: what the server has left {#metrics}
 
 `metrics` reads the disk, the memory, the load and what Docker keeps on the
