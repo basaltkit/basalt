@@ -270,7 +270,10 @@ address (`$SSH_CONNECTION`) and how it ran (`ssh`, `ci`, `terminal`, `batch`).
 basalt-deploy`. `notify` (0.13.0) tells Slack, Teams or a signed webhook when a
 run starts and how each release ended; its URLs are keys of `<state
 dir>/deploy.env`, never values in the config. A notification never fails a
-deploy.
+deploy. `policy` (0.13.0) refuses a run inside a freeze or outside the deploy
+window, a commit that is not green on GitHub or not signed, and can ask for a
+typed confirmation (`--yes=<app>` without a terminal); `run
+--override="<reason>"` goes through, recorded on the release and notified.
 
 A rollback onto a commit that does not answer either exits 1 and records it as
 `rollback-unhealthy`; the next rollback never picks it. A manual rollback

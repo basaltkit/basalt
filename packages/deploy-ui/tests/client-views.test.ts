@@ -190,6 +190,48 @@ describe('plan & deploy', () => {
     expect(document.getElementById('q-0-error')?.textContent).toMatch(/too short — type it again/)
   })
 
+  it('only the policy blocks: a reason of 10+ characters enables Deploy and is sent as override', async () => {
+    routes['plan'] = () => json(reply(plan({ blocking: true, questions: [], findings: [{ id: 'policy.freeze', level: 'error', message: 'deploys are frozen until 2027-01-05: year-end close' }] }), { ok: false, exitCode: 1 }))
+    routes['run'] = () => json({ ok: true, hello, result: { runId: '20261011T120000Z-0123456789ab', pid: 1 }, exitCode: 0, diagnostics: [] })
+    await start()
+    click('Plan & deploy')
+    click('Run plan')
+    await until(() => document.getElementById('override') !== null)
+    const deploy = () => [...main().querySelectorAll('button')].find((b) => b.textContent === 'Deploy…') as HTMLButtonElement
+    expect(deploy().disabled).toBe(true)
+    expect(has('Only the deploy policy stops this run')).toBe(true)
+    const reason = document.getElementById('override') as HTMLTextAreaElement
+    reason.value = 'short'
+    reason.dispatchEvent(new Event('input'))
+    expect(deploy().disabled).toBe(true)
+    reason.value = '  security fix for CVE-2026-1234  '
+    reason.dispatchEvent(new Event('input'))
+    expect(deploy().disabled).toBe(false)
+    click('Deploy…')
+    await until(() => document.querySelector('dialog') !== null)
+    await confirmDialog('Deploy')
+    await until(() => sent.some((s) => s.route === 'run'))
+    expect(sent.find((s) => s.route === 'run')?.body).toMatchObject({ override: 'security fix for CVE-2026-1234' })
+  })
+
+  it('a plan that asks for confirmation: the dialog wants the app name, sent as yes', async () => {
+    routes['plan'] = () => json(reply(plan({ blocking: false, questions: [], findings: [], confirm: { app: 'myapp' } })))
+    routes['run'] = () => json({ ok: true, hello, result: { runId: '20261011T120000Z-0123456789ab', pid: 1 }, exitCode: 0, diagnostics: [] })
+    await start()
+    click('Plan & deploy')
+    click('Run plan')
+    await until(() => has('What a run would do'))
+    click('Deploy…')
+    await until(() => document.getElementById('confirm-name') !== null)
+    const name = document.getElementById('confirm-name') as HTMLInputElement
+    name.value = 'myapp'
+    name.dispatchEvent(new Event('input'))
+    await confirmDialog('Deploy')
+    await until(() => sent.some((s) => s.route === 'run'))
+    expect(sent.find((s) => s.route === 'run')?.body).toMatchObject({ yes: 'myapp' })
+    expect(sent.find((s) => s.route === 'run')?.body).not.toHaveProperty('override')
+  })
+
   it('the local server refuses an answer: the field says so', async () => {
     routes['run'] = () => json({ error: 'answers: env.API_TOKEN is not one of the questions of the last plan', field: 'env.API_TOKEN' }, 400)
     await start()

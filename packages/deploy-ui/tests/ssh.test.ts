@@ -62,6 +62,8 @@ describe('the remote command', () => {
     expect(words(staging, { command: 'cancel', runId: RUN, firstOnly: true })).toEqual(['cd', '/srv/myapp', '&&', 'exec', 'node', DEPLOY_BIN, 'cancel', RUN, '--json=1', '--first-only'])
     expect(words(staging, { command: 'env', answers: true })).toEqual(['cd', '/srv/myapp', '&&', 'exec', 'node', DEPLOY_BIN, 'env', '--json=1', '--answers=stdin', '--via=ui'])
     expect(remoteCommand(staging, { command: 'plan' })).not.toMatch(/npx|pnpm/)
+    // deploy 0.13: the typed confirmation and an override reason — one quoted word each
+    expect(words(staging, { command: 'run', detach: true, yes: 'myapp', override: "hotfix for INC-42, it's urgent" })).toEqual(['cd', '/srv/myapp', '&&', 'exec', 'node', DEPLOY_BIN, 'run', '--json=1', '--detach', '--yes=myapp', "--override=hotfix for INC-42, it's urgent", '--via=ui'])
   })
 
   it('quoting round-trips adversarial words through a POSIX shell splitter, whatever the grammar would say', () => {
@@ -84,6 +86,11 @@ describe('the remote command', () => {
       [staging, { command: 'status', answers: true }],
       [staging, { command: 'env', detach: true }],
       [staging, { command: 'rollback', unhold: true }],
+      [staging, { command: 'rollback', yes: 'myapp' }],
+      [staging, { command: 'run', yes: 'My App' }],
+      [staging, { command: 'run', override: 'too short' }],
+      [staging, { command: 'run', override: 'two lines\nare refused here' }],
+      [staging, { command: 'rollback', override: 'a long enough reason' }],
       [staging, { command: 'status', firstOnly: true }],
       [staging, { command: 'attach', runId: RUN, fromSeq: -1 }],
       [staging, { command: 'run' }, 'alice smith'],

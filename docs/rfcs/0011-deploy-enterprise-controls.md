@@ -1,6 +1,6 @@
 # RFC 0011 — `basalt-deploy`: notifications, policies, an audit you can prove, and the numbers
 
-- **Status:** Accepted — phase 1 (notifications) implemented; phases 2–4 to follow, one PR each
+- **Status:** Accepted — phases 1 (notifications) and 2 (policies) implemented; phases 3–4 to follow, one PR each
 - **Author:** Marcio Zebedeu
 - **Date:** 2026-11-30
 - **Affects:** `@basaltkit/deploy` (config, pipeline, two read-only commands), `@basaltkit/deploy-ui` (screens over what the CLI already reports)

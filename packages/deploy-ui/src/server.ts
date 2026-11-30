@@ -9,7 +9,7 @@ import { APP_CSS, INDEX_HTML } from './page.js'
 import { execRemote, follow, toReply, type FollowOptions, type SshRunner } from './remote.js'
 import { CLIENT_FILE, checkRequest, MAX_BODY_BYTES, SECURITY_HEADERS } from './security.js'
 import { IdleTimer, Session, type TimerApi } from './session.js'
-import { MUTATING, SHA, type RemoteCommand, type RemoteSpec } from './ssh.js'
+import { APP_NAME, MUTATING, OVERRIDE, SHA, type RemoteCommand, type RemoteSpec } from './ssh.js'
 import { ACTOR, checkTarget, isLocale, LOCALES, NAME, readTargets, TargetsFileError, writeTargets, type Target, type TargetsFile } from './targets.js'
 
 /**
@@ -472,7 +472,14 @@ export async function startUiServer(options: UiServerOptions): Promise<UiServer>
         const { target: t, actor } = await target(body)
         confirmed(body, t, 'a deploy')
         const stdin = answerLines(t.name, body['answers'])
-        const spec: RemoteSpec = { command: 'run', ...(stdin ? { answers: true } : {}), ...(body['unhold'] === true ? { unhold: true } : {}) }
+        const yes = body['yes']
+        if (yes !== undefined && (typeof yes !== 'string' || !APP_NAME.test(yes))) throw new HttpError(400, 'yes: the app name')
+        const override = body['override']
+        if (override !== undefined && (typeof override !== 'string' || !OVERRIDE.test(override.trim()))) throw new HttpError(400, 'override: a reason of 10 to 300 characters, one line')
+        const spec: RemoteSpec = {
+          command: 'run', ...(stdin ? { answers: true } : {}), ...(body['unhold'] === true ? { unhold: true } : {}),
+          ...(yes === undefined ? {} : { yes }), ...(override === undefined ? {} : { override: (override as string).trim() }),
+        }
         if (body['attended'] === true) return streamRemote(res, t, actor, spec, stdin)
         return json(res, 200, await collect(t, actor, { ...spec, detach: true }, timeouts.detach, stdin))
       }

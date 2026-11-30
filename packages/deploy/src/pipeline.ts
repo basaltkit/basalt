@@ -13,6 +13,7 @@ import { envValues } from './dotenv.js'
 import { applyInfra, describeInfra, dockerPostgres, maintainServices, planInfra, type InfraPlan } from './infra.js'
 import { appRoleOf, describeServices, dumpContainer, dumpUrlKey, externalOf, externalPostgres, grantTenantSchemas } from './services.js'
 import { pm2List, pm2Preflight, pm2Release, resolvePort } from './pm2.js'
+import { applyOverride, checkOverride, commitFindings, confirmDeploy, timeFindings } from './policy.js'
 import { notifyQuietly, releasePayload } from './notify.js'
 import { clearHold, migrationNames, readHold, readReleases, recordRelease, rollbackTarget, writeHold, type Release } from './state.js'
 import { commitRange, commitSubjects, incomingCommits, remoteSource, resolveCommit } from './commits.js'
@@ -49,6 +50,10 @@ export interface RunOptions {
   allowRoot?: boolean
   /** `--via=ui`: recorded as the audit's `via` (RFC 0008 §8.6). */
   via?: 'ui'
+  /** `--override=<reason>`: the policies' errors become warnings; recorded with the release and notified (RFC 0011 §2). */
+  override?: string
+  /** `--yes=<app>`: the typed confirmation `policy.confirm` asks for, given up front. */
+  yes?: string
   /** Set by the CLI under `--json` (RFC 0008); never by a config. */
   protocol?: ProtocolHooks
 }
@@ -240,6 +245,7 @@ export async function preflight(ctx: DeployContext, options: RunOptions = {}): P
   // A build that runs out of disk half-way fails with Docker's least readable error, and the run
   // log written meanwhile is cut mid-line: stop before it (`--skip=disk` to go on anyway).
   if (!options.skip?.includes('disk')) findings.push(...await diskFindings(ctx))
+  findings.push(...applyOverride(timeFindings(ctx.config.policy, ctx.host.now()), options.override))
   return { findings, port, values, ...(system ? { system } : {}) }
 }
 
@@ -579,12 +585,15 @@ export async function plan(ctx: DeployContext, options: RunOptions = {}): Promis
   const { env, infra } = await prepareEnv(ctx, checked.port)
   report(ctx.host, infra.findings)
   const { host, config, pm } = ctx
-  const blocking = errors([...checked.findings, ...infra.findings]).length > 0
   const lines = await stepped(ctx, 'plan', async () => planLines(ctx, options, checked, env, infra), 'plan — nothing below has run')
   const commits = await planCommits(ctx, options)
   host.out.info(describeCommits(commits))
+  // What the policies would say of the commit a run would bring.
+  const policy = commits.ok && commits.range.to ? await commitFindings(ctx, commits.range.to) : []
+  report(host, policy)
+  const blocking = errors([...checked.findings, ...infra.findings, ...policy]).length > 0
   host.out.result?.('plan', {
-    findings: [...checked.findings, ...infra.findings],
+    findings: [...checked.findings, ...infra.findings, ...policy],
     lines: lines.map((line) => {
       const at = line.indexOf(': ')
       return at === -1 ? { step: '', text: line } : { step: line.slice(0, at), text: line.slice(at + 2) }
@@ -593,6 +602,7 @@ export async function plan(ctx: DeployContext, options: RunOptions = {}): Promis
     questions: questionDescriptors(config, env.questions.filter((key) => host.env[key] === undefined)),
     blocking,
     commits,
+    ...(config.policy?.confirm ? { confirm: { app: config.app } } : {}),
   })
   return blocking ? 1 : 0
 }
@@ -687,10 +697,12 @@ export async function run(ctx: DeployContext, options: RunOptions = {}): Promise
 async function runLocked(ctx: DeployContext, options: RunOptions): Promise<number> {
   const { host, config } = ctx
   const skip = new Set(options.skip ?? [])
+  checkOverride(options.override)
 
   const checked = await step(ctx, 'preflight', async () => {
     const found = await preflight(ctx, options)
     stopOnErrors(ctx, found.findings, 'preflight')
+    await confirmDeploy(ctx, options.yes, host.interactive() && !options.protocol)
     return found
   })
   const { port } = checked
@@ -701,16 +713,20 @@ async function runLocked(ctx: DeployContext, options: RunOptions): Promise<numbe
     const target = gitTarget(ctx)
     await step(ctx, 'fetch', async () => {
       await git(ctx, fetchArgs(target), { noPrompt: !host.interactive() })
-      heldOverride = await refuseHeld(ctx, await git(ctx, ['rev-parse', '--verify', '--end-of-options', `${target.tracking}^{commit}`]), options)
+      const incoming = await git(ctx, ['rev-parse', '--verify', '--end-of-options', `${target.tracking}^{commit}`])
+      heldOverride = await refuseHeld(ctx, incoming, options)
+      // Before the merge: a commit the policies refuse never reaches the checkout.
+      stopOnErrors(ctx, applyOverride(await commitFindings(ctx, incoming), options.override), 'policy')
       await git(ctx, ['merge', '--ff-only', target.tracking])
     })
   } else {
     heldOverride = await refuseHeld(ctx, previous, options)
+    stopOnErrors(ctx, applyOverride(await commitFindings(ctx, previous), options.override), 'policy')
   }
   const sha = await git(ctx, ['rev-parse', 'HEAD'])
   host.out.info(sha === previous ? `already at ${sha.slice(0, 7)}` : `${previous.slice(0, 7)} → ${sha.slice(0, 7)}`)
   const applied = sha === previous ? [] : migrationNames((await git(ctx, ['diff', '--name-only', previous, sha])).split('\n'))
-  const record: Release = { sha, previous, at: host.now().toISOString(), user: host.env['USER'] ?? String(host.uid()), status: 'failed', migrations: applied }
+  const record: Release = { sha, previous, at: host.now().toISOString(), user: host.env['USER'] ?? String(host.uid()), status: 'failed', migrations: applied, ...(options.override ? { override: options.override.trim() } : {}) }
   const { status: _status, ...starting } = releasePayload(ctx, { ...ctx.audit, ...record })
   await notifyQuietly(ctx, { ...starting, event: 'started' })
   /** The payload, once the release is recorded (RFC 0008 §4.3). */

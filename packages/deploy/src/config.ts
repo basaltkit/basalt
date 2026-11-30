@@ -7,6 +7,7 @@
  */
 
 import { notifyProblems, type NotifyTarget } from './notify.js'
+import { policyProblems, type PolicyConfig } from './policy.js'
 import { systemPackageProblems } from './system.js'
 import { ASK_PATH, isApiPrefix, caddyExtraProblem, CERT_NAME, envLocationProblem, isConfigRoot, isWebRoot, vhostFileProblem } from './trust.js'
 
@@ -97,6 +98,12 @@ export interface DeployConfig<E extends object = EnvShape> {
    * (or the environment), never values. Best effort: never fails a deploy.
    */
   notify?: NotifyTarget[]
+  /**
+   * When a deploy may run and what its commit must prove (RFC 0011 §2): freeze
+   * periods, deploy windows, green checks on GitHub, a signature, a typed
+   * confirmation. `--override=<reason>` lets one run through, recorded.
+   */
+  policy?: PolicyConfig
   /**
    * What the app needs from the operating system, outside node_modules
    * (RFC 0007 §12, system packages). Checked on every deploy (C12, before
@@ -844,6 +851,7 @@ export function validateConfig<E extends object = EnvShape>(typed: DeployConfig<
     problems.push(`tenants: 'subdomain' behind caddy() needs onDemandTls: { ask: '/…' } — a certificate per tenant host, issued only for hosts the app vouches for`)
   }
   problems.push(...notifyProblems(config.notify))
+  problems.push(...policyProblems(config.policy))
   if (problems.length > 0) throw new DeployConfigError(problems)
   return typed
 }

@@ -378,7 +378,8 @@ command finishes first.
 
 Useful options: `--skip=fetch,backup,tls,disk`, `--config=<file>`,
 `--actor=<name>` (recorded with the release; default `$BASALT_DEPLOY_ACTOR`,
-else `$USER`). `--json` switches to machine mode: NDJSON events, used by the UI
+else `$USER`), and, with a [`policy`](/guide/deploy-config#policy),
+`--override="<reason>"` and `--yes=<app>`. `--json` switches to machine mode: NDJSON events, used by the UI
 and by scripts. Machine mode also gives you detached runs:
 `run --json=1 --detach`, `attach <runId> --json --follow`, and
 `cancel <runId>`. See the
@@ -565,6 +566,12 @@ author and date. A merge is marked, and the commits it brings in are listed with
 it. If the branch was rewritten on the remote, the card warns that a run would
 refuse it and lists the commits that only the server has. If the list cannot be
 read, the card says why, and **Deploy…** still works.
+
+With a [`policy`](/guide/deploy-config#policy) (deploy 0.13.0): when only the
+policy blocks (a freeze, the window, the checks, the signature), the page says
+so and offers a **reason to override the policy** field. **Deploy…** is enabled
+once the reason has 10 characters, and the reason is recorded with the release.
+With `confirm: true`, the confirmation dialog asks you to type the app name.
 
 ![What will go out: 57 commits from d4d4d4d to e8e8e8e, newest first: a merge of pull request #218, three commits by Ana Silva and renovate[bot], a long subject cut with an ellipsis, and "+ 52 older commits not shown — the server sends at most 50 per list"](/guide/deploy/ui-plan-commits.png)
 

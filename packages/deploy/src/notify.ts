@@ -43,6 +43,8 @@ export interface NotifyPayload {
   via?: string
   client?: string
   note?: string
+  /** `--override=<reason>`: the policies this run went through anyway. */
+  override?: string
   at: string
   url?: string
 }
@@ -86,7 +88,7 @@ export function notifyUrlProblem(url: string): string | undefined {
 }
 
 /** The deploy's own secrets: `<stateDir>/deploy.env`, then the environment. Values never leave this module except to their target. */
-async function secrets(ctx: DeployContext): Promise<(key: string) => string | undefined> {
+export async function secretsReader(ctx: DeployContext): Promise<(key: string) => string | undefined> {
   const text = await ctx.host.readFile(deployEnvFile(ctx))
   const file = text === undefined ? new Map<string, string>() : envValues(parseEnv(text))
   return (key) => {
@@ -119,6 +121,7 @@ function facts(p: NotifyPayload): Array<[string, string]> {
     ['Server', p.host],
     ...(p.previous && p.previous !== p.sha ? [['Commits', `${p.previous.slice(0, 7)} → ${p.sha.slice(0, 7)}`] as [string, string]] : []),
     ...(p.actor ? [['By', p.via ? `${p.actor} (${p.via})` : p.actor] as [string, string]] : []),
+    ...(p.override ? [['Policy overridden', p.override.slice(0, 300)] as [string, string]] : []),
     ...(p.note ? [['Why', p.note.slice(0, 500)] as [string, string]] : []),
     ...(p.url ? [['Live at', p.url] as [string, string]] : []),
   ]
@@ -160,7 +163,7 @@ export function render(target: NotifyTarget, payload: NotifyPayload, secret: str
 export async function notify(ctx: DeployContext, payload: NotifyPayload, options: { test?: boolean } = {}): Promise<NotifyResult['targets']> {
   const targets = (ctx.config.notify ?? []).filter((t) => options.test || (t.on ?? DEFAULT_ON).includes(payload.event as NotifyEvent))
   if (targets.length === 0) return []
-  const get = await secrets(ctx)
+  const get = await secretsReader(ctx)
   return Promise.all(targets.map(async (target) => {
     const name = nameOf(target)
     const url = get(target.url)
@@ -183,7 +186,7 @@ export function releasePayload(ctx: DeployContext, release: Release, url?: strin
     sha: release.sha, ...(release.previous ? { previous: release.previous } : {}), status: release.status,
     ...(release.actor ?? release.user ? { actor: release.actor ?? release.user } : {}),
     ...(release.via ? { via: release.via } : {}), ...(release.client ? { client: release.client } : {}),
-    ...(release.note ? { note: release.note } : {}), at: release.at,
+    ...(release.note ? { note: release.note } : {}), ...(release.override ? { override: release.override } : {}), at: release.at,
     ...(release.status === 'ok' ? { url: url ?? `https://${ctx.config.domain}` } : {}),
   }
 }

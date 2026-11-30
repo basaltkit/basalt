@@ -523,6 +523,38 @@ What `basalt-deploy bootstrap` sets up on a fresh server.
 | `swapGb` | `4` | Swap created when RAM is under 6 GB and there is none; `0` means never |
 | `firewall` | `true` | ufw: SSH, plus 80/443 behind a proxy. Turned on only when nothing else listens. |
 
+## `policy` {#policy}
+
+When a deploy may run, and what the commit it brings must prove (0.13.0,
+[RFC 0011](https://github.com/basaltkit/basalt/blob/main/docs/rfcs/0011-deploy-enterprise-controls.md)).
+
+```ts
+policy: {
+  freeze: [{ from: '2026-12-20', to: '2027-01-05', reason: 'year-end close' }],
+  windows: { days: ['mon', 'tue', 'wed', 'thu'], hours: [9, 17], tz: 'Africa/Luanda' },
+  requireChecks: { provider: 'github', repo: 'acme/api', token: 'GITHUB_CHECKS_TOKEN' },
+  requireSigned: { allowedSigners: '/etc/basalt/acme.allowed_signers' },
+  confirm: true,
+},
+```
+
+| Rule | Checked | Refuses when |
+|---|---|---|
+| `freeze` | preflight (`plan` too) | now is between `from` (included) and `to` (excluded); `reason` is shown |
+| `windows` | preflight (`plan` too) | the day is not in `days`, or the hour is outside `hours` (`[9, 17]` = 09:00–16:59), in `tz` (default UTC) |
+| `requireChecks` | the incoming commit, before the merge (`plan` too) | on GitHub, a status or check run failed, is still running, or there is none. `token` names a key of `<state dir>/deploy.env`; a fine-grained token with read access to commit statuses and checks is enough. |
+| `requireSigned` | the incoming commit, before the merge (`plan` too) | `git verify-commit` fails. With `allowedSigners` (an absolute path on the server, never in the repository), SSH signatures are checked against that file. |
+| `confirm` | before the fetch | `run` asks to type the app name. Without a terminal, it needs `--yes=<app>`; the UI asks for the name. |
+
+A refusal is a preflight error with a `policy.*` id, and nothing changes on the
+server. `run --override="<reason>"` lets a refused run through: the reason (at
+least 10 characters) turns the policy errors into warnings, is recorded as the
+release's `override`, and goes out in the [notifications](#notify). It never
+skips other checks, and never replaces `--yes`.
+
+A `rollback` is never stopped by `freeze` or `windows`: restoring service is not
+a change.
+
 ## `notify` {#notify}
 
 Slack, Microsoft Teams or your own webhook hear about a run when it starts and
