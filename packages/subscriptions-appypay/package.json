@@ -4,7 +4,7 @@
   "engines": {
     "node": ">=22.5.0"
   },
-  "description": "AppyPay payment gateway driver for @basaltkit/subscriptions \u2014 Multicaixa Express (push), reference and card payments for Angola (AOA). PRE-RELEASE: pending validation against the live AppyPay API.",
+  "description": "AppyPay payment gateway driver for @basaltkit/subscriptions \u2014 Multicaixa Express (push) and reference payments for Angola (AOA), over the AppyPay Charges API.",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,

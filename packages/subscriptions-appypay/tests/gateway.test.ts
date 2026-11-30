@@ -1,193 +1,265 @@
-import { createHmac } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { WebhookInvalidError, WebhookSecretMissingError } from '@basaltkit/subscriptions'
-import { AppyPayGateway, AppyPayRequestError, APPYPAY_WIRE, type FetchLike } from '../src/index.js'
+import { FakePaymentGateway, WebhookInvalidError, WebhookSecretMissingError } from '@basaltkit/subscriptions'
+import {
+  AppyPayGateway,
+  AppyPayRequestError,
+  APPYPAY_WIRE,
+  appyPayDescription,
+  appyPayOutcome,
+  appyPayPhone,
+  type AppyPayOptions,
+  type FetchLike,
+} from '../src/index.js'
 
-const TOKEN_URL = 'https://auth.test/token'
-const tokenBody = JSON.stringify({ access_token: 'tok-123', expires_in: 3600 })
+const TOKEN_URL = 'https://login.microsoftonline.com/appypaydev.onmicrosoft.com/oauth2/token'
+const tokenBody = JSON.stringify({ token_type: 'Bearer', access_token: 'tok-123', expires_in: '3599' })
+const GPO = 'GPO_53c70da3-0000-4000-8000-000000000001'
+const REF = 'REF_53c70da3-0000-4000-8000-000000000002'
+const CHARGES = `POST ${APPYPAY_WIRE.chargesPath}`
 
-// Fake fetch: routes by exact URL (token) or "METHOD path" (API), records calls.
-function fakeFetch(routes: Record<string, { status: number; body?: string }>) {
+type Route = { status: number; body?: string }
+// Fake fetch: routes by exact URL (token) or "METHOD path" (API); a route may be a queue of answers.
+function fakeFetch(routes: Record<string, Route | Route[]>) {
   const calls: { url: string; method: string; headers?: Record<string, string>; body?: string }[] = []
   const fetch: FetchLike = async (url, init) => {
     const method = init?.method ?? 'GET'
     calls.push({ url, method, ...(init?.headers ? { headers: init.headers } : {}), ...(init?.body ? { body: init.body } : {}) })
     const path = url.replace(/^https?:\/\/[^/]+/, '')
-    const route = routes[url] ?? routes[`${method} ${path}`] ?? routes[`${method} *`]
+    let route = routes[url] ?? routes[`${method} ${path}`]
+    if (Array.isArray(route)) route = route.length > 1 ? route.shift() : route[0]
     if (!route) return { ok: false, status: 404, text: async () => 'no route' }
-    return { ok: route.status >= 200 && route.status < 300, status: route.status, text: async () => route.body ?? '' }
+    const r = route
+    return { ok: r.status >= 200 && r.status < 300, status: r.status, text: async () => r.body ?? '' }
   }
   return { fetch, calls }
 }
 
-const creds = { clientId: 'id', clientSecret: 'sec', tokenUrl: TOKEN_URL }
-const opts = (fetch: FetchLike) => ({ ...creds, sandbox: true, fetch })
+const creds = { clientId: 'id', clientSecret: 'sec', tokenUrl: TOKEN_URL, resource: 'res-1', paymentMethods: { express: GPO, reference: REF } }
+const opts = (fetch: FetchLike, extra: Partial<AppyPayOptions> = {}): AppyPayOptions => ({ ...creds, sandbox: true, fetch, ...extra })
 const fakeOk = (async () => ({ ok: true, status: 200, text: async () => '' })) as FetchLike
+const chargeBody = (calls: ReturnType<typeof fakeFetch>['calls']) => JSON.parse(calls.find((c) => c.url.endsWith(APPYPAY_WIRE.chargesPath))!.body!)
+
+// The answers below are AppyPay's, as a production integration receives them.
+const REF_ACCEPTED = JSON.stringify({
+  id: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890',
+  responseStatus: {
+    successful: true, code: 101, message: 'The request has been accepted for processing.', source: 'REF',
+    sourceDetails: { attempt: 1, type: 'NONE', code: 'NONE', message: 'OK' },
+    reference: { referenceNumber: '123456789', dueDate: '2026-06-18T15:45:00', entity: '00123' },
+  },
+})
+const GPO_ACCEPTED = JSON.stringify({
+  id: '50625c7f-894b-410b-9ee8-6ef958a534d9',
+  responseStatus: { successful: true, code: 101, message: 'The request has been accepted for processing.', source: 'GPO', sourceDetails: {} },
+})
 
 describe('AppyPayGateway.createPayment', () => {
-  it('gets a token, posts a reference charge, and maps the instruction', async () => {
-    const { fetch, calls } = fakeFetch({
-      [TOKEN_URL]: { status: 200, body: tokenBody },
-      'POST /v1.0/charges': { status: 200, body: JSON.stringify({ id: 'chg_1', entity: '00123', reference: '987654321' }) },
-    })
-    const gw = new AppyPayGateway(opts(fetch))
+  it('reference: Azure AD token with resource, a REF charge on the test gateway, the entity + number back', async () => {
+    const { fetch, calls } = fakeFetch({ [TOKEN_URL]: { status: 200, body: tokenBody }, [CHARGES]: { status: 200, body: REF_ACCEPTED } })
+    const inst = await new AppyPayGateway(opts(fetch)).createPayment({ billableId: 'acme', amount: 39_900, reference: 'order_1', description: 'Plano Pro — Março' })
 
-    const inst = await gw.createPayment({ billableId: 'acme', amount: 500000, reference: 'order_1' })
+    expect(inst).toMatchObject({ id: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', status: 'pending', reference: { entity: '00123', reference: '123456789', amount: 39_900 } })
 
-    expect(inst.id).toBe('chg_1')
-    expect(inst.status).toBe('pending')
-    // reference.amount stays in minor units
-    expect(inst.reference).toEqual({ entity: '00123', reference: '987654321', amount: 500000 })
+    const token = calls.find((c) => c.url === TOKEN_URL)!
+    expect(Object.fromEntries(new URLSearchParams(token.body))).toEqual({ grant_type: 'client_credentials', client_id: 'id', client_secret: 'sec', resource: 'res-1' })
 
-    const charge = calls.find((c) => c.method === 'POST' && c.url.endsWith('/v1.0/charges'))!
-    expect(charge.headers?.Authorization).toBe('Bearer tok-123')
+    const charge = calls.find((c) => c.url === `https://gwy-api-tst.appypay.co.ao${APPYPAY_WIRE.chargesPath}`)!
+    expect(charge.headers).toMatchObject({ Authorization: 'Bearer tok-123', Accept: APPYPAY_WIRE.syncAccept })
     const body = JSON.parse(charge.body!)
-    expect(body.merchantTransactionId).toBe('order_1')
-    expect(body.amount).toBe(5000) // 500000 minor -> 5000.00 major
-    expect(body.currency).toBe('AOA')
-    expect(body.paymentMethod).toBe(APPYPAY_WIRE.method.reference)
-    expect(body.metadata.billable_id).toBe('acme')
+    expect(body).toMatchObject({ amount: 399, currency: 'AOA', paymentMethod: REF, description: 'Plano_Pro_Marco' })
+    expect(body.merchantTransactionId).toMatch(/^[A-Za-z0-9]{15}$/)
+    expect(body).not.toHaveProperty('paymentInfo') // AppyPay numbers the reference, 72 h validity
+    expect(body).not.toHaveProperty('metadata')
+    expect((inst.raw as Record<string, unknown>).merchantTransactionId).toBe(body.merchantTransactionId)
   })
 
-  it('caches the OAuth token across calls', async () => {
+  it('a new merchantTransactionId on every charge, even for the same order (AppyPay refuses a reused one)', async () => {
+    const { fetch, calls } = fakeFetch({ [TOKEN_URL]: { status: 200, body: tokenBody }, [CHARGES]: { status: 200, body: REF_ACCEPTED } })
+    const gw = new AppyPayGateway(opts(fetch))
+    await gw.createPayment({ billableId: 'a', amount: 100, reference: 'same' })
+    await gw.createPayment({ billableId: 'a', amount: 100, reference: 'same' })
+    const ids = calls.filter((c) => c.url.endsWith(APPYPAY_WIRE.chargesPath)).map((c) => JSON.parse(c.body!).merchantTransactionId)
+    expect(new Set(ids).size).toBe(2)
+    expect(calls.filter((c) => c.url === TOKEN_URL)).toHaveLength(1) // token cached
+  })
+
+  it('the reference at the top level of the answer is read too', async () => {
+    const flat = JSON.stringify({ id: 'r2', responseStatus: { successful: true, code: 101 }, reference: { referenceNumber: '555', entity: '01010' } })
+    const { fetch } = fakeFetch({ [TOKEN_URL]: { status: 200, body: tokenBody }, [CHARGES]: { status: 200, body: flat } })
+    const inst = await new AppyPayGateway(opts(fetch)).createPayment({ billableId: 'a', amount: 100 })
+    expect(inst.reference).toEqual({ entity: '01010', reference: '555', amount: 100 })
+  })
+
+  it('express: GPO id, the phone as 9 digits, push.phone back; async only when asked', async () => {
+    const { fetch, calls } = fakeFetch({ [TOKEN_URL]: { status: 200, body: tokenBody }, [CHARGES]: { status: 200, body: GPO_ACCEPTED } })
+    const req = { billableId: 'acme', amount: 150_000, customer: { phone: '+244 923 456 789' }, metadata: { appypay_method: 'express' } }
+    const inst = await new AppyPayGateway(opts(fetch)).createPayment(req)
+    expect(inst).toMatchObject({ id: '50625c7f-894b-410b-9ee8-6ef958a534d9', status: 'pending', push: { phone: '+244 923 456 789' } })
+    expect(chargeBody(calls)).toMatchObject({ paymentMethod: GPO, amount: 1500, paymentInfo: { phoneNumber: '923456789' } })
+    expect(calls.at(-1)!.headers!.Accept).toBe(APPYPAY_WIRE.syncAccept)
+
+    const asyncRun = fakeFetch({ [TOKEN_URL]: { status: 200, body: tokenBody }, [CHARGES]: { status: 202, body: JSON.stringify({ id: 'async-1' }) } })
+    const queued = await new AppyPayGateway(opts(asyncRun.fetch, { asyncExpress: true })).createPayment(req)
+    expect(queued).toMatchObject({ id: 'async-1', status: 'pending' })
+    expect(asyncRun.calls.at(-1)!.headers!.Accept).toBe(APPYPAY_WIRE.asyncAccept)
+  })
+
+  it('a synchronous express answer that is already Success/100 is paid', async () => {
+    const paid = JSON.stringify({ id: 'g1', responseStatus: { successful: true, status: 'Success', code: 100, source: 'GPO' } })
+    const { fetch } = fakeFetch({ [TOKEN_URL]: { status: 200, body: tokenBody }, [CHARGES]: { status: 200, body: paid } })
+    const inst = await new AppyPayGateway(opts(fetch)).createPayment({ billableId: 'a', amount: 100, customer: { phone: '923456789' }, metadata: { appypay_method: 'express' } })
+    expect(inst.status).toBe('paid')
+  })
+
+  it('successful: false is a refusal with AppyPay\'s code, a duplicate is 409', async () => {
+    const invalid = JSON.stringify({ id: 'x', responseStatus: { successful: false, code: 726, message: 'Invalid format', sourceDetails: { code: 'INVALID_FORMAT' } } })
+    const dup = JSON.stringify({ id: 'x', responseStatus: { successful: false, code: 726, message: 'Duplicated', sourceDetails: { code: 'MERCHANT_DUPLICATED' } } })
+    const run = async (body: string) => {
+      const { fetch } = fakeFetch({ [TOKEN_URL]: { status: 200, body: tokenBody }, [CHARGES]: { status: 200, body } })
+      return new AppyPayGateway(opts(fetch)).createPayment({ billableId: 'a', amount: 100 }).catch((e: unknown) => e)
+    }
+    expect(await run(invalid)).toMatchObject({ name: 'AppyPayRequestError', httpStatus: 422, providerCode: 726, message: expect.stringContaining('INVALID_FORMAT') })
+    expect(await run(dup)).toMatchObject({ httpStatus: 409, providerCode: 726 })
+  })
+
+  it('a 401 renews the token once and repeats the charge', async () => {
     const { fetch, calls } = fakeFetch({
-      [TOKEN_URL]: { status: 200, body: tokenBody },
-      'POST /v1.0/charges': { status: 200, body: JSON.stringify({ id: 'x', entity: 'e', reference: 'r' }) },
+      [TOKEN_URL]: [{ status: 200, body: tokenBody }, { status: 200, body: JSON.stringify({ access_token: 'tok-2', expires_in: 3600 }) }],
+      [CHARGES]: [{ status: 401, body: '' }, { status: 200, body: REF_ACCEPTED }],
     })
-    const gw = new AppyPayGateway(opts(fetch))
-    await gw.createPayment({ billableId: 'a', amount: 1, reference: 'r1' })
-    await gw.createPayment({ billableId: 'a', amount: 2, reference: 'r2' })
-    expect(calls.filter((c) => c.url === TOKEN_URL).length).toBe(1)
+    const inst = await new AppyPayGateway(opts(fetch)).createPayment({ billableId: 'a', amount: 100 })
+    expect(inst.reference?.reference).toBe('123456789')
+    const charges = calls.filter((c) => c.url.endsWith(APPYPAY_WIRE.chargesPath))
+    expect(charges.map((c) => c.headers!.Authorization)).toEqual(['Bearer tok-123', 'Bearer tok-2'])
+    expect(JSON.parse(charges[0]!.body!).merchantTransactionId).toBe(JSON.parse(charges[1]!.body!).merchantTransactionId)
   })
 
-  it('sends a Multicaixa Express push and returns push.phone', async () => {
-    const { fetch, calls } = fakeFetch({
-      [TOKEN_URL]: { status: 200, body: tokenBody },
-      'POST /v1.0/charges': { status: 200, body: JSON.stringify({ id: 'chg_2' }) },
-    })
+  it('concurrent charges share one token request', async () => {
+    const { fetch, calls } = fakeFetch({ [TOKEN_URL]: { status: 200, body: tokenBody }, [CHARGES]: { status: 200, body: REF_ACCEPTED } })
     const gw = new AppyPayGateway(opts(fetch))
-
-    const inst = await gw.createPayment({
-      billableId: 'acme',
-      amount: 100,
-      reference: 'order_x',
-      customer: { phone: '+244900000000' },
-      metadata: { appypay_method: 'express' },
-    })
-
-    expect(inst.push).toEqual({ phone: '+244900000000' })
-    const body = JSON.parse(calls.find((c) => c.url.endsWith('/v1.0/charges'))!.body!)
-    expect(body.paymentMethod).toBe(APPYPAY_WIRE.method.express)
-    expect(body.paymentInfo).toEqual({ phoneNumber: '+244900000000' })
+    await Promise.all([1, 2, 3].map((n) => gw.createPayment({ billableId: 'a', amount: n })))
+    expect(calls.filter((c) => c.url === TOKEN_URL)).toHaveLength(1)
   })
 
-  it('rejects express without a phone', async () => {
-    const { fetch } = fakeFetch({ [TOKEN_URL]: { status: 200, body: tokenBody } })
+  it('a token failure names the status, never echoes the body', async () => {
+    const { fetch } = fakeFetch({ [TOKEN_URL]: { status: 401, body: 'AADSTS7000215: Invalid client secret sec' } })
+    const err = await new AppyPayGateway(opts(fetch)).createPayment({ billableId: 'a', amount: 1 }).then(() => new Error('resolved'), (e: unknown) => e as Error)
+    expect(err).toBeInstanceOf(AppyPayRequestError)
+    expect(err.message).toContain('401')
+    expect(err.message).not.toContain('sec')
+  })
+
+  it('refuses before any network call: express without phone, a non-Angolan phone, an unconfigured or unknown method', async () => {
+    const { fetch, calls } = fakeFetch({})
     const gw = new AppyPayGateway(opts(fetch))
-    await expect(
+    const onlyRef = new AppyPayGateway(opts(fetch, { paymentMethods: { reference: REF } }))
+    for (const p of [
       gw.createPayment({ billableId: 'a', amount: 1, metadata: { appypay_method: 'express' } }),
-    ).rejects.toBeInstanceOf(AppyPayRequestError)
+      gw.createPayment({ billableId: 'a', amount: 1, customer: { phone: '+351912345678' }, metadata: { appypay_method: 'express' } }),
+      onlyRef.createPayment({ billableId: 'a', amount: 1, customer: { phone: '923456789' }, metadata: { appypay_method: 'express' } }),
+      gw.createPayment({ billableId: 'a', amount: 1, metadata: { appypay_method: 'constructor' } }),
+      gw.createPayment({ billableId: 'a', amount: 1, metadata: { appypay_method: 'card' } }),
+    ]) await expect(p).rejects.toBeInstanceOf(AppyPayRequestError)
+    expect(calls).toHaveLength(0)
   })
 
-  it('surfaces a token error with its HTTP status', async () => {
-    const { fetch } = fakeFetch({ [TOKEN_URL]: { status: 401, body: 'unauthorized' } })
-    const gw = new AppyPayGateway(opts(fetch))
-    await expect(gw.createPayment({ billableId: 'a', amount: 1, reference: 'r' })).rejects.toBeInstanceOf(AppyPayRequestError)
+  it('construction checks the configuration', () => {
+    expect(() => new AppyPayGateway({ ...creds, resource: '', fetch: fakeOk })).toThrow(/resource/)
+    expect(() => new AppyPayGateway({ ...creds, paymentMethods: {}, fetch: fakeOk })).toThrow(/paymentMethods/)
+    expect(() => new AppyPayGateway({ ...creds, paymentMethods: { express: REF }, fetch: fakeOk })).toThrow(/GPO_/)
+  })
+
+  it('production host by default', async () => {
+    const { fetch, calls } = fakeFetch({ [TOKEN_URL]: { status: 200, body: tokenBody }, [CHARGES]: { status: 200, body: REF_ACCEPTED } })
+    await new AppyPayGateway({ ...creds, fetch }).createPayment({ billableId: 'a', amount: 1 })
+    expect(calls.at(-1)!.url).toBe(`https://gwy-api.appypay.co.ao${APPYPAY_WIRE.chargesPath}`)
   })
 })
 
 describe('AppyPayGateway.verifyWebhook', () => {
-  const secret = 'whsec'
-  const gw = new AppyPayGateway({ ...creds, webhookSecret: secret, fetch: fakeOk })
-  const sign = (body: string) => createHmac('sha256', secret).update(body).digest('hex')
-
-  it('verifies the HMAC and maps a successful payment', () => {
-    const body = JSON.stringify({
-      id: 'evt_1',
-      merchantTransactionId: 'order_1',
-      status: 'SUCCESS',
-      amount: '5000.00',
-      metadata: { billable_id: 'acme', reference: 'order_1' },
+  const token = 'callback-token-0123456789'
+  const gw = new AppyPayGateway({ ...creds, webhookSecret: token, fetch: fakeOk })
+  const callback = (status: string | undefined, code: number, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      id: 'f47ac10b-58cc-4372-a567-0e02b2c3d479',
+      merchantTransactionId: 'ref98765432109',
+      amount: 399.0,
+      reference: { referenceNumber: '987654321', entity: '00123', dueDate: '2026-06-18T15:45:00' },
+      responseStatus: { successful: status !== 'Failed', ...(status ? { status } : {}), code, message: 'm', source: 'REF', sourceDetails: {} },
+      ...extra,
     })
-    const event = gw.verifyWebhook(body, sign(body))
-    expect(event).toMatchObject({
-      id: 'evt_1:payment.succeeded',
+
+  it('Success/100 is paid: the charge id, the amount in minor units', () => {
+    expect(gw.verifyWebhook(callback('Success', 100), token)).toMatchObject({
+      id: 'f47ac10b-58cc-4372-a567-0e02b2c3d479:payment.succeeded',
       type: 'payment.succeeded',
-      paymentId: 'order_1',
-      amount: 500000, // "5000.00" major -> 500000 minor
-      billableId: 'acme',
-      reference: 'order_1',
+      paymentId: 'f47ac10b-58cc-4372-a567-0e02b2c3d479',
+      amount: 39_900,
     })
   })
 
-  it('maps a failed payment', () => {
-    const body = JSON.stringify({ merchantTransactionId: 'order_2', status: 'FAILED', amount: 10 })
-    expect(gw.verifyWebhook(body, sign(body))?.type).toBe('payment.failed')
+  it('successful: true is not a payment — Pending/101, Requested and Success with another code change nothing', () => {
+    expect(gw.verifyWebhook(callback('Pending', 101), token)).toBeNull()
+    expect(gw.verifyWebhook(callback('Requested', 319), token)).toBeNull()
+    expect(gw.verifyWebhook(callback('Success', 0), token)).toBeNull()
+    expect(gw.verifyWebhook(callback('Whatever', 1), token)).toBeNull()
   })
 
-  it('returns null for a non-terminal status', () => {
-    const body = JSON.stringify({ status: 'PENDING', merchantTransactionId: 'order_3' })
-    expect(gw.verifyWebhook(body, sign(body))).toBeNull()
+  it('an expired reference (Expired/245, successful: true) is a failure, not a payment', () => {
+    expect(gw.verifyWebhook(callback('Expired', 245), token)?.type).toBe('payment.failed')
+    expect(gw.verifyWebhook(callback('Cancelled', 300), token)?.type).toBe('payment.failed')
+    expect(gw.verifyWebhook(callback('Failed', 900), token)?.type).toBe('payment.failed')
+    expect(gw.verifyWebhook(callback(undefined, 900, { responseStatus: { successful: false } }), token)?.type).toBe('payment.failed')
   })
 
-  it('throws on a bad signature', () => {
-    const body = JSON.stringify({ status: 'SUCCESS', merchantTransactionId: 'x', amount: 1 })
-    expect(() => gw.verifyWebhook(body, 'deadbeef')).toThrow(WebhookInvalidError)
+  it('a late Success/100 after an expiry is a distinct event', () => {
+    expect(gw.verifyWebhook(callback('Expired', 245), token)!.id).not.toBe(gw.verifyWebhook(callback('Success', 100), token)!.id)
   })
 
-  it('fails closed when no webhook secret is configured', () => {
-    const noSecret = new AppyPayGateway({ ...creds, fetch: fakeOk })
-    const body = JSON.stringify({ status: 'SUCCESS', merchantTransactionId: 'x', amount: 1 })
-    expect(() => noSecret.verifyWebhook(body, 'anything')).toThrow(WebhookSecretMissingError)
+  it('webhookAmountUnit: minor takes the amount as cêntimos', () => {
+    const minor = new AppyPayGateway({ ...creds, webhookSecret: token, webhookAmountUnit: 'minor', fetch: fakeOk })
+    expect(minor.verifyWebhook(callback('Success', 100, { amount: 39_900 }), token)?.amount).toBe(39_900)
+  })
+
+  it('the ?token= is checked, timing-safe; a wrong or missing one is WebhookInvalidError', () => {
+    expect(() => gw.verifyWebhook(callback('Success', 100), 'wrong')).toThrow(WebhookInvalidError)
+    expect(() => gw.verifyWebhook(callback('Success', 100), undefined)).toThrow(WebhookInvalidError)
+  })
+
+  it('fails closed without a token, or with a blank one', () => {
+    expect(() => new AppyPayGateway({ ...creds, fetch: fakeOk }).verifyWebhook(callback('Success', 100), 'x')).toThrow(WebhookSecretMissingError)
+    expect(() => new AppyPayGateway({ ...creds, webhookSecret: '   ', fetch: fakeOk }).verifyWebhook(callback('Success', 100), '   ')).toThrow(WebhookSecretMissingError)
+  })
+
+  it('an authenticated but malformed callback is WebhookInvalidError (400), not a crash', () => {
+    for (const body of ['{not json', 'null', JSON.stringify({ id: 'x' }), callback('Success', 100, { amount: 'abc' }), callback('Success', 100, { id: null }), callback('Success', 100, { amount: undefined })]) {
+      expect(() => gw.verifyWebhook(body, token)).toThrow(WebhookInvalidError)
+    }
   })
 })
 
-describe('AppyPayGateway — audit pass 2 (FA-071 P-1, P-2, P-4)', () => {
-  const secret = 'whsec'
-  const gw = new AppyPayGateway({ ...creds, webhookSecret: secret, fetch: fakeOk })
-  const sign = (body: string) => createHmac('sha256', secret).update(body).digest('hex')
-
-  it('a FAILED then SUCCESS callback sharing one id are two distinct events (the success is not deduped)', () => {
-    const failed = JSON.stringify({ id: 'evt_9', merchantTransactionId: 'o', status: 'FAILED', amount: 10 })
-    const paid = JSON.stringify({ id: 'evt_9', merchantTransactionId: 'o', status: 'SUCCESS', amount: 10 })
-    expect(gw.verifyWebhook(failed, sign(failed))!.id).not.toBe(gw.verifyWebhook(paid, sign(paid))!.id)
+describe('helpers', () => {
+  it('appyPayOutcome', () => {
+    expect(appyPayOutcome({ successful: true, status: 'SUCCESS', code: 100 })).toBe('paid')
+    expect(appyPayOutcome({ successful: true, status: 'success', code: '100' as unknown as number })).toBe('paid')
+    expect(appyPayOutcome({ successful: true, code: 101 })).toBeUndefined()
+    expect(appyPayOutcome(undefined)).toBeUndefined()
   })
 
-  it('a signed but malformed body is WebhookInvalidError (400), not a SyntaxError (500)', () => {
-    const body = '{not json'
-    expect(() => gw.verifyWebhook(body, sign(body))).toThrow(WebhookInvalidError)
-    const nan = JSON.stringify({ merchantTransactionId: 'o', status: 'SUCCESS', amount: 'abc' })
-    expect(() => gw.verifyWebhook(nan, sign(nan))).toThrow(WebhookInvalidError)
+  it('appyPayDescription: letters, digits and _ only, ≤50, never shorter than 3', () => {
+    expect(appyPayDescription('Fatura nº 12/2026 — Acção')).toBe('Fatura_n_122026_Accao')
+    expect(appyPayDescription('  ')).toBe('Pagamento')
+    expect(appyPayDescription('ok')).toBe('Pagamento')
+    expect(appyPayDescription('x'.repeat(80))).toHaveLength(50)
   })
 
-  it('a whitespace-only secret fails closed', () => {
-    const blank = new AppyPayGateway({ ...creds, webhookSecret: '   ', fetch: fakeOk })
-    const body = JSON.stringify({ status: 'SUCCESS', merchantTransactionId: 'x', amount: 1 })
-    const sig = createHmac('sha256', '   ').update(body).digest('hex')
-    expect(() => blank.verifyWebhook(body, sig)).toThrow(WebhookSecretMissingError)
+  it('appyPayPhone', () => {
+    expect(['923456789', '+244923456789', '00244 923 456 789', '244-923-456-789'].map(appyPayPhone)).toEqual(Array(4).fill('923456789'))
+    expect(() => appyPayPhone('12345')).toThrow(AppyPayRequestError)
   })
 
-  it('refuses a prototype key as the payment method, before any network call', async () => {
-    const { fetch, calls } = fakeFetch({})
-    const g = new AppyPayGateway(opts(fetch))
-    await expect(
-      g.createPayment({ billableId: 'acme', amount: 100, metadata: { appypay_method: 'constructor' } }),
-    ).rejects.toBeInstanceOf(AppyPayRequestError)
-    expect(calls).toHaveLength(0)
-  })
-
-  it('caller metadata cannot override billable_id', async () => {
-    const { fetch, calls } = fakeFetch({
-      [TOKEN_URL]: { status: 200, body: tokenBody },
-      'POST /v1.0/charges': { status: 200, body: JSON.stringify({ id: 'chg' }) },
-    })
-    await new AppyPayGateway(opts(fetch)).createPayment({
-      billableId: 'acme',
-      amount: 100,
-      metadata: { billable_id: 'victim' },
-    })
-    const charge = JSON.parse(calls.find((c) => c.url.endsWith('/v1.0/charges'))!.body!)
-    expect(charge.metadata.billable_id).toBe('acme')
+  it('the gateway is a PaymentGateway like the fake', () => {
+    const shape = (g: object) => ['createPayment', 'verifyWebhook'].every((k) => typeof (g as Record<string, unknown>)[k] === 'function')
+    expect(shape(new AppyPayGateway({ ...creds, fetch: fakeOk }))).toBe(shape(new FakePaymentGateway()))
   })
 })
-
