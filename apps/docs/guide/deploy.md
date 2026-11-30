@@ -356,6 +356,38 @@ history diverged, both sides are listed. Commit text is the author's: the
 deploy strips control characters and caps its length, and a value of the
 `.env` in a commit message is redacted under `--json`.
 
+### Zero-downtime releases {#zero-downtime}
+
+With `pm2({ zeroDowntime: true })` (0.13.0, [RFC 0012](https://github.com/basaltkit/basalt/blob/main/docs/rfcs/0012-deploy-zero-downtime.md)),
+a release never leaves a gap, and a release that fails its health check never
+serves a request.
+
+The proxy targets one path that never changes, `/run/basalt/<app>/current.sock`,
+a link the deploy moves. A release starts the colour that is not serving
+(`<app>-api-blue` or `<app>-api-green`) on its own socket and checks its health
+there. Only then does it move the link, which is atomic. The previous colour
+finishes what it was serving for `drainSeconds`, then stops. A health failure
+stops the new colour and leaves the old one serving. A verify failure after the
+switch moves the link back.
+
+The app needs no change: the preload the deploy already gives pm2 processes
+turns the app's `listen(PORT)` into a listen on the colour's socket.
+
+Moving an existing app over takes three steps, with no gap:
+
+1. Set `zeroDowntime: true`. Run `install-plan` and the root command: install
+   creates `/run/basalt/<app>` (2750, the app user, the proxy's group, declared to
+   `systemd-tmpfiles`) and leaves the proxy on the port.
+2. Deploy. The proxy still targets the TCP port, so the current process keeps
+   serving; the new release starts on its socket.
+3. Run `install-plan` and the root command again: install sees `current.sock` and
+   writes the vhost (or Caddy site) with the socket. The next deploy removes the
+   old process.
+
+With `apache({ managed: false })`, change the `ProxyPass` lines yourself at
+step 3; `basalt-deploy vhost` prints them. Not yet supported: `compose()` and
+`caddy({ onDemandTls })`.
+
 ### `rollback` and holds {#rollback}
 
 ```sh

@@ -1,4 +1,6 @@
 import { join } from 'node:path'
+import { socketFindings, zeroOn } from './apache.js'
+import { installUpstream, type Upstream } from './zero.js'
 import type { CaddyProxy } from './config.js'
 import { DeployError, INSTALL_COMMAND, type DeployContext, type Finding } from './context.js'
 import { lineDiff } from './diff.js'
@@ -20,24 +22,26 @@ export function caddyPaths(ctx: DeployContext) {
   return { root, main: join(root, 'Caddyfile'), dir: join(root, 'sites'), site: join(root, 'sites', `${ctx.config.app}.caddy`), importLine: `import ${join(root, 'sites')}/*.caddy` }
 }
 
-export function renderSite(ctx: DeployContext, port: number): string {
+export function renderSite(ctx: DeployContext, port: number, upstream: Upstream = { kind: 'tcp', port }): string {
   const proxy = caddyOf(ctx)
   const { app, domain } = ctx.config
   const hosts = ctx.config.tenants === 'subdomain' ? `${domain}, *.${domain}` : domain
   const prefix = proxy.apiPrefix.replace(/\/$/, '')
   const tls = proxy.onDemandTls ? '\n\ttls {\n\t\ton_demand\n\t}\n' : ''
+  // Zero-downtime (RFC 0012): Caddy's unix upstream is `unix/<absolute path>`.
+  const target = upstream.kind === 'socket' ? `unix/${upstream.path}` : `127.0.0.1:${port}`
   // apiPrefix '': the whole host is the API — no web root, every path to the app.
   const body = prefix === ''
     ? `
 \t# The whole host is the API (apiPrefix ''): every path reaches the app as is; the Host is kept — the tenant is read from it.
-\treverse_proxy 127.0.0.1:${port} {
+\treverse_proxy ${target} {
 \t\tflush_interval -1
 \t}`
     : `
 \t# The API: ${prefix}/x reaches the app as /x; the Host is kept — the tenant is read from it.
 \thandle ${prefix}/* {
 \t\turi strip_prefix ${prefix}
-\t\treverse_proxy 127.0.0.1:${port} {
+\t\treverse_proxy ${target} {
 \t\t\tflush_interval -1
 \t\t}
 \t}
@@ -100,13 +104,14 @@ export async function caddyPreflight(ctx: DeployContext, port: number): Promise<
       fix: `in the global block of ${paths.main}: on_demand_tls { ask http://127.0.0.1:${port}${proxy.onDemandTls.ask} }`,
     })
   }
+  findings.push(...socketFindings(ctx, site, paths.site, `${INSTALL_COMMAND} (shows the diff and rewrites it)`))
   for (const proxied of caddyProxiedPorts(site)) {
     if (proxied !== port) {
       findings.push({ id: 'C1', level: 'error', message: `${paths.site} proxies to 127.0.0.1:${proxied}, but the app listens on ${port}`, fix: `${INSTALL_COMMAND} (shows the diff and rewrites it)` })
     }
   }
   if (proxy.managed !== false) {
-    const diff = lineDiff(site, renderSite(ctx, port))
+    const diff = lineDiff(site, renderSite(ctx, port, await installUpstream(ctx, port, zeroOn(ctx))))
     if (diff.length > 0) {
       findings.push({
         id: 'vhost',
@@ -142,7 +147,7 @@ export async function caddyInstall(ctx: DeployContext, port: number, backupDir: 
   }
 
   await host.mkdir(paths.dir, 0o755)
-  await put(paths.site, renderSite(ctx, port), paths.site)
+  await put(paths.site, renderSite(ctx, port, await installUpstream(ctx, port, zeroOn(ctx))), paths.site)
   const main = await host.readFile(paths.main)
   if (isStock(main)) {
     await put(paths.main, renderMain(ctx, port), paths.main)

@@ -45,6 +45,8 @@ export interface Host {
   secureOwner(path: string, owner: { uid: number; gid: number; mode: number; kind: 'file' | 'dir' }): Promise<void>
   readlink(path: string): Promise<string | undefined>
   symlink(target: string, path: string): Promise<void>
+  /** `rename(2)`: replaces `to` atomically (a link moved over a link). */
+  rename(from: string, to: string): Promise<void>
   mkdir(path: string, mode?: number): Promise<void>
   /** Recursive and forced (`rm -rf`): never as root under a directory another user can write. */
   remove(path: string): Promise<void>
@@ -67,7 +69,8 @@ export interface Host {
   /** The certificate a TLS server presents for `servername`: its names, or why the chain is not trusted. */
   tlsCertificate(servername: string): Promise<TlsCertificate | { error: string }>
   /** GET with an explicit `Host` header (fetch forbids setting it). Never throws. */
-  httpGet(url: string, options?: { host?: string; timeoutMs?: number }): Promise<{ status: number } | { error: string }>
+  /** `socketPath`: over a unix socket (the URL then gives only the path and the Host). */
+  httpGet(url: string, options?: { host?: string; timeoutMs?: number; socketPath?: string }): Promise<{ status: number } | { error: string }>
   /** Any method, with headers and a body; the response body as text. Never throws. */
   httpRequest(url: string, options: { method: string; headers?: Record<string, string>; body?: string; timeoutMs?: number }): Promise<{ status: number; body: string } | { error: string }>
   /** The environment the deploy itself was started with (answers for non-interactive runs). */
@@ -459,6 +462,7 @@ export function nodeHost(output: Output = consoleOutput()): Host {
       }
     },
     symlink: (target, path) => symlink(target, path),
+    rename: (from, to) => rename(from, to),
     chmod: (path, mode) => chmod(path, mode),
     async realpath(path) {
       try {
@@ -609,6 +613,7 @@ export function nodeHost(output: Output = consoleOutput()): Host {
           method: 'GET',
           headers: options.host ? { host: options.host } : {},
           timeout: options.timeoutMs ?? 5_000,
+          ...(options.socketPath ? { socketPath: options.socketPath } : {}),
         }, (response) => {
           response.resume()
           resolve({ status: response.statusCode ?? 0 })

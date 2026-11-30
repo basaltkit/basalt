@@ -482,6 +482,14 @@ export interface Pm2Runtime {
    * loads its environment itself (and then gets only NODE_ENV, PORT and HOST).
    */
   loadEnv?: boolean
+  /**
+   * Zero-downtime releases (RFC 0012): the app listens on a unix socket, in two
+   * colours; a release starts the idle one, checks it, then moves the proxy's
+   * `current.sock` link to it. Needs apache() or caddy(), and install once.
+   */
+  zeroDowntime?: boolean
+  /** How long the previous colour keeps serving what it had after the switch. @default 10 */
+  drainSeconds?: number
 }
 
 export type ProxyConfig = ApacheProxy | CaddyProxy | NoProxy
@@ -592,13 +600,15 @@ export const ask = {
   }),
 }
 
-export const pm2 = (options: { name?: string; script?: string; port?: number | 'auto'; avoid?: number[]; loadEnv?: boolean } = {}): Pm2Runtime => ({
+export const pm2 = (options: { name?: string; script?: string; port?: number | 'auto'; avoid?: number[]; loadEnv?: boolean; zeroDowntime?: boolean; drainSeconds?: number } = {}): Pm2Runtime => ({
   kind: 'pm2',
   ...(options.name === undefined ? {} : { name: options.name }),
   script: options.script ?? 'start',
   port: options.port ?? 'auto',
   avoid: options.avoid ?? [],
   ...(options.loadEnv === undefined ? {} : { loadEnv: options.loadEnv }),
+  ...(options.zeroDowntime === undefined ? {} : { zeroDowntime: options.zeroDowntime }),
+  ...(options.drainSeconds === undefined ? {} : { drainSeconds: options.drainSeconds }),
 })
 
 export const caddy = (options: { webRoot?: string; apiPrefix?: string; onDemandTls?: { ask: `/${string}` }; extra?: string; managed?: boolean; root?: string } = {}): CaddyProxy => ({
@@ -852,6 +862,12 @@ export function validateConfig<E extends object = EnvShape>(typed: DeployConfig<
   }
   problems.push(...notifyProblems(config.notify))
   problems.push(...policyProblems(config.policy))
+  if (config.runtime.kind === 'pm2' && config.runtime.zeroDowntime) {
+    if (config.proxy?.kind !== 'apache' && config.proxy?.kind !== 'caddy') problems.push('runtime.zeroDowntime needs a proxy (apache() or caddy()): the proxy follows the socket link the deploy moves')
+    if (config.proxy?.kind === 'caddy' && config.proxy.onDemandTls) problems.push("runtime.zeroDowntime with caddy({ onDemandTls }) is not supported yet: Caddy's ask endpoint needs the TCP port (RFC 0012 §3)")
+    const drain = config.runtime.drainSeconds
+    if (drain !== undefined && (!Number.isInteger(drain) || drain < 0 || drain > 300)) problems.push('runtime.drainSeconds is a whole number of seconds, 0–300')
+  }
   if (problems.length > 0) throw new DeployConfigError(problems)
   return typed
 }
