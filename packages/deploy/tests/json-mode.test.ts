@@ -469,7 +469,7 @@ describe('refusals (RFC 0008 §3, §9)', () => {
 })
 
 describe('human mode is unchanged', () => {
-  it('main without --json prints what the pipeline prints, nothing on stdout, no lock step, no events', async () => {
+  it('main without --json prints what the pipeline prints, nothing on stdout, no lock step; the run log is written too (0.13.2)', async () => {
     const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
     try {
       const viaMain = server({ dir, env: COMPLETE_ENV }).host
@@ -479,12 +479,31 @@ describe('human mode is unchanged', () => {
         ['preflight', 'fetch', 'env', 'infra', 'build', 'validate', 'backup', 'migrate', 'release', 'health', 'record'],
       )
       expect(viaMain.printed.some((l) => l.startsWith('{'))).toBe(false)
-      expect([...viaMain.files.keys()].some((p) => p.includes('/runs/'))).toBe(false)
+      // 0.13.2: the terminal run also writes its run log, as --json does — the UI attaches to it.
+      const logs = [...viaMain.files.keys()].filter((p) => /\/runs\/\d{8}T\d{6}Z-[0-9a-f]{12}\.ndjson$/.test(p))
+      expect(logs).toHaveLength(1)
+      const events = (viaMain.file(logs[0] as string) ?? '').trim().split('\n').map((l) => JSON.parse(l) as { type: string; exitCode?: number; id?: string; runId?: string })
+      expect(events[0]).toMatchObject({ type: 'hello', command: 'run' })
+      expect(events.at(-1)).toMatchObject({ type: 'done', exitCode: 0 })
+      expect(events.filter((e) => e.type === 'step-start').map((e) => e.id)).toContain('lock')
+      expect(new Set(events.map((e) => e.runId)).size).toBe(1)
+      expect(JSON.stringify(events)).not.toContain('tok-SECRET')
       // A step id is never a new line on a terminal.
       for (const id of STEP_IDS) expect(viaMain.printed).not.toContain(`STEP ${id} ${id}`)
     } finally {
       write.mockRestore()
     }
+  })
+
+  it('a terminal run puts its runId in the lock — what the UI attaches to', async () => {
+    const host = server({ dir, env: COMPLETE_ENV }).host
+    const locks: string[] = []
+    const create = host.createExclusive.bind(host)
+    host.createExclusive = async (path, content, mode) => { if (path.endsWith('deploy.lock')) locks.push(content); return create(path, content, mode) }
+    expect(await main(['run', CONFIG], host, dir)).toBe(0)
+    const runId = (JSON.parse(locks[0] as string) as { runId?: string }).runId
+    expect(runId).toMatch(/^\d{8}T\d{6}Z-[0-9a-f]{12}$/)
+    expect([...host.files.keys()].some((p) => p.endsWith(`/runs/${runId}.ndjson`))).toBe(true)
   })
 
   it('a pm2 status, a held lock and errors read as they did', async () => {

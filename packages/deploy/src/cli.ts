@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { AnswerChannel, askedQuestions, ANSWER_TIMEOUT_SECONDS } from './answers.js'
 import { bootstrap } from './bootstrap.js'
 import { DETACHED_CHILD_ENV, detach } from './detach.js'
-import { EventWriter, foreignSink, humanReporter, Redactor, type Reporter } from './events.js'
+import { EventWriter, eventOutput, foreignSink, humanReporter, learnSecrets, Redactor, type Reporter } from './events.js'
 import { jsonHost, type JsonSession } from './json-host.js'
 import { isErrorCode, RUN_ID, type ErrorCode, type EventBody } from './protocol.js'
 import { attach, cancel, createRunLog, newRunId, pruneRunLogs } from './runs.js'
@@ -15,7 +15,7 @@ import { readEnv } from './env-step.js'
 import { init } from './init.js'
 import { resolvePort } from './pm2.js'
 import { applyOverrides, DeployConfigError, parseOverrides, validateConfig, vhostName, type DeployConfig } from './config.js'
-import { DeployAbortedError, DeployError, detectPackageManager, INSTALL_COMMAND, resolveStateDir, rootInstallCommand, type DeployContext } from './context.js'
+import { DeployAbortedError, DeployError, detectPackageManager, formatFinding, INSTALL_COMMAND, resolveStateDir, rootInstallCommand, type DeployContext } from './context.js'
 import { buildInstallPlan, install, readInstallPlan } from './install-plan.js'
 import { untrustedToolPaths, USER_NAME } from './trust.js'
 import { VERSION } from './version.js'
@@ -330,7 +330,7 @@ export async function main(argv: string[], host: Host = nodeHost(), cwd: string 
     process.stdout.write(USAGE)
     return flags.command && flags.command !== 'help' ? 1 : 0
   }
-  return session(flags, host, cwd, humanReporter(host.out))
+  return terminal(flags, host, cwd)
 }
 
 /** What a `--json` session adds to a command (RFC 0008). */
@@ -516,7 +516,7 @@ function forwarded(flags: Flags): string[] {
 }
 
 /** One command, as the terminal and the protocol both run it; `reporter` says how it ended. */
-async function session(flags: Flags, host: Host, cwd: string, reporter: Reporter, machine?: Machine): Promise<number> {
+async function session(flags: Flags, host: Host, cwd: string, reporter: Reporter, machine?: Machine, runLog?: TerminalRunLog): Promise<number> {
   /** The config as far as it loaded: which `.env` the redactor reads before an error is reported. */
   let loaded: DeployConfig | undefined
   try {
@@ -584,12 +584,14 @@ async function session(flags: Flags, host: Host, cwd: string, reporter: Reporter
       prepareMachine(machine, flags, config, cwd)
     }
     const ctx = await createContext(host, cwd, config)
+    // A locked command from a terminal writes its run log too (0.13.2): the UI attaches to it.
+    if (runLog && LOCKED.has(flags.command)) await runLog.open(ctx, config, cwd)
     const via = flags.values.get('via') === 'ui' ? { via: 'ui' as const } : {}
     const policy = {
       ...(flags.values.has('override') ? { override: flags.values.get('override') as string } : {}),
       ...(flags.values.has('yes') ? { yes: flags.values.get('yes') as string } : {}),
     }
-    const actor = { ...(flags.values.has('actor') ? { actor: flags.values.get('actor') as string } : {}), allowRoot, ...via, ...policy }
+    const actor = { ...(flags.values.has('actor') ? { actor: flags.values.get('actor') as string } : {}), allowRoot, ...via, ...policy, ...(runLog?.opened ? { runId: runLog.runId } : {}) }
     const detaching = machine !== undefined && flags.switches.has('detach')
     const options: RunOptions = { ...actor, ...(machine && LOCKED.has(flags.command) && !detaching ? { protocol: await protocolHooks(machine, ctx) } : {}) }
     const detachRequest = (command: 'run' | 'rollback') => ({
@@ -720,4 +722,75 @@ function reportError(error: unknown, reporter: Reporter, debug: boolean): number
   reporter.emit({ type: 'error', code: 'unexpected', message: `unexpected: ${(error as Error).message ?? String(error)}` })
   if (debug) reporter.emit({ type: 'log', stream: 'tool', level: 'info', text: (error as Error).stack ?? '', redacted: false })
   return 1
+}
+
+/** What a terminal session hands `session` so a locked command also writes its run log. */
+interface TerminalRunLog {
+  runId: string
+  opened: boolean
+  open(ctx: DeployContext, config: DeployConfig, cwd: string): Promise<void>
+}
+
+/**
+ * A command from a terminal (0.13.2): printed as always, and — for `run`,
+ * `env` and `rollback` — written to a run log as well, with a runId in the
+ * lock, exactly as `--json` writes it. The deploy UI then follows a deploy
+ * started by hand, by cron or in CI, not only its own. The log holds what
+ * the deploy reports (steps, lines, findings, the result), the `.env`'s
+ * values redacted; a tool's streamed output stays on the terminal only.
+ */
+async function terminal(flags: Flags, host: Host, cwd: string): Promise<number> {
+  const console_ = humanReporter(host.out)
+  if (!LOCKED.has(flags.command) || !host.createLog) return session(flags, host, cwd, console_)
+  const runId = newRunId(host)
+  const redactor = new Redactor()
+  const writer = new EventWriter({ now: () => host.now(), stdout: () => {}, redactor, runId, expectRunLog: true, onFailure: (message) => host.out.warn(message) })
+  writer.emit({ type: 'hello', tool: '@basaltkit/deploy', version: VERSION, protocol: 1, command: flags.command, pid: host.pid(), host: host.hostname() })
+  const file = eventOutput(writer)
+  const screen = host.out
+  const out: Host['out'] = {
+    // The lock is a step for a program only: the terminal never showed it.
+    step: (title, id) => { if (id !== 'lock') screen.step(title, id); file.step(title, id) },
+    info: (m) => { screen.info(m); file.info(m) },
+    ok: (m) => { screen.ok(m); file.ok(m) },
+    warn: (m) => { screen.warn(m); file.warn(m) },
+    error: (m) => { screen.error(m); file.error(m) },
+    stepEnd: (id, status, ms) => file.stepEnd(id, status, ms),
+    finding: (f) => { (f.level === 'error' ? screen.error : screen.warn)(formatFinding(f)); file.finding(f) },
+    result: (command, data) => file.result(command, data),
+  }
+  const teed = new Proxy(host, {
+    get(target, property) {
+      if (property === 'out') return out
+      const value = Reflect.get(target, property, target) as unknown
+      return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value
+    },
+  })
+  const runLog: TerminalRunLog = {
+    runId,
+    opened: false,
+    async open(ctx, config, dir) {
+      learnSecrets(redactor, Object.entries(host.env).filter((pair): pair is [string, string] => typeof pair[1] === 'string'), config)
+      for (const path of envFilesOf(config, dir)) {
+        const text = await readEnvForRedactor(host, path)
+        if (text !== undefined) learnSecrets(redactor, envValues(parseEnv(text)), config)
+      }
+      try {
+        writer.attachLog((await createRunLog(host, ctx.stateDir, runId)).handle)
+        this.opened = true
+        if (host.readFileRange) await pruneRunLogs(host, ctx.stateDir, runId).catch(() => undefined)
+      } catch (error) {
+        // The deploy goes on without its log: the terminal is still there.
+        screen.warn(`no run log for the deploy UI: ${(error as Error).message}`)
+        writer.dropBacklog()
+      }
+    },
+  }
+  const reporter: Reporter = { emit(event) { console_.emit(event); if (runLog.opened && event.type === 'error') writer.emit(event) } }
+  const code = await session(flags, teed, cwd, reporter, undefined, runLog)
+  if (!runLog.opened) return code
+  if (code !== 0 && !writer.last.error) writer.emit(outcomeError(flags.command, writer))
+  writer.emit({ type: 'done', exitCode: code })
+  writer.close()
+  return code
 }

@@ -61,6 +61,8 @@ export interface RunOptions {
   yes?: string
   /** Set by the CLI under `--json` (RFC 0008); never by a config. */
   protocol?: ProtocolHooks
+  /** A terminal run's own run log (0.13.2): its id goes into the lock, so the UI can attach. */
+  runId?: string
 }
 
 export interface ProtocolHooks {
@@ -155,7 +157,7 @@ async function locked<T>(ctx: DeployContext, command: string, options: RunOption
   const key = await sshKeyFingerprint(ctx.host)
   if (key) audit.key = key
   await options.protocol?.beforeLock?.()
-  const take = () => acquireLock(ctx.host, ctx.stateDir, command, audit.actor, options.protocol?.runId)
+  const take = () => acquireLock(ctx.host, ctx.stateDir, command, audit.actor, options.protocol?.runId ?? options.runId)
   // A program sees the wait for the lock as a step; the terminal's text is unchanged.
   const release = ctx.host.out.stepEnd ? await stepped(ctx, 'lock', take) : await take()
   ctx.audit = audit
