@@ -337,7 +337,6 @@ restauro aponta para ele.
 | `dir` | `<stateDir>/backups` | Relativo ao checkout. Por omissão é `/var/lib/basalt/<app>/backups` (`0700`) depois de o `install` correr: fora do checkout, por isso nunca numa imagem nem num commit. |
 | `urlKey` | `'DATABASE_URL'` | Com infra externa: a chave com o URL da base de dados |
 | `container` | — | Com infra externa: faz o dump dentro deste contentor (`docker exec`), com o `pg_dump` do próprio servidor |
-
 | `verify` | `true` | Lê cada dump de volta (`pg_restore --list`, onde foi feito) antes de migrar; um dump que não se lê pára o deploy (0.13.0) |
 | `offsite` | — | Uma cópia de cada dump em qualquer API S3, antes de migrar; vê abaixo (0.13.0) |
 
