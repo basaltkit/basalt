@@ -1,10 +1,10 @@
 import { createRequire } from 'node:module'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { AnswerChannel, askedQuestions, ANSWER_TIMEOUT_SECONDS } from './answers.js'
 import { bootstrap } from './bootstrap.js'
 import { DETACHED_CHILD_ENV, detach } from './detach.js'
-import { EventWriter, eventOutput, foreignSink, humanReporter, learnSecrets, Redactor, type Reporter } from './events.js'
+import { childSink, EventWriter, eventOutput, foreignSink, humanReporter, learnSecrets, Redactor, type Reporter } from './events.js'
 import { jsonHost, type JsonSession } from './json-host.js'
 import { isErrorCode, RUN_ID, type ErrorCode, type EventBody } from './protocol.js'
 import { attach, cancel, createRunLog, newRunId, pruneRunLogs } from './runs.js'
@@ -759,9 +759,30 @@ async function terminal(flags: Flags, host: Host, cwd: string): Promise<number> 
     finding: (f) => { (f.level === 'error' ? screen.error : screen.warn)(formatFinding(f)); file.finding(f) },
     result: (command, data) => file.result(command, data),
   }
+  // A tool's streamed output (a build, compose up): on the terminal as it comes, and into the
+  // run log line by line, as a --json run captures it. The tool then sees pipes, not a TTY.
+  const exec: Host['exec'] = async (command, args, options = {}) => {
+    if (options.env) learnSecrets(redactor, Object.entries(options.env), config)
+    if (!runLog.opened || !options.stream || options.onOutput || options.interactive) return host.exec(command, args, options)
+    const sink = childSink(writer, basename(command), file.current)
+    try {
+      return await host.exec(command, args, {
+        ...options,
+        onOutput: (text, stream) => {
+          if (stream === 'stdout') process.stdout.write(text)
+          else process.stderr.write(text)
+          sink.push(text, stream)
+        },
+      })
+    } finally {
+      sink.end()
+    }
+  }
+  let config: DeployConfig | undefined
   const teed = new Proxy(host, {
     get(target, property) {
       if (property === 'out') return out
+      if (property === 'exec') return exec
       const value = Reflect.get(target, property, target) as unknown
       return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value
     },
@@ -769,11 +790,15 @@ async function terminal(flags: Flags, host: Host, cwd: string): Promise<number> 
   const runLog: TerminalRunLog = {
     runId,
     opened: false,
-    async open(ctx, config, dir) {
-      learnSecrets(redactor, Object.entries(host.env).filter((pair): pair is [string, string] => typeof pair[1] === 'string'), config)
-      for (const path of envFilesOf(config, dir)) {
+    async open(ctx, loaded, dir) {
+      config = loaded
+      // The app's name is everywhere in the output and never a secret — even when a key holds it
+      // (an S3 access key that defaulted to it): as --json does (json-host watchEnv).
+      redactor.allow(loaded.app)
+      learnSecrets(redactor, Object.entries(host.env).filter((pair): pair is [string, string] => typeof pair[1] === 'string'), loaded)
+      for (const path of envFilesOf(loaded, dir)) {
         const text = await readEnvForRedactor(host, path)
-        if (text !== undefined) learnSecrets(redactor, envValues(parseEnv(text)), config)
+        if (text !== undefined) learnSecrets(redactor, envValues(parseEnv(text)), loaded)
       }
       try {
         writer.attachLog((await createRunLog(host, ctx.stateDir, runId)).handle)
