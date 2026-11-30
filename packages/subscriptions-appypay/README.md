@@ -1,16 +1,29 @@
 # @basaltkit/subscriptions-appypay
 
-[AppyPay](https://www.appypay.co.ao) payment gateway driver for [`@basaltkit/subscriptions`](https://github.com/basaltkit/basalt/tree/main/packages/subscriptions) — **Multicaixa Express (push), reference and card payments for Angola (AOA)**.
+[AppyPay](https://www.appypay.co.ao) payment gateway driver for [`@basaltkit/subscriptions`](https://github.com/basaltkit/basalt/tree/main/packages/subscriptions) — **Multicaixa Express (push) and Multicaixa reference payments for Angola (AOA)**, over the AppyPay Charges API (`/v2.0/charges`).
 
-Where [`@basaltkit/subscriptions-proxypay`](https://github.com/basaltkit/basalt/tree/main/packages/subscriptions-proxypay) is reference-only, AppyPay adds **push** (the customer approves on their phone via Multicaixa Express) and **card** flows — all behind the same `PaymentGateway` contract, so your checkout and webhook code doesn't change.
+Where [`@basaltkit/subscriptions-proxypay`](https://github.com/basaltkit/basalt/tree/main/packages/subscriptions-proxypay) is reference-only, AppyPay adds **push** (the customer approves on their phone in Multicaixa Express) — behind the same `PaymentGateway` contract, so your checkout and webhook code doesn't change.
 
-> ⚠️ **Pre-release (0.x).** The AppyPay-specific wire details — token/charge URLs, request/response field names, the payment-method enum, and the webhook signature scheme — are **not yet validated against the live AppyPay API**. They live in the `APPYPAY_WIRE` block and are marked `TODO(verify)` in the source. The `PaymentGateway` mapping, OAuth token caching and HMAC verification are stable. **Do not use in production until validated against the AppyPay sandbox.**
+> **Pre-release (0.x), not yet published.** The wire protocol — Azure AD tokens with a `resource`, per-merchant `GPO_`/`REF_` method ids, the `responseStatus` answer, the `?token=` callback and the Success/100 rule — is the one a production AppyPay integration runs on. The driver itself has not yet made a live charge.
 
 ## Installation
 
 ```bash
 pnpm add @basaltkit/subscriptions @basaltkit/subscriptions-appypay
 ```
+
+## What you need from the AppyPay backoffice
+
+Everything is under **Developers** at `backoffice.appypay.co.ao`, and is **different for the test and production environments**:
+
+| Option | What it is |
+| --- | --- |
+| `clientId`, `clientSecret` | OAuth2 client credentials |
+| `tokenUrl` | The Azure AD token endpoint, e.g. `https://login.microsoftonline.com/<tenant>.onmicrosoft.com/oauth2/token` |
+| `resource` | The OAuth2 `resource` the token is issued for |
+| `paymentMethods.express` | Your Multicaixa Express id — `GPO_<uuid>` |
+| `paymentMethods.reference` | Your reference id — `REF_<uuid>` |
+| `webhookSecret` | A long random value you append to the callback URL as `?token=` |
 
 ## Usage
 
@@ -20,69 +33,82 @@ import { AppyPayGateway } from '@basaltkit/subscriptions-appypay'
 const payments = new AppyPayGateway({
   clientId: process.env.APPYPAY_CLIENT_ID!,
   clientSecret: process.env.APPYPAY_CLIENT_SECRET!,
-  tokenUrl: process.env.APPYPAY_TOKEN_URL!, // OAuth2 client-credentials endpoint
-  sandbox: process.env.NODE_ENV !== 'production',
-  defaultMethod: 'reference', // 'express' | 'reference' | 'card'
-  webhookSecret: process.env.APPYPAY_WEBHOOK_SECRET, // required to verify callbacks (fails closed)
+  tokenUrl: process.env.APPYPAY_TOKEN_URL!,
+  resource: process.env.APPYPAY_RESOURCE!,
+  paymentMethods: {
+    express: process.env.APPYPAY_METHOD_GPO, // GPO_…
+    reference: process.env.APPYPAY_METHOD_REF, // REF_…
+  },
+  sandbox: process.env.NODE_ENV !== 'production', // gwy-api-tst.appypay.co.ao
+  defaultMethod: 'reference',
+  webhookSecret: process.env.APPYPAY_WEBHOOK_TOKEN, // required to receive callbacks (fails closed)
 })
 
-// Reference payment (Multicaixa)
-const ref = await payments.createPayment({ billableId: 'acme', amount: 5000, reference: 'order_1' })
-// ref.reference = { entity, reference, amount } — show it to the customer
+// Multicaixa reference — show the entity and number to the customer (valid 72 h)
+const ref = await payments.createPayment({ billableId: 'acme', amount: 39_900, description: 'Plano Pro' })
+// ref.id = AppyPay's charge id; ref.reference = { entity, reference, amount }
 
-// Multicaixa Express (push to the customer's phone)
+// Multicaixa Express — a prompt on the customer's phone
 const push = await payments.createPayment({
   billableId: 'acme',
-  amount: 5000,
-  reference: 'order_2',
-  customer: { phone: '+244923000000' },
+  amount: 150_000,
+  customer: { phone: '+244 923 456 789' }, // sent as 923456789
   metadata: { appypay_method: 'express' },
 })
-// push.push = { phone } — the prompt was sent; confirmation arrives by webhook
 ```
 
-### Receiving the webhook
+Amounts are minor units (`39_900` = 399,00 Kz), as everywhere in `@basaltkit/subscriptions`; the driver sends AppyPay the two-decimal major amount.
+
+A synchronous Multicaixa Express charge waits until the customer answers the prompt — up to about 90 seconds — and comes back `status: 'paid'` when they approve. With `asyncExpress: true` AppyPay answers at once (`pending`) and the outcome arrives only by webhook. References are always synchronous, because the entity and number come in the answer.
+
+### Receiving the callback
+
+Register the callback URL in the backoffice **with the token in the query string**: `https://api.example.ao/webhooks/appypay?token=<webhookSecret>`. AppyPay does not sign its callbacks; the token is the authentication, and the driver compares it timing-safe.
 
 ```ts
 app.post('/webhooks/appypay', async (request, reply) => {
-  const raw = request.rawBody // the exact bytes — needed for signature verification
-  const event = payments.verifyWebhook(raw, request.headers['x-signature'])
-  if (event?.type === 'payment.succeeded') {
-    await activate(event.billableId!, event.paymentId)
-  }
-  reply.code(200).send()
+  const event = payments.verifyWebhook(request.rawBody, request.query.token)
+  if (event) await ledger.apply(event) // Payments.apply: idempotent, amount-checked
+  reply.code(200).send({ success: true })
 })
 ```
 
-`verifyWebhook` throws `WebhookInvalidError` (HTTP 400) on a bad signature, and returns `null` for a verified event that isn't a terminal payment.
+AppyPay retries a callback until it gets a 2xx, so answer 200 for events you ignore too.
 
-## Picking a method
+| AppyPay `responseStatus` | `verifyWebhook` returns |
+| --- | --- |
+| `Success` with `code: 100` | `payment.succeeded` |
+| `Failed`, `Cancelled`, `Expired` (e.g. 245), or `successful: false` with no status | `payment.failed` |
+| `Pending`, `Requested`, `Success` with any other code, anything unknown | `null` — leave the payment as it is |
 
-Per request via `metadata.appypay_method` (`'express' | 'reference' | 'card'`), or set `defaultMethod` on the gateway. `express` requires `customer.phone`.
+`successful: true` is **not** a payment: AppyPay sends it for an accepted charge (Pending/101) and for an expired reference (Expired/245) too.
 
-`webhookSecret` is required to receive callbacks — without it (or with an empty / whitespace-only one) `verifyWebhook` throws `WebhookSecretMissingError`. A signed but malformed body throws `WebhookInvalidError` (400). The event id includes the outcome (`<id>:payment.succeeded` / `<id>:payment.failed`), so a SUCCESS callback that reuses the id of an earlier FAILED one is not dropped as a duplicate. Caller `metadata` can never override `billable_id`.
+- `event.paymentId` is AppyPay's charge `id`, the same as the `id` `createPayment` returned. AppyPay echoes neither your metadata nor your order reference, so correlate by that id.
+- The event id includes the outcome (`<id>:payment.succeeded`), so a payment that arrives after an expiry is not dropped as a duplicate of it.
+- The callback's `amount` is read as the major unit (`399.00`). If your account's callbacks carry cêntimos, set `webhookAmountUnit: 'minor'`. `Payments.apply` refuses a mismatched amount, so a wrong unit shows up on the first payment.
+- A wrong or missing token throws `WebhookInvalidError` (400). An unconfigured or blank `webhookSecret` throws `WebhookSecretMissingError`. A malformed body throws `WebhookInvalidError`.
 
-| Method | Returns | Customer experience |
+## Errors
+
+`createPayment` throws `AppyPayRequestError` with `httpStatus` and, when AppyPay gave one, `providerCode`:
+
+| Case | `httpStatus` | `providerCode` |
 | --- | --- | --- |
-| `express` | `push: { phone }` | Approves the prompt in Multicaixa Express |
-| `reference` | `reference: { entity, reference, amount }` | Pays the reference at an ATM / app |
-| `card` | `url` | Redirected to a hosted card page |
+| `successful: false` in the answer (e.g. `INVALID_FORMAT`) | 422 | AppyPay's code (726) |
+| Duplicate `merchantTransactionId` (`MERCHANT_DUPLICATED`) | 409 | 726 |
+| AppyPay's HTTP error | its status | when present |
+| Token endpoint refused | 502 (the body is never echoed — it can carry the secret) | — |
+| No answer within `timeoutMs` (default 100 s) | 504 | — |
+| Express without `customer.phone`, a non-Angolan number, an unconfigured method | 400, before any request | — |
 
-## Before production — `TODO(verify)` against the AppyPay sandbox
+## What the driver handles for you
 
-Confirm and correct these in `src/index.ts` (grouped in `APPYPAY_WIRE` + inline `TODO(verify)`):
+- **`merchantTransactionId`**: 15 random alphanumerics, new on every charge, because AppyPay refuses a reused one. It is kept in `instruction.raw.merchantTransactionId`.
+- **`description`**: reduced to letters, digits and `_`, at most 50 characters, because AppyPay refuses anything else. `Plano Pro — Março` is sent as `Plano_Pro_Marco`.
+- **Token**: cached until a minute before it expires. Concurrent charges share one token request, and a 401 renews it and repeats the same charge once.
 
-1. **OAuth2** token endpoint URL and whether a `scope`/`resource` is required.
-2. **Charge** endpoint path and request field names (`merchantTransactionId`, `amount`, `currency`, `paymentMethod`, `paymentInfo.phoneNumber`, `metadata`).
-3. **`paymentMethod` enum** values for express / reference / card.
-4. **Charge response** field names used to build the instruction (`id`, `entity`, `reference`, `redirectUrl`).
-5. **Webhook**: payload shape, the `status` strings (paid vs failed), the signature header name and scheme (HMAC vs Basic vs bearer).
-6. **Sandbox host** URL.
+Not covered: card payments, a custom due date on references (AppyPay then needs you to supply the reference number), and polling a charge (`getPayment`).
 
-Validate exactly as the ProxyPay driver was: a small live charge + a real webhook capture.
+## Testing
 
-## Notes
-
-- Amounts are AOA in the major unit (`5000` = 5.000,00 Kz), sent as a two-decimal number.
-- The **fetch client is injectable** (`options.fetch`) — the global `fetch` is used by default. No hard HTTP dependency.
-- Use `FakePaymentGateway` from `@basaltkit/subscriptions` to test your checkout/webhook without a network.
+The fetch client is injectable (`options.fetch`). Use `FakePaymentGateway` from `@basaltkit/subscriptions` to test checkout and webhook code without a network.

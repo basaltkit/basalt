@@ -591,10 +591,10 @@ makes by bundling smtp/resend/ses/mailgun rather than a package per provider.
   app should not carry them.
 - **Independent release cadence.** A satellite versions on its own clock
   (ProxyPay is at 2.x, AppyPay at 0.x) instead of being pinned to the core.
-- **Pre-release / unvetted.** A driver with `TODO(verify)` wire details **must
-  not** ride inside a stable release. AppyPay stays a satellite at `0.3.0` and
-  **unpublished** until validated against a real sandbox — impossible if it lived
-  in the 2.x core.
+- **Pre-release / unvetted.** A driver whose wire details are not yet proven
+  **must not** ride inside a stable release. AppyPay stays a satellite at `0.3.0`
+  and **unpublished** until it is run against the real gateway — impossible if it
+  lived in the 2.x core.
 
 **Rule of thumb:** *global + stable + SDK-free → bundled driver; regional,
 independently versioned, or pre-release → opt-in satellite package.* The line is

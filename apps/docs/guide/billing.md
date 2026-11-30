@@ -1091,8 +1091,11 @@ events, so every renewal is distinct) and its `updated_at`.
 
 These implement the reference-based `PaymentGateway` contract, not
 `BillingGateway`. ProxyPay's options are tabled under **Construct the gateway**
-above; AppyPay (`@basaltkit/subscriptions-appypay`, pre-release) adds OAuth2
-(`clientId`, `clientSecret`, `tokenUrl`, `scope?`) and `defaultMethod`. The full
+above; AppyPay (`@basaltkit/subscriptions-appypay`, pre-release) takes Azure AD
+client credentials (`clientId`, `clientSecret`, `tokenUrl`, `resource`), your
+merchant's `paymentMethods` ids (`{ express: 'GPO_…', reference: 'REF_…' }`),
+`defaultMethod`, `asyncExpress?` and the callback URL's `?token=` as
+`webhookSecret`. The full
 story is in [Reference & mobile-money payments](/guide/reference-payments).
 
 ### Durable store factories

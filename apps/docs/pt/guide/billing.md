@@ -1109,8 +1109,10 @@ no seu `updated_at`.
 Estes implementam o contrato `PaymentGateway` por referência, não o
 `BillingGateway`. As opções do ProxyPay estão tabeladas em **Construir a
 gateway**, acima; o AppyPay (`@basaltkit/subscriptions-appypay`, pré-lançamento)
-acrescenta OAuth2 (`clientId`, `clientSecret`, `tokenUrl`, `scope?`) e
-`defaultMethod`. A história completa está em
+recebe credenciais Azure AD (`clientId`, `clientSecret`, `tokenUrl`,
+`resource`), os ids de `paymentMethods` do teu comerciante
+(`{ express: 'GPO_…', reference: 'REF_…' }`), `defaultMethod`, `asyncExpress?` e
+o `?token=` do URL de callback como `webhookSecret`. A história completa está em
 [Pagamentos por referência e mobile money](/pt/guide/reference-payments).
 
 ### Fábricas de stores duráveis

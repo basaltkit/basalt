@@ -471,7 +471,7 @@ export function paymentsPlugin(prisma: PrismaClient, redis: Redis) {
 | Provider | Package | Status |
 | --- | --- | --- |
 | **ProxyPay** (Multicaixa references) | `@basaltkit/subscriptions-proxypay` | Production-ready, validated against the live API |
-| **AppyPay** (Express push, references, cards) | `@basaltkit/subscriptions-appypay` | **Pre-release** — wire details pending sandbox validation |
+| **AppyPay** (Multicaixa Express push, references) | `@basaltkit/subscriptions-appypay` | **Pre-release** — built on the protocol a production AppyPay integration uses; not yet published |
 
 ### Writing your own driver
 
