@@ -130,8 +130,32 @@ const PRELOAD_SOURCE = [
   '}',
 ].join('')
 
+/**
+ * Zero-downtime (RFC 0012): the app's `listen(PORT)` becomes a listen on its
+ * colour's socket — the first listen on that port only, in pm2's processes
+ * only. The stale socket of an earlier run is removed first; the new one is
+ * made 0660 (the setgid directory gives it the proxy's group); `current.sock`
+ * is pointed at it when missing (after a reboot, /run is empty again).
+ */
+const LISTEN_SOURCE = [
+  "import net from 'node:net';import fs from 'node:fs';import path from 'node:path';",
+  'const sock=process.env.BASALT_LISTEN_SOCKET,lport=Number(process.env.BASALT_LISTEN_PORT);',
+  'if(sock&&lport&&process.env.pm_id!==undefined){',
+  'const listen=net.Server.prototype.listen;let taken=false;',
+  'net.Server.prototype.listen=function(...args){',
+  "const a=args[0];const port=a!==null&&typeof a==='object'?a.port:a;",
+  'if(taken||Number(port)!==lport)return listen.apply(this,args);',
+  'taken=true;try{fs.unlinkSync(sock)}catch{}',
+  "const done=args.find((x)=>typeof x==='function');",
+  "this.once('listening',()=>{try{fs.chmodSync(sock,0o660)}catch{}",
+  "const cur=path.join(path.dirname(sock),'current.sock');try{fs.lstatSync(cur)}catch{try{fs.symlinkSync(path.basename(sock),cur)}catch{}}});",
+  'return done?listen.call(this,{path:sock},done):listen.call(this,{path:sock});',
+  '};}',
+].join('')
+
 /** `NODE_OPTIONS` splits on spaces: the program travels percent-encoded, as a data: URL. */
 export const ENV_PRELOAD = `--import=data:text/javascript,${encodeURIComponent(PRELOAD_SOURCE)}`
+export const LISTEN_PRELOAD = `--import=data:text/javascript,${encodeURIComponent(LISTEN_SOURCE)}`
 
 /**
  * What the process is started with: a minimal environment, never the
@@ -141,7 +165,7 @@ export const ENV_PRELOAD = `--import=data:text/javascript,${encodeURIComponent(P
  * app through {@link ENV_PRELOAD}: pm2 only ever holds the file's path. With
  * `loadEnv: false` the app reads its environment itself.
  */
-export function processEnv(ctx: DeployContext, env: Map<string, string>): Record<string, string> {
+export function processEnv(ctx: DeployContext, env: Map<string, string>, listen?: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {}
   for (const key of ['NODE_ENV', 'PORT', 'HOST']) {
     const value = env.get(key)
@@ -152,6 +176,10 @@ export function processEnv(ctx: DeployContext, env: Map<string, string>): Record
     // NODE_OPTIONS from the file would come too late for node itself: pass it on.
     const own = env.get('NODE_OPTIONS')?.trim()
     out['NODE_OPTIONS'] = own ? `${own} ${ENV_PRELOAD}` : ENV_PRELOAD
+  }
+  if (listen) {
+    Object.assign(out, listen)
+    out['NODE_OPTIONS'] = out['NODE_OPTIONS'] ? `${out['NODE_OPTIONS']} ${LISTEN_PRELOAD}` : LISTEN_PRELOAD
   }
   const pm2Home = ctx.host.env['PM2_HOME']
   if (pm2Home) out['PM2_HOME'] = pm2Home
@@ -183,4 +211,23 @@ export async function pm2Release(ctx: DeployContext, env: Map<string, string>): 
 async function must(ctx: DeployContext, args: string[], options: { cwd: string; env: Record<string, string>; inheritEnv: boolean }) {
   const result = await ctx.host.exec('pm2', args, options)
   if (result.code !== 0) throw new DeployError(`pm2 ${args.slice(0, 2).join(' ')} failed: ${result.stderr.trim() || result.stdout.trim()}`)
+}
+
+/** Zero-downtime: (re)start one colour, from this checkout, listening on its socket. */
+export async function pm2StartColour(ctx: DeployContext, env: Map<string, string>, name: string, listen: Record<string, string>): Promise<string> {
+  const options = { cwd: ctx.dir, env: processEnv(ctx, env, listen), inheritEnv: false }
+  const ours = (await pm2List(ctx))?.find((p) => p.name === name)
+  // Delete, then start: `restart` would keep the environment (and directory) it was started with.
+  if (ours) await must(ctx, ['delete', name], options)
+  await must(ctx, ['start', ctx.pm, '--name', name, '--cwd', ctx.dir, '--', 'run', pm2Of(ctx).script], options)
+  return `${name} started (${ctx.pm} run ${pm2Of(ctx).script}, on ${listen['BASALT_LISTEN_SOCKET']})`
+}
+
+/** Stop (keep in pm2's list, so `pm2 resurrect` leaves it stopped) or delete a process; save the list. */
+export async function pm2Retire(ctx: DeployContext, name: string, how: 'stop' | 'delete'): Promise<boolean> {
+  const options = { cwd: ctx.dir, env: processEnv(ctx, new Map()), inheritEnv: false }
+  if (!(await pm2List(ctx))?.some((p) => p.name === name)) return false
+  await must(ctx, [how, name], options)
+  await must(ctx, ['save'], options)
+  return true
 }

@@ -157,6 +157,8 @@ export interface InstallPlan {
   bootstrap?: { swapGb?: number; firewall?: boolean }
   /** `system.packages`: apt package names root installs when missing (bootstrap, install). */
   system?: { packages: string[] }
+  /** `pm2({ zeroDowntime: true })` (0.13.0): install makes /run/basalt/<app> for the sockets (RFC 0012). */
+  zeroDowntime?: boolean
   /** The @basaltkit/deploy version that wrote the plan (informational). */
   tool: string
 }

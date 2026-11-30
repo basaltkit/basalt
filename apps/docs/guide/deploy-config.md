@@ -346,12 +346,14 @@ How the app runs. Required: `pm2()` or `compose()`.
 | `script` | `'start'` | The package.json script the process runs |
 | `port` | `'auto'` | `'auto'` keeps the `.env`'s `PORT`, else picks the first free port from 3000 |
 | `avoid` | `[]` | Ports `'auto'` never picks |
+| `loadEnv` | `true` | Gives the app its `env.file`; see below |
+| `zeroDowntime` | `false` | Releases with no gap, over a unix socket in two colours; see [Zero-downtime releases](/guide/deploy#zero-downtime) (0.13.0) |
+| `drainSeconds` | `10` | With `zeroDowntime`: how long the previous release keeps serving what it had after the switch, 0–300 |
 
 Behind Apache, the vhost names the port, and you write it before the first
 deploy. So `basalt-deploy init --domain=<host> --server`, run on the server, pins one: the port the
 domain's vhost already proxies to, or else the first port free on the server
 right now. It writes that port into `pm2({ port })` and names it in a comment.
-| `loadEnv` | `true` | Gives the app its `env.file`; see below |
 
 The process always gets `NODE_ENV`, `PORT` and `HOST` from pm2. With `loadEnv`
 on, it also gets the file's path and a preload that loads the file inside the

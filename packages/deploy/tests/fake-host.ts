@@ -30,7 +30,7 @@ export class FakeHost implements Host {
   confirmations: boolean[] = []
   handlers: Handler[] = []
   certificates = new Map<string, TlsCertificate | { error: string }>()
-  http: (url: string, host?: string) => { status: number } | { error: string } = () => ({ status: 200 })
+  http: (url: string, host?: string, socketPath?: string) => { status: number } | { error: string } = () => ({ status: 200 })
   /** Every `httpRequest`, and what answers it (an S3 store, by default an empty 200). */
   requests: Array<{ url: string; method: string; headers: Record<string, string>; body: string }> = []
   respond: (request: { url: string; method: string; headers: Record<string, string>; body: string }) => { status: number; body?: string } | { error: string } = () => ({ status: 200 })
@@ -166,6 +166,12 @@ export class FakeHost implements Host {
     return node?.kind === 'symlink' ? node.target : undefined
   }
   async symlink(target: string, path: string) { this.files.set(path, { kind: 'symlink', target }) }
+  async rename(from: string, to: string) {
+    const node = this.files.get(from)
+    if (!node) throw new Error(`ENOENT ${from}`)
+    this.files.set(to, node)
+    this.files.delete(from)
+  }
   async mkdir(path: string, mode?: number) {
     if (!this.files.has(path)) this.files.set(path, { kind: 'dir', ...(mode === undefined ? {} : { mode }), ...(this.userId === 0 ? { uid: 0, gid: 0 } : {}) })
   }
@@ -196,7 +202,7 @@ export class FakeHost implements Host {
   async tlsCertificate(servername: string) {
     return this.certificates.get(servername) ?? this.certificates.get('*') ?? { error: 'getaddrinfo ENOTFOUND' }
   }
-  async httpGet(url: string, options: { host?: string } = {}) { return this.http(url, options.host) }
+  async httpGet(url: string, options: { host?: string; socketPath?: string } = {}) { return this.http(url, options.host, options.socketPath) }
   async httpRequest(url: string, options: { method: string; headers?: Record<string, string>; body?: string }) {
     const request = { url, method: options.method, headers: options.headers ?? {}, body: options.body ?? '' }
     this.requests.push(request)

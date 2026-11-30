@@ -24,6 +24,7 @@ import { envValues, parseEnv } from './dotenv.js'
 import { nodeHost, type Host } from './host.js'
 import { metrics } from './server-metrics.js'
 import { notifyCommand } from './notify.js'
+import { currentSocket } from './zero.js'
 import { auditCommand } from './audit-log.js'
 import { commitsCommand, envCommand, plan, refuseRoot, rollback, run, SKIPPABLE, status, type ProtocolHooks, type RunOptions, type Skippable } from './pipeline.js'
 
@@ -211,7 +212,9 @@ async function printVhost(ctx: DeployContext, given: string | undefined): Promis
   } else {
     port = await resolvePort(ctx, envValues(await readEnv(ctx)))
   }
-  process.stdout.write(renderVhost(ctx, port))
+  // Zero-downtime: the lines to aim at once a release listens on the socket (RFC 0012 §2).
+  const zero = ctx.config.runtime.kind === 'pm2' && ctx.config.runtime.zeroDowntime === true
+  process.stdout.write(renderVhost(ctx, port, zero ? { kind: 'socket', path: currentSocket(ctx.config.app) } : { kind: 'tcp', port }))
   ctx.host.out.info(`rendered for ${ctx.dir}, port ${port}, ${ctx.config.domain}: save it as /etc/apache2/sites-available/${vhostName(ctx.config) ?? `${ctx.config.app}.conf`}, then a2ensite and reload`)
   return 0
 }

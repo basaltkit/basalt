@@ -3,6 +3,7 @@ import { vhostName, type ApacheProxy } from './config.js'
 import { DeployError, INSTALL_COMMAND, type DeployContext, type Finding } from './context.js'
 import { lineDiff } from './diff.js'
 import { APT } from './system.js'
+import { currentSocket, installUpstream, proxiedSockets, type Upstream } from './zero.js'
 
 /**
  * The Apache target (RFC 0006 §11.3): the vhost is written ONLY by `install`,
@@ -24,7 +25,7 @@ export function vhostPaths(ctx: DeployContext) {
   return { root, file, available: join(root, 'sites-available', file), enabled: join(root, 'sites-enabled', file) }
 }
 
-export function renderVhost(ctx: DeployContext, port: number): string {
+export function renderVhost(ctx: DeployContext, port: number, upstream: Upstream = { kind: 'tcp', port }): string {
   const proxy = apacheOf(ctx)
   const { app, domain } = ctx.config
   const alias = ctx.config.tenants === 'subdomain' ? `  ServerAlias *.${domain}\n` : ''
@@ -33,6 +34,10 @@ export function renderVhost(ctx: DeployContext, port: number): string {
   // apiPrefix '': the whole host is the API — no web root at all.
   const apiOnly = prefix === ''
   const cert = `/etc/letsencrypt/live/${proxy.certName ?? domain}`
+  // Zero-downtime (RFC 0012): the socket link the deploy moves; a new connection per request, so a move is seen at once.
+  const target = upstream.kind === 'socket' ? `"unix:${upstream.path}|http://localhost/"` : `http://127.0.0.1:${port}/`
+  const reverse = upstream.kind === 'socket' ? 'http://localhost/' : `http://127.0.0.1:${port}/`
+  const options = upstream.kind === 'socket' ? 'upgrade=websocket disablereuse=on' : 'upgrade=websocket'
   // Apache checks a link against the options of the directory that holds it:
   // a parent the app user can write (/home/<user>) could hold a link swapped
   // in for the checkout itself, judged by the server's <Directory /> (which
@@ -64,8 +69,8 @@ ${alias}${apiOnly ? `
   # header is kept — the tenant is read from it.
   ProxyPreserveHost On
   RequestHeader set X-Forwarded-Proto "https"
-  ProxyPass / http://127.0.0.1:${port}/ upgrade=websocket
-  ProxyPassReverse / http://127.0.0.1:${port}/
+  ProxyPass / ${target} ${options}
+  ProxyPassReverse / ${reverse}
 ` : `
   DocumentRoot ${webRoot}
   # The checkout is the app user's: a link it plants is followed only to a
@@ -86,8 +91,8 @@ ${parents}  <Directory ${ctx.dir}>
   # tenant is read from it.
   ProxyPreserveHost On
   RequestHeader set X-Forwarded-Proto "https"
-  ProxyPass ${prefix}/ http://127.0.0.1:${port}/ upgrade=websocket
-  ProxyPassReverse ${prefix}/ http://127.0.0.1:${port}/
+  ProxyPass ${prefix}/ ${target} ${options}
+  ProxyPassReverse ${prefix}/ ${reverse}
 `}
   SSLEngine on
   SSLCertificateFile ${cert}/fullchain.pem
@@ -140,6 +145,7 @@ async function unmanagedPreflight(ctx: DeployContext, port: number): Promise<Fin
       }
     }
     const served = await ctx.host.readFile(enabled)
+    findings.push(...socketFindings(ctx, served ?? '', file, `edit the ProxyPass lines of sites-available/${file} (basalt-deploy vhost prints them), then sudo apachectl configtest && sudo systemctl reload apache2`))
     for (const proxied of proxiedPorts(served ?? '')) {
       if (proxied !== port) {
         findings.push({ id: 'C1', level: 'error', message: `${file} proxies to 127.0.0.1:${proxied}, but the app is reached on ${port}`, fix: `edit the ProxyPass lines of sites-available/${file}, then sudo apachectl configtest && sudo systemctl reload apache2` })
@@ -194,7 +200,8 @@ export async function apachePreflight(ctx: DeployContext, port: number): Promise
         })
       }
     }
-    const diff = lineDiff(served, renderVhost(ctx, port))
+    findings.push(...socketFindings(ctx, served, paths.file, `${INSTALL_COMMAND} (shows the diff and rewrites it)`))
+    const diff = lineDiff(served, renderVhost(ctx, port, await installUpstream(ctx, port, zeroOn(ctx))))
     if (diff.length > 0) {
       findings.push({
         id: 'vhost',
@@ -256,7 +263,7 @@ export async function apacheInstall(ctx: DeployContext, port: number, backupDir:
   const { host } = ctx
   await ensureCertificate(ctx)
   const paths = vhostPaths(ctx)
-  const wanted = renderVhost(ctx, port)
+  const wanted = renderVhost(ctx, port, await installUpstream(ctx, port, zeroOn(ctx)))
   const stamp = host.now().toISOString().replace(/[-:]/g, '').replace(/\..+$/, '')
   const restore: Array<() => Promise<void>> = []
 
@@ -299,4 +306,18 @@ export async function apacheInstall(ctx: DeployContext, port: number, backupDir:
   const reload = await host.exec('systemctl', ['reload', 'apache2'])
   if (reload.code !== 0) throw new DeployError(`systemctl reload apache2 failed: ${reload.stderr.trim()}`)
   host.out.ok(`${paths.file} installed and Apache reloaded`)
+}
+
+/** Zero-downtime is on for this config (an install context carries it from the plan). */
+export const zeroOn = (ctx: DeployContext) => ctx.config.runtime.kind === 'pm2' && ctx.config.runtime.zeroDowntime === true
+
+/** A socket the proxy targets must be this app's `current.sock`, and only with zeroDowntime on. */
+export function socketFindings(ctx: DeployContext, text: string, file: string, fix: string): Finding[] {
+  const expected = currentSocket(ctx.config.app)
+  const findings: Finding[] = []
+  for (const socket of proxiedSockets(text)) {
+    if (!zeroOn(ctx)) findings.push({ id: 'C1', level: 'error', message: `${file} proxies to the socket ${socket}, but zeroDowntime is off: the app listens on its port`, fix })
+    else if (socket !== expected) findings.push({ id: 'C1', level: 'error', message: `${file} proxies to the socket ${socket}, not ${expected}`, fix })
+  }
+  return findings
 }

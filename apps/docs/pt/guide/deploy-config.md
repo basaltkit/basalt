@@ -352,13 +352,15 @@ Como a aplicação corre. Obrigatório: `pm2()` ou `compose()`.
 | `script` | `'start'` | O script do package.json que o processo corre |
 | `port` | `'auto'` | `'auto'` mantém o `PORT` do `.env`, senão escolhe a primeira porta livre a partir de 3000 |
 | `avoid` | `[]` | Portas que o `'auto'` nunca escolhe |
+| `loadEnv` | `true` | Entrega à aplicação o seu `env.file`; vê abaixo |
+| `zeroDowntime` | `false` | Releases sem corte, por um socket unix em duas cores; vê [Releases sem corte](/pt/guide/deploy#zero-downtime) (0.13.0) |
+| `drainSeconds` | `10` | Com `zeroDowntime`: quanto tempo a release anterior continua a servir o que tinha depois da troca, 0–300 |
 
 Atrás do Apache, é o vhost que diz a porta, e escreves-o antes do primeiro
 deploy. Por isso o `basalt-deploy init --domain=<host> --server`, corrido no servidor, fixa uma: a porta
 para onde o vhost do domínio já faz proxy, ou então a primeira porta livre no
 servidor nesse momento. Escreve essa porta em `pm2({ port })` e indica-a num
 comentário.
-| `loadEnv` | `true` | Entrega à aplicação o seu `env.file`; vê abaixo |
 
 O processo recebe sempre `NODE_ENV`, `PORT` e `HOST` do pm2. Com `loadEnv`
 ligado, recebe também o caminho do ficheiro e um preload que o carrega só dentro

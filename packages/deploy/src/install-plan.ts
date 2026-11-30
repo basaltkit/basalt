@@ -55,6 +55,7 @@ export async function buildInstallPlan(ctx: DeployContext, tool: string): Promis
     ...(config.bootstrap ? { bootstrap: { ...config.bootstrap } } : {}),
     // Names only: root installs them from this list, validated again, never from the config.
     ...(config.system?.packages?.length ? { system: { packages: [...config.system.packages] } } : {}),
+    ...(config.runtime.kind === 'pm2' && config.runtime.zeroDowntime ? { zeroDowntime: true } : {}),
     tool,
   }
   // Root will run exactly these checks: refuse now, where the fix is.
@@ -99,7 +100,7 @@ export function parseInstallPlan(text: string, source: string): InstallPlan {
   const known = (record: Record<string, unknown>, keys: string[], where: string) => {
     for (const key of Object.keys(record)) if (!keys.includes(key)) problems.push(`${where}: unknown key "${key}"`)
   }
-  known(plan, ['kind', 'version', 'app', 'domain', 'tenants', 'dir', 'port', 'proxy', 'envFiles', 'docker', 'bootstrap', 'system', 'tool'], 'plan')
+  known(plan, ['kind', 'version', 'app', 'domain', 'tenants', 'dir', 'port', 'proxy', 'envFiles', 'docker', 'bootstrap', 'system', 'zeroDowntime', 'tool'], 'plan')
   if (plan['kind'] !== PLAN_KIND || plan['version'] !== 1) problems.push(`not a version-1 ${PLAN_KIND}`)
   const app = typeof plan['app'] === 'string' && APP_NAME.test(plan['app']) ? plan['app'] : undefined
   if (!app) problems.push('app is not an app name')
@@ -112,6 +113,7 @@ export function parseInstallPlan(text: string, source: string): InstallPlan {
   const port = plan['port']
   if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) problems.push('port must be a port number')
   if (typeof plan['docker'] !== 'boolean') problems.push('docker must be true or false')
+  if (plan['zeroDowntime'] !== undefined && plan['zeroDowntime'] !== true) problems.push('zeroDowntime is true when present')
   if (typeof plan['tool'] !== 'string' || !VERSION.test(plan['tool'])) problems.push('tool must be a version')
 
   const files = plan['envFiles']
@@ -214,7 +216,7 @@ function contextOf(host: Host, plan: InstallPlan, stateDir: string): DeployConte
       : { kind: 'none' }
   const config: DeployConfig = {
     app: plan.app, domain: plan.domain, tenants: plan.tenants, env: {},
-    runtime: { kind: 'pm2', script: 'start', port: plan.port, avoid: [] },
+    runtime: { kind: 'pm2', script: 'start', port: plan.port, avoid: [], ...(plan.zeroDowntime ? { zeroDowntime: true } : {}) },
     proxy,
   }
   return { config, dir: plan.dir, host, pm: 'pnpm', envPath: '', stateDir }
@@ -273,6 +275,8 @@ export async function install(host: Host, plan: InstallPlan, user: string | unde
     summary(host, plan, user, stateDir, ctx)
     await systemPackages(host, plan.system?.packages ?? [])
     await envOwnership(host, plan, owner)
+
+    if (plan.zeroDowntime) await socketDirectory(host, plan, user)
 
     if (plan.proxy.kind === 'apache' && plan.proxy.managed) {
       const root = plan.proxy.root ?? '/etc/apache2'
@@ -480,4 +484,27 @@ async function confirmExtra(host: Host, extra: string, site: string): Promise<vo
   // parseInstallPlan refused every character a terminal would hide text with.
   for (const line of extra.trim().split('\n')) host.out.info(`  + ${line.replace(/\t/g, '→   ')}`)
   if (!(await host.confirm('Install this raw configuration as root?'))) throw new DeployError('proxy.extra not confirmed — nothing written (a terminal must answer)')
+}
+
+/**
+ * Zero-downtime (RFC 0012): `/run/basalt/<app>`, where the app user's
+ * processes put their sockets and the proxy connects. /run is a tmpfs, so it
+ * is declared to systemd-tmpfiles (made again at every boot), then created now.
+ * 2750: the app user writes, the proxy's group enters (setgid: each socket gets
+ * that group), nobody else.
+ */
+async function socketDirectory(host: Host, plan: InstallPlan, user: string): Promise<void> {
+  const group = plan.proxy.kind === 'caddy' ? 'caddy' : 'www-data'
+  host.out.step(`socket directory /run/basalt/${plan.app}`)
+  if ((await host.exec('getent', ['group', group])).code !== 0) throw new DeployError(`zeroDowntime: the group ${group} (the proxy's) does not exist on this server — install the proxy first`)
+  const conf = `/etc/tmpfiles.d/basalt-${plan.app}.conf`
+  await host.mkdir('/etc/tmpfiles.d', 0o755)
+  await assertRootOwnedDir(host, '/etc/tmpfiles.d', 'tmpfiles.d')
+  await host.writeFile(conf, `# Written by basalt-deploy install for "${plan.app}" (RFC 0012): the sockets of its zero-downtime releases.\nd /run/basalt 0755 root root -\nd /run/basalt/${plan.app} 2750 ${user} ${group} -\n`, 0o644)
+  const made = await host.exec('systemd-tmpfiles', ['--create', conf])
+  if (made.code !== 0) throw new DeployError(`systemd-tmpfiles --create ${conf} failed: ${made.stderr.trim() || made.stdout.trim()}`)
+  host.out.ok(`/run/basalt/${plan.app} (2750, ${user}:${group}), made again at every boot by ${conf}`)
+  if (!(await host.exists(`/run/basalt/${plan.app}/current.sock`))) {
+    host.out.info('the proxy keeps the TCP port for now: deploy once (the release starts on its socket), then run install-plan and install again to move the proxy to the socket — no gap (RFC 0012 §2)')
+  }
 }

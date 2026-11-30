@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { diskFindings } from './server-metrics.js'
 import { apachePreflight } from './apache.js'
@@ -5,14 +6,15 @@ import { caddyPreflight } from './caddy.js'
 import { backupDatabase, backupDir, backupPlaceFindings, restoreCommand } from './backup.js'
 import { lockfileFindings, tlsFindings, toolingFindings } from './checks.js'
 import { composeBuild, composeEnv, composeHealthy, composeOf, composePreflight, composeRelease, composeStatus, logFindings, pruneImages } from './compose.js'
-import { definedEntries, isBranchName, processName, REMOTE_NAME } from './config.js'
+import { definedEntries, isBranchName, processName, REMOTE_NAME, vhostName } from './config.js'
 import { DeployAbortedError, DeployError, errors, report, throwIfAborted, type AbortState, type DeployContext, type Finding } from './context.js'
 import { checkSchema, coercionFindings, policyFindings } from './env-check.js'
 import { answerQuestions, describeEnv, envFile, envModeFindings, mirrorFindings, planEnv, readEnv, secureEnvModes, syntaxFindings, writeEnv, type EnvPlan } from './env-step.js'
 import { envValues } from './dotenv.js'
 import { applyInfra, describeInfra, dockerPostgres, maintainServices, planInfra, type InfraPlan } from './infra.js'
 import { appRoleOf, describeServices, dumpContainer, dumpUrlKey, externalOf, externalPostgres, grantTenantSchemas } from './services.js'
-import { pm2List, pm2Preflight, pm2Release, resolvePort } from './pm2.js'
+import { pm2List, pm2Preflight, pm2Release, resolvePort, pm2Retire, pm2StartColour } from './pm2.js'
+import { activeColour, colourName, currentSocket, listenEnv, other, proxiedSockets, requireSocketDir, socketDirProblem, socketPath, switchTo, zeroDowntime, type Colour } from './zero.js'
 import { sshKeyFingerprint } from './audit-log.js'
 import { applyOverride, checkOverride, commitFindings, confirmDeploy, timeFindings } from './policy.js'
 import { notifyQuietly, releasePayload } from './notify.js'
@@ -179,7 +181,13 @@ async function locked<T>(ctx: DeployContext, command: string, options: RunOption
 const isCompose = (ctx: DeployContext) => ctx.config.runtime.kind === 'compose'
 
 async function runtimePreflight(ctx: DeployContext, port: number, sha: string): Promise<Finding[]> {
-  return isCompose(ctx) ? composePreflight(ctx, sha) : pm2Preflight(ctx, port)
+  if (isCompose(ctx)) return composePreflight(ctx, sha)
+  const findings = await pm2Preflight(ctx, port)
+  if (zeroDowntime(ctx)) {
+    const problem = await socketDirProblem(ctx)
+    if (problem) findings.push({ id: 'zero-downtime', level: 'error', message: `zeroDowntime: ${problem}`, fix: 'install creates it once: install-plan, then the root command it prints (RFC 0012)' })
+  }
+  return findings
 }
 
 async function release(ctx: DeployContext, values: Map<string, string>, sha: string): Promise<string> {
@@ -475,22 +483,27 @@ async function migrate(ctx: DeployContext, raw: Map<string, string>): Promise<vo
 }
 
 /** Compose: the upstream service healthy and nothing restarting; then, any runtime, the loopback URL. */
-async function healthCheck(ctx: DeployContext, port: number, sha: string): Promise<{ ok: true } | { ok: false; why: string }> {
+async function healthCheck(ctx: DeployContext, port: number, sha: string, socket?: string): Promise<{ ok: true } | { ok: false; why: string }> {
   if (isCompose(ctx)) {
     const services = await composeHealthy(ctx, sha)
     if (!services.ok) return services
     ctx.host.out.ok(`${composeOf(ctx).upstream.service} healthy; no service restarting`)
   }
-  if (await healthy(ctx, port)) return { ok: true }
-  return { ok: false, why: `the app does not answer on http://127.0.0.1:${port}${ctx.config.health?.path ?? '/health'}` }
+  if (await healthy(ctx, port, socket)) return { ok: true }
+  return { ok: false, why: `the app does not answer on ${socket ?? `http://127.0.0.1:${port}`}${ctx.config.health?.path ?? '/health'}` }
 }
 
-async function healthy(ctx: DeployContext, port: number): Promise<boolean> {
+/** Where the deploy reaches the app itself: the loopback port, or (zero-downtime) a colour's socket. */
+const local = (port: number, path: string, socket?: string): [string, { socketPath?: string }] =>
+  socket ? [`http://localhost${path}`, { socketPath: socket }] : [`http://127.0.0.1:${port}${path}`, {}]
+
+async function healthy(ctx: DeployContext, port: number, socket?: string): Promise<boolean> {
   const { host, config } = ctx
   const path = config.health?.path ?? '/health'
   const deadline = host.now().getTime() + (config.health?.timeoutSeconds ?? 60) * 1000
   do {
-    const answer = await host.httpGet(`http://127.0.0.1:${port}${path}`, { host: config.domain })
+    const [url, via] = local(port, path, socket)
+    const answer = await host.httpGet(url, { host: config.domain, ...via })
     if ('status' in answer && answer.status >= 200 && answer.status < 400) return true
     await host.sleep(2000)
   } while (host.now().getTime() < deadline)
@@ -498,7 +511,7 @@ async function healthy(ctx: DeployContext, port: number): Promise<boolean> {
 }
 
 /** `verify.logs` and `verify.http` (RFC 0007 §6); throws what failed, which rolls the release back. */
-async function verifyDeclared(ctx: DeployContext, sha: string, port: number, since: Date): Promise<void> {
+async function verifyDeclared(ctx: DeployContext, sha: string, port: number, since: Date, socket?: string): Promise<void> {
   const verify = ctx.config.verify
   if (!verify) return
   const problems: string[] = []
@@ -510,7 +523,8 @@ async function verifyDeclared(ctx: DeployContext, sha: string, port: number, sin
   }
   for (const check of verify.http ?? []) {
     const expect = check.expect ?? 200
-    const answer = await ctx.host.httpGet(`http://127.0.0.1:${port}${check.path}`, { host: ctx.config.domain })
+    const [url, via] = local(port, check.path, socket)
+    const answer = await ctx.host.httpGet(url, { host: ctx.config.domain, ...via })
     if ('status' in answer && answer.status === expect) ctx.host.out.ok(`${check.path}: ${expect}`)
     else problems.push(`${check.path}: ${'status' in answer ? `HTTP ${answer.status}` : answer.error}, expected ${expect}`)
   }
@@ -787,8 +801,22 @@ async function runLocked(ctx: DeployContext, options: RunOptions): Promise<numbe
   }
 
   const destructive = applied.filter((name) => config.destructive?.includes(name))
+  // Zero-downtime (RFC 0012): the colour this release starts, and the one that keeps serving meanwhile.
+  let cut: Cutover | undefined
   const recover = async (why: string): Promise<number> => {
     host.out.error(why)
+    if (cut && !(destructive.length > 0 && cut.switched)) {
+      // The old colour (or the legacy process) never stopped: undo the link, stop the new one, put the code back.
+      const wasSwitched = cut.switched
+      await zeroUndo(ctx, cut)
+      if (destructive.length > 0) host.out.error(`${destructive.join(', ')} ${destructive.length === 1 ? 'is' : 'are'} marked destructive: the previous release keeps serving on the migrated schema`)
+      if (sha !== previous) await restoreCode(ctx, previous, values).catch((e: unknown) => host.out.error(`could not restore the code: ${(e as Error).message}`))
+      record.status = 'rolled-back'
+      record.note = `${why} — ${wasSwitched ? `switched back to ${cut.from ?? 'the previous process'}` : `never served: ${cut.from ? colourName(ctx, cut.from) : 'the previous process'} kept serving`}`
+      await recordRelease(ctx, record)
+      result()
+      return 1
+    }
     if (destructive.length > 0 || sha === previous) {
       if (destructive.length > 0) host.out.error(`not rolled back automatically: ${destructive.join(', ')} ${destructive.length === 1 ? 'is' : 'are'} marked destructive`)
       if (record.backup) host.out.info(`database before this release: ${restoreCommand(ctx, infra, record.backup, values)}`)
@@ -812,13 +840,23 @@ async function runLocked(ctx: DeployContext, options: RunOptions): Promise<numbe
 
   const releasedAt = host.now()
   try {
-    host.out.ok(await step(ctx, 'release', () => release(ctx, values, sha)))
+    if (zeroDowntime(ctx)) {
+      cut = await step(ctx, 'release', () => zeroStart(ctx, values, port))
+    } else {
+      host.out.ok(await step(ctx, 'release', () => release(ctx, values, sha)))
+    }
   } catch (error) {
     return recover((error as Error).message)
   }
-  const health = await step(ctx, 'health', () => healthCheck(ctx, port, sha))
+  const zeroCut = cut
+  const health = await step(ctx, 'health', async () => {
+    const checked = await healthCheck(ctx, port, sha, zeroCut ? socketPath(config.app, zeroCut.to) : undefined)
+    // Only a healthy colour gets the traffic: the link moves here, never before.
+    if (checked.ok && zeroCut) await zeroSwitch(ctx, zeroCut)
+    return checked
+  })
   if (!health.ok) return recover(health.why)
-  host.out.ok(`http://127.0.0.1:${port}${config.health?.path ?? '/health'}`)
+  host.out.ok(cut ? `${socketPath(config.app, cut.to)} ${config.health?.path ?? '/health'}` : `http://127.0.0.1:${port}${config.health?.path ?? '/health'}`)
   // Through the proxy, under the health step: a failure here is the proxy,
   // DNS or TLS — reported at the end, never rolled back.
   const publicProblem = await publicHealthy(ctx)
@@ -826,7 +864,7 @@ async function runLocked(ctx: DeployContext, options: RunOptions): Promise<numbe
     try {
       await step(ctx, 'verify', async () => {
         await runHooks(ctx, 'verify', values, sha)
-        await verifyDeclared(ctx, sha, port, releasedAt)
+        await verifyDeclared(ctx, sha, port, releasedAt, cut ? currentSocket(config.app) : undefined)
       })
     } catch (error) {
       return recover((error as Error).message)
@@ -839,6 +877,7 @@ async function runLocked(ctx: DeployContext, options: RunOptions): Promise<numbe
   // `pnpm run start`, launched by PM2 in the checkout, may rewrite it too.
   await settleLockfile(ctx, lockfileSaid)
   await step(ctx, 'record', () => recordRelease(ctx, record))
+  if (cut) await zeroFinish(ctx, cut)
   if (isCompose(ctx) && !publicProblem) await retainImages(ctx)
   if (publicProblem) {
     report(host, [publicProblem])
@@ -893,10 +932,100 @@ async function refuseHeld(ctx: DeployContext, incoming: string, options: RunOpti
   throw new DeployError(`${incoming.slice(0, 7)} is held: ${hold.note} by ${hold.actor || 'someone'} at ${hold.at} — nothing was changed. Push a fix (the hold ends when the branch moves on), or deploy it anyway with --unhold`, [], 'held')
 }
 
+// ── zero-downtime (RFC 0012) ───────────────────────────────────────────────
+
+interface Cutover {
+  /** The colour serving before this release; none on the first zero-downtime release. */
+  from?: Colour
+  to: Colour
+  /** `current.sock` points at `to`. */
+  switched: boolean
+}
+
+/** Start the idle colour on its socket; the serving one keeps serving. */
+async function zeroStart(ctx: DeployContext, values: Map<string, string>, port: number): Promise<Cutover> {
+  requireSocketDir(await socketDirProblem(ctx), ctx)
+  const from = await activeColour(ctx)
+  const to = from ? other(from) : 'blue'
+  ctx.host.out.ok(await pm2StartColour(ctx, values, colourName(ctx, to), listenEnv(ctx, to, port)))
+  ctx.host.out.info(from ? `${colourName(ctx, from)} keeps serving until ${to} is healthy` : 'the first zero-downtime release: nothing served on the socket yet')
+  return { ...(from ? { from } : {}), to, switched: false }
+}
+
+async function zeroSwitch(ctx: DeployContext, cut: Cutover): Promise<void> {
+  await switchTo(ctx, cut.to)
+  cut.switched = true
+  ctx.host.out.ok(`${currentSocket(ctx.config.app)} → ${cut.to}.sock: the next request reaches ${colourName(ctx, cut.to)}`)
+}
+
+/** Back as before: the link on the old colour, the new one stopped. */
+async function zeroUndo(ctx: DeployContext, cut: Cutover): Promise<void> {
+  if (cut.switched && cut.from) {
+    await switchTo(ctx, cut.from)
+    cut.switched = false
+    ctx.host.out.ok(`${currentSocket(ctx.config.app)} → ${cut.from}.sock again`)
+  }
+  if (await pm2Retire(ctx, colourName(ctx, cut.to), 'stop')) ctx.host.out.info(`${colourName(ctx, cut.to)} stopped`)
+}
+
+/**
+ * After the record: the old colour finishes what it was serving, then stops.
+ * The legacy process (from before zeroDowntime) goes once the proxy targets the socket.
+ */
+async function zeroFinish(ctx: DeployContext, cut: Cutover): Promise<void> {
+  const drain = ctx.config.runtime.kind === 'pm2' ? ctx.config.runtime.drainSeconds ?? 10 : 10
+  if (cut.from) {
+    if (drain > 0) {
+      ctx.host.out.info(`${colourName(ctx, cut.from)} drains for ${drain}s`)
+      await ctx.host.sleep(drain * 1000)
+    }
+    if (await pm2Retire(ctx, colourName(ctx, cut.from), 'stop')) ctx.host.out.ok(`${colourName(ctx, cut.from)} stopped`)
+  }
+  const legacy = processName(ctx.config)
+  if (await proxyUsesSocket(ctx)) {
+    if (await pm2Retire(ctx, legacy, 'delete')) ctx.host.out.ok(`${legacy} deleted: the proxy now targets ${currentSocket(ctx.config.app)}`)
+  } else {
+    ctx.host.out.warn(`the proxy still targets the TCP port (served by ${legacy}): to move it to ${currentSocket(ctx.config.app)}, run install-plan, then the root command it prints (RFC 0012 §2)`)
+  }
+}
+
+/** The proxy's own files say it targets current.sock. */
+export async function proxyUsesSocket(ctx: DeployContext): Promise<boolean> {
+  const proxy = ctx.config.proxy
+  const files: string[] = []
+  if (proxy?.kind === 'apache') {
+    const root = proxy.root ?? '/etc/apache2'
+    // What Apache serves (sites-enabled), else the file it links to.
+    for (const file of proxy.managed === false ? proxy.vhosts ?? [] : [vhostName(ctx.config) as string]) files.push(join(root, 'sites-enabled', file), join(root, 'sites-available', file))
+  } else if (proxy?.kind === 'caddy') {
+    files.push(join(proxy.root ?? '/etc/caddy', 'sites', `${ctx.config.app}.caddy`))
+  }
+  for (const file of files) {
+    if (proxiedSockets(await ctx.host.readFile(file) ?? '').includes(currentSocket(ctx.config.app))) return true
+  }
+  return false
+}
+
 async function rollbackTo(ctx: DeployContext, sha: string, values: Map<string, string>, port: number): Promise<{ ok: true } | { ok: false; why: string }> {
   // Compose: the images of `sha` exist (kept by retention), so the rebuild
   // inside restoreCode skips them — a rollback is not a new build.
   await restoreCode(ctx, sha, values)
+  if (zeroDowntime(ctx)) {
+    // The same cut-over as a run: the rolled-back code starts in the idle colour, then takes the traffic.
+    return stepped(ctx, 'release', async () => {
+      const cut = await zeroStart(ctx, values, port)
+      const health = await healthCheck(ctx, port, sha, socketPath(ctx.config.app, cut.to))
+      if (!health.ok) {
+        await zeroUndo(ctx, cut)
+        ctx.host.out.error(`${sha.slice(0, 7)} does not answer either (${health.why}) — ${logsHint(ctx)}`)
+        return health
+      }
+      await zeroSwitch(ctx, cut)
+      await zeroFinish(ctx, cut)
+      ctx.host.out.ok(`back on ${sha.slice(0, 7)}`)
+      return health
+    }, `release ${sha.slice(0, 7)}`)
+  }
   return stepped(ctx, 'release', async () => {
     ctx.host.out.ok(await release(ctx, values, sha))
     const health = await healthCheck(ctx, port, sha)
