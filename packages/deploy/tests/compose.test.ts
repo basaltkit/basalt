@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import { apachePreflight, proxiedPorts } from '../src/apache.js'
 import { composeBuild, composeEnv, composeHealthy, composePreflight, composeRelease, pruneImages } from '../src/compose.js'
-import { apache, compose, DeployConfigError, validateConfig, type DeployConfig } from '../src/config.js'
+import { apache, compose, DeployConfigError, validateConfig, type ComposeRuntime, type DeployConfig } from '../src/config.js'
 import type { DeployContext } from '../src/context.js'
 import { plan, preflight, run } from '../src/pipeline.js'
 import { readReleases } from '../src/state.js'
@@ -350,5 +350,83 @@ describe('backup inside a container (0.2.1)', () => {
     const { host } = withPostgres()
     expect(await run(ctxOf(host, config()), { skip: ['tls'] })).toBe(0)
     expect(host.printed).toContain('OK https://globex.example.com/api/readyz')
+  })
+})
+
+describe('zero-downtime (RFC 0012 phase 2)', () => {
+  /** The Globex server, plus what compose says of the colours: config, the services, which run. */
+  function zero(options: { current?: 'blue' | 'green'; socketVhost?: boolean; unhealthy?: string } = {}) {
+    const s = server()
+    const { host } = s
+    host.mkdir('/run/basalt/globex', 0o2750)
+    if (options.current) host.files.set('/run/basalt/globex/current.sock', { kind: 'symlink', target: `${options.current}.sock` })
+    if (options.socketVhost) for (const v of ['globex-app.conf']) host.put(`/etc/apache2/sites-available/${v}`, 'ProxyPass "/api/" "unix:/run/basalt/globex/current.sock|http://localhost/" upgrade=websocket disablereuse=on\n')
+    const running = new Set<string>(['api', 'worker', ...(options.current ? [`api-${options.current}`] : [])])
+    const ups: string[][] = []
+    host.handlers.unshift(({ command, args, options: o }) => {
+      if (command !== 'docker' || args[0] !== 'compose') return undefined
+      if (args.includes('config') && args.includes('json')) return ok(JSON.stringify({ services: { api: { image: o.env?.['GLOBEX_IMAGE'], ports: [{ target: 3001, published: '3001' }], environment: { NODE_ENV: 'production' } } } }))
+      if (args.includes('--services')) return ok('api\nworker\ningest-worker\napi-blue\napi-green\n')
+      if (args.includes('up')) {
+        const named = args.slice(args.indexOf('up') + 1).filter((a) => !a.startsWith('-'))
+        ups.push(named)
+        for (const n of named) running.add(n)
+        return ok()
+      }
+      if (args.includes('stop')) { running.delete(args.at(-1) as string); return ok() }
+      if (args.includes('ps')) {
+        return ok([...running].map((name) => JSON.stringify({ Service: name, State: 'running', Health: options.unhealthy === name ? 'unhealthy' : 'healthy', Publishers: name === 'api' ? [{ PublishedPort: 3001 }] : [] })).join('\n'))
+      }
+      return undefined
+    })
+    const ctx = ctxOf(host, globex({ runtime: { ...(globex().runtime as ComposeRuntime), zeroDowntime: true, drainSeconds: 0 } }))
+    return { ...s, ctx, running, ups }
+  }
+
+  it('the override: two colours extend the upstream service, no port, the socket mounted, the preload in NODE_OPTIONS', async () => {
+    const { host, ctx } = zero()
+    expect(await run(ctx)).toBe(0)
+    const override = host.file(`${DIR}/.basalt/compose.zero.yml`) as string
+    expect(override).toContain('  api-blue:\n    extends: { file: "/srv/globex/docker/compose.prod.yml", service: "api" }\n    ports: !reset []')
+    expect(override).toContain('BASALT_LISTEN_SOCKET: "/run/basalt/globex/blue.sock"')
+    expect(override).toContain('BASALT_LISTEN_PORT: "3001"')
+    expect(override).toContain('- "/run/basalt/globex:/run/basalt/globex"')
+    expect(override).toMatch(/NODE_OPTIONS: "--import=data:text\/javascript,/)
+  })
+
+  it('the others --no-deps, then the colour recreated; the legacy api keeps its port until the proxy is on the socket', async () => {
+    const { host, ctx, ups, running } = zero()
+    expect(await run(ctx)).toBe(0)
+    expect(ups).toEqual([['worker', 'ingest-worker'], ['api-blue']])
+    const colourUp = host.calls.find((c) => c.command === 'docker' && c.args.includes('api-blue') && c.args.includes('up'))!
+    expect(colourUp.args).toEqual(expect.arrayContaining(['-f', `${DIR}/.basalt/compose.zero.yml`, '--no-deps', '--force-recreate']))
+    expect(running.has('api')).toBe(true)
+    expect(host.files.get('/run/basalt/globex/current.sock')).toEqual({ kind: 'symlink', target: 'blue.sock' })
+    expect(host.transcript).toContain('the proxy still targets the TCP port')
+  })
+
+  it('the next release: green while blue serves; blue stops; the legacy api stops once the proxy targets the socket', async () => {
+    const { host, ctx, running } = zero({ current: 'blue', socketVhost: true })
+    expect(await run(ctx)).toBe(0)
+    expect(host.files.get('/run/basalt/globex/current.sock')).toEqual({ kind: 'symlink', target: 'green.sock' })
+    expect(running.has('api-green')).toBe(true)
+    expect(running.has('api-blue')).toBe(false)
+    expect(running.has('api')).toBe(false)
+  })
+
+  it('an unhealthy colour never serves: the link stays, the colour stops', async () => {
+    const { host, ctx, running } = zero({ current: 'blue', socketVhost: true, unhealthy: 'api-green' })
+    expect(await run(ctx)).toBe(1)
+    expect(host.files.get('/run/basalt/globex/current.sock')).toEqual({ kind: 'symlink', target: 'blue.sock' })
+    expect(running.has('api-blue')).toBe(true)
+    expect(running.has('api-green')).toBe(false)
+    expect((await readReleases(ctx)).at(-1)).toMatchObject({ status: 'rolled-back', note: expect.stringContaining('never served') })
+  })
+
+  it('container_name on the upstream service is refused (two colours cannot share it)', async () => {
+    const { host, ctx } = zero()
+    host.handlers.unshift(({ command, args }) => (command === 'docker' && args.includes('config') && args.includes('json') ? ok(JSON.stringify({ services: { api: { container_name: 'globex-api' } } })) : undefined))
+    await expect(run(ctx)).rejects.toMatchObject({ findings: [expect.objectContaining({ id: 'zero-downtime', message: expect.stringContaining('container_name') })] })
+    expect(await readReleases(ctx)).toEqual([])
   })
 })

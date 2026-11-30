@@ -469,6 +469,14 @@ export interface ComposeRuntime {
   attach?: Record<string, string[]>
   /** One-off commands before `up`, with this commit's images (RFC 0007 §4.4). */
   jobs?: ComposeJob[]
+  /**
+   * Zero-downtime releases (RFC 0012 phase 2): the upstream service runs in two
+   * colours (`<service>-blue`/`-green`, from a generated override file) on unix
+   * sockets; the proxy follows the `current.sock` link the deploy moves.
+   */
+  zeroDowntime?: boolean
+  /** How long the previous colour keeps serving what it had after the switch. @default 10 */
+  drainSeconds?: number
 }
 
 export interface ComposeJob {
@@ -668,6 +676,8 @@ export const compose = (options: {
   attach?: Record<string, string[]>
   jobs?: ComposeJob[]
   passEnv?: string[]
+  zeroDowntime?: boolean
+  drainSeconds?: number
 }): ComposeRuntime => ({
   kind: 'compose',
   file: options.file,
@@ -676,6 +686,8 @@ export const compose = (options: {
   env: options.env ?? {},
   keepImages: options.keepImages ?? 3,
   ...(options.attach ? { attach: options.attach } : {}),
+  ...(options.zeroDowntime === undefined ? {} : { zeroDowntime: options.zeroDowntime }),
+  ...(options.drainSeconds === undefined ? {} : { drainSeconds: options.drainSeconds }),
   ...(options.jobs ? { jobs: options.jobs } : {}),
   ...(options.passEnv ? { passEnv: options.passEnv } : {}),
 })
@@ -899,7 +911,7 @@ export function validateConfig<E extends object = EnvShape>(typed: DeployConfig<
     for (const key of ['accessKey', 'secretKey'] as const) if (!KEY.test(String(offsite[key]))) problems.push(`backup.offsite.${key} names a key of deploy.env, never the value itself`)
   }
   problems.push(...policyProblems(config.policy))
-  if (config.runtime.kind === 'pm2' && config.runtime.zeroDowntime) {
+  if (config.runtime.zeroDowntime) {
     if (config.proxy?.kind !== 'apache' && config.proxy?.kind !== 'caddy') problems.push('runtime.zeroDowntime needs a proxy (apache() or caddy()): the proxy follows the socket link the deploy moves')
     if (config.proxy?.kind === 'caddy' && config.proxy.onDemandTls) problems.push("runtime.zeroDowntime with caddy({ onDemandTls }) is not supported yet: Caddy's ask endpoint needs the TCP port (RFC 0012 §3)")
     const drain = config.runtime.drainSeconds

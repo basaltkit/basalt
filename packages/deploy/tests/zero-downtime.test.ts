@@ -177,18 +177,18 @@ describe('install, once a release listens on the socket', () => {
 })
 
 describe('the preload, for real', () => {
-  it('turns listen(PORT) into the colour socket (0660), and points current.sock at it when missing', async () => {
+  it('turns listen(PORT) into the colour socket (0666, inside the 2750 directory), and points current.sock at it when missing', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'bz-'))
     const app = join(dir, 'app.mjs')
     await writeFile(app, "import http from 'node:http'\nhttp.createServer((q, r) => r.end('ok ' + q.url)).listen(Number(process.env.PORT), '127.0.0.1', () => console.log('listening'))\n")
-    const child = spawn(process.execPath, [app], { env: { PATH: process.env['PATH'] ?? '', pm_id: '0', PORT: '39113', BASALT_LISTEN_SOCKET: join(dir, 'blue.sock'), BASALT_LISTEN_PORT: '39113', NODE_OPTIONS: LISTEN_PRELOAD }, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [app], { env: { PATH: process.env['PATH'] ?? '', PORT: '39113', BASALT_LISTEN_SOCKET: join(dir, 'blue.sock'), BASALT_LISTEN_PORT: '39113', NODE_OPTIONS: LISTEN_PRELOAD }, stdio: ['ignore', 'pipe', 'pipe'] })
     try {
       await new Promise<void>((resolve, reject) => {
         child.stdout.on('data', (d: Buffer) => { if (d.toString().includes('listening')) resolve() })
         child.on('exit', (code) => reject(new Error(`exited ${code}`)))
         setTimeout(() => reject(new Error('no listen')), 5000)
       })
-      expect((await stat(join(dir, 'blue.sock'))).mode & 0o777).toBe(0o660)
+      expect((await stat(join(dir, 'blue.sock'))).mode & 0o777).toBe(0o666)
       expect(await readlink(join(dir, 'current.sock'))).toBe('blue.sock')
       const body = await new Promise<string>((resolve, reject) => {
         request({ socketPath: join(dir, 'current.sock'), path: '/health' }, (res) => {

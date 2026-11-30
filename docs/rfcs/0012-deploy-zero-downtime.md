@@ -1,6 +1,6 @@
 # RFC 0012 — `basalt-deploy`: zero-downtime releases over a unix socket
 
-- **Status:** Accepted — phase 1 (pm2, Apache, Caddy, install) implemented; phase 2 (compose) to follow
+- **Status:** Accepted — phase 1 (pm2, Apache, Caddy, install) and phase 2 (compose) implemented
 - **Author:** Marcio Zebedeu
 - **Date:** 2026-11-30
 - **Affects:** `@basaltkit/deploy` (runtime release, health, proxy rendering and checks, install)
@@ -41,7 +41,7 @@ Apache / Caddy ──▶ /run/basalt/<app>/current.sock ──symlink──▶ b
   back first — a rollback in one `rename`.
 - **No app change.** The preload the deploy already gives pm2 processes
   (`NODE_OPTIONS`, RFC 0007 `loadEnv`) turns the app's `listen(PORT)` into a
-  `listen('/run/basalt/<app>/<colour>.sock')`, makes the socket `0660`, and,
+  `listen('/run/basalt/<app>/<colour>.sock')`, makes the socket `0666` (its 2750 directory is the gate), and,
   when `current.sock` is missing (after a reboot: `/run` is a tmpfs), points it
   at itself.
 - **Permissions.** Install writes `/etc/tmpfiles.d/basalt-<app>.conf`:
@@ -66,10 +66,28 @@ by hand at step 3; `basalt-deploy vhost` prints them.
 
 ## 3. What it does not do (yet)
 
-- **compose** — phase 2: the upstream service in two colours from a generated
-  override file, the socket directory bind-mounted.
 - `caddy({ onDemandTls })`: Caddy's `ask` endpoint is an HTTP URL, so it needs
   the TCP port; refused with `zeroDowntime` until phase 2.
 - Two releases of the code run side by side for `drainSeconds`. Migrations
   already had to keep the previous release working (`destructive` exists for
   the ones that cannot); nothing new there.
+
+## 4. Phase 2: compose
+
+`compose({ zeroDowntime: true })`. Tested against Docker 29 / Compose 5:
+
+- The deploy writes `<stateDir>/compose.zero.yml`: `<service>-blue` and
+  `<service>-green`, each `extends` the upstream service of the app's file,
+  `ports: !reset []`, `/run/basalt/<app>` bind-mounted, `BASALT_LISTEN_SOCKET`,
+  `BASALT_LISTEN_PORT` (the container port) and `NODE_OPTIONS` with the preload
+  appended to the service's or image's own (`$` escaped for interpolation).
+- The upstream service is **not** disabled: a profile on it breaks every
+  `depends_on` that names it (`depends on undefined service`). It keeps serving
+  the TCP port during the move and is stopped once the proxy targets the socket.
+- A release brings the other services up with `--no-deps` (so no dependency
+  recreates the serving colour), then `up -d --no-deps --force-recreate
+  <service>-<colour>`; `up` of one colour never touches the other.
+- The preload acts wherever `BASALT_LISTEN_SOCKET` is set (no longer only under
+  pm2) and makes the socket `0666`: the container may run as root while the
+  deploy, as the app user, checks the socket.
+- Refused in preflight: `container_name` on the upstream service.

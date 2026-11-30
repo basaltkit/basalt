@@ -405,6 +405,8 @@ Um projeto Docker Compose, com as imagens compiladas para cada commit.
 | `keepImages` | `3` | Releases cujas imagens são guardadas para um rollback sem recompilar |
 | `attach` | — | `{ contentor: [redes] }`: contentores que este projeto não gere, ligados às redes dele antes do `up` |
 | `jobs` | — | Comandos pontuais antes do `up`, com as imagens deste commit; vê abaixo |
+| `zeroDowntime` | `false` | Releases sem corte: o serviço upstream em duas cores em sockets unix; vê [Releases sem corte](/pt/guide/deploy#zero-downtime) (0.13.0) |
+| `drainSeconds` | `10` | Com `zeroDowntime`: quanto tempo a cor anterior continua a servir depois da troca, 0–300 |
 
 Um **job** é `{ service, command?, once? }`. Corre como
 `docker compose run --rm --no-deps <service> [command]`. O

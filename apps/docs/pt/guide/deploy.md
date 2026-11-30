@@ -406,7 +406,7 @@ em `--json`.
 
 ### Releases sem corte {#zero-downtime}
 
-Com `pm2({ zeroDowntime: true })` (0.13.0, [RFC 0012](https://github.com/basaltkit/basalt/blob/main/docs/rfcs/0012-deploy-zero-downtime.md)),
+Com `pm2({ zeroDowntime: true })` ou `compose({ zeroDowntime: true })` (0.13.0, [RFC 0012](https://github.com/basaltkit/basalt/blob/main/docs/rfcs/0012-deploy-zero-downtime.md)),
 uma release nunca deixa um corte, e uma release que falha o health check nunca
 serve um pedido.
 
@@ -433,8 +433,18 @@ Passar uma app existente leva três passos, sem corte:
    seguinte remove o processo antigo.
 
 Com `apache({ managed: false })`, muda tu as linhas `ProxyPass` no passo 3; o
-`basalt-deploy vhost` mostra-as. Ainda não suportado: `compose()` e
-`caddy({ onDemandTls })`.
+`basalt-deploy vhost` mostra-as. Ainda não suportado: `caddy({ onDemandTls })`.
+
+Com `compose()`, o deploy escreve `<state dir>/compose.zero.yml`. Aí,
+`<serviço>-blue` e `<serviço>-green` estendem o serviço upstream do teu ficheiro:
+não publicam porta, montam `/run/basalt/<app>`, e recebem o preload no
+`NODE_OPTIONS` (depois do que a imagem já define). Os outros serviços arrancam
+com `--no-deps`, por isso nada recria a cor que está a servir. O teu serviço
+upstream fica como está: mantém a porta TCP durante a passagem, e pára quando o
+proxy aponta para o socket. O serviço upstream não pode definir
+`container_name`, e o seu processo tem de conseguir criar o socket em
+`/run/basalt/<app>`: corre-o como root no Docker rootless, ou como um
+utilizador que possa escrever aí.
 
 ### `rollback` e holds {#rollback}
 

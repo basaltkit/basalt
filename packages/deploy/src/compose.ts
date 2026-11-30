@@ -2,6 +2,8 @@ import { join } from 'node:path'
 import { ONCE_GLOB, type ComposeRuntime } from './config.js'
 import { DeployError, type DeployContext, type Finding } from './context.js'
 import { listeners } from './ports.js'
+import { LISTEN_PRELOAD } from './pm2.js'
+import { socketDir, socketPath, zeroDowntime, type Colour } from './zero.js'
 
 /**
  * The Docker Compose runtime (RFC 0006 §13.2): images built once per commit
@@ -34,7 +36,14 @@ export function composeEnv(ctx: DeployContext, sha: string): Record<string, stri
   return env
 }
 
+/** Zero-downtime: the generated override that adds the two colours of the upstream service (RFC 0012 phase 2). */
+export const zeroOverridePath = (ctx: DeployContext) => join(ctx.stateDir, 'compose.zero.yml')
+export const colourService = (ctx: DeployContext, colour: Colour) => `${composeOf(ctx).upstream.service}-${colour}`
+
 const composeArgs = (ctx: DeployContext, ...args: string[]) =>
+  ['compose', '-p', ctx.config.app, '-f', join(ctx.dir, composeOf(ctx).file), ...(zeroDowntime(ctx) ? ['-f', zeroOverridePath(ctx)] : []), ...args]
+/** The app's own file only: what the override is generated from. */
+const baseArgs = (ctx: DeployContext, ...args: string[]) =>
   ['compose', '-p', ctx.config.app, '-f', join(ctx.dir, composeOf(ctx).file), ...args]
 
 interface ServiceState { service: string; state: string; health: string; publishers: number[] }
@@ -232,13 +241,14 @@ export async function composeRelease(ctx: DeployContext, sha: string): Promise<s
  * declares none), and no service of the project restarting — the ingest
  * worker once crash-looped through a whole deploy unnoticed.
  */
-export async function composeHealthy(ctx: DeployContext, sha: string): Promise<{ ok: true } | { ok: false; why: string }> {
+export async function composeHealthy(ctx: DeployContext, sha: string, upstreamService?: string): Promise<{ ok: true } | { ok: false; why: string }> {
   const rt = composeOf(ctx)
+  const upstreamName = upstreamService ?? rt.upstream.service
   const deadline = ctx.host.now().getTime() + (ctx.config.health?.timeoutSeconds ?? 240) * 1000
   let last = 'no container'
   do {
     const services = await composeServices(ctx, sha) ?? []
-    const upstream = services.filter((s) => s.service === rt.upstream.service)
+    const upstream = services.filter((s) => s.service === upstreamName)
     const restarting = [...new Set(services.filter((s) => s.state === 'restarting').map((s) => s.service))]
     if (restarting.length > 0) return { ok: false, why: `restarting: ${restarting.join(', ')}` }
     const ready = upstream.length > 0 && upstream.every((s) => s.state === 'running' && (s.health === '' || s.health === 'healthy'))
@@ -246,7 +256,7 @@ export async function composeHealthy(ctx: DeployContext, sha: string): Promise<{
     last = upstream.length === 0 ? 'no container' : upstream.map((s) => s.health || s.state).join(', ')
     await ctx.host.sleep(5000)
   } while (ctx.host.now().getTime() < deadline)
-  return { ok: false, why: `${rt.upstream.service}: ${last} after ${ctx.config.health?.timeoutSeconds ?? 240}s` }
+  return { ok: false, why: `${upstreamName}: ${last} after ${ctx.config.health?.timeoutSeconds ?? 240}s` }
 }
 
 /** Removes `<tag>:<sha>` of the configured images for commits outside `keep`. Nothing else. */
@@ -286,4 +296,106 @@ export async function composeStatus(ctx: DeployContext, sha: string): Promise<st
   if (services === undefined) return [`compose project ${ctx.config.app}: docker compose is not available`]
   if (services.length === 0) return [`compose project ${ctx.config.app}: no containers`]
   return services.map((s) => `${s.service}: ${s.state}${s.health ? ` (${s.health})` : ''}`)
+}
+
+// ── zero-downtime (RFC 0012 phase 2) ──────────────────────────────────────
+
+const yaml = (value: string) => JSON.stringify(value)
+
+/**
+ * Write `<stateDir>/compose.zero.yml`: `<service>-blue` and `<service>-green`,
+ * each `extends` the upstream service of the app's own file, with no published
+ * port (`!reset []`), the socket directory mounted, and the preload that turns
+ * its `listen(PORT)` into a listen on the colour's socket. The upstream
+ * service itself is left as it is: it keeps serving the TCP port until the
+ * proxy targets the socket, and anything that `depends_on` it stays valid.
+ */
+export async function writeZeroOverride(ctx: DeployContext, sha: string): Promise<void> {
+  const rt = composeOf(ctx)
+  const read = await ctx.host.exec('docker', baseArgs(ctx, 'config', '--format', 'json'), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
+  if (read.code !== 0) throw new DeployError(`docker compose config failed: ${read.stderr.trim().split('\n')[0] ?? ''}`)
+  const service = ((JSON.parse(read.stdout) as { services?: Record<string, Record<string, unknown>> }).services ?? {})[rt.upstream.service]
+  if (!service) throw new DeployError(`zeroDowntime: no service "${rt.upstream.service}" in ${rt.file}`)
+  if (service['container_name']) throw new DeployError(`zeroDowntime: ${rt.upstream.service} sets container_name — two colours cannot share one name; remove it`)
+  const ports = (Array.isArray(service['ports']) ? service['ports'] : []) as Array<{ target?: number; published?: string | number }>
+  const target = ports.find((p) => Number(p.published) === rt.upstream.port)?.target ?? rt.upstream.port
+  // NODE_OPTIONS the service or its image already sets is kept, the preload appended.
+  const env = (service['environment'] ?? {}) as Record<string, string | null>
+  let own = env['NODE_OPTIONS'] ?? undefined
+  if (own === undefined && typeof service['image'] === 'string') {
+    const inspected = await ctx.host.exec('docker', ['image', 'inspect', '--format', '{{json .Config.Env}}', service['image']])
+    if (inspected.code === 0) {
+      const found = (JSON.parse(inspected.stdout.trim() || '[]') as string[]).find((e) => e.startsWith('NODE_OPTIONS='))
+      if (found) own = found.slice('NODE_OPTIONS='.length)
+    }
+  }
+  // Compose interpolates `$` in the file: a literal one is `$$`.
+  const options = (own ? `${own} ${LISTEN_PRELOAD}` : LISTEN_PRELOAD).replaceAll('$', '$$$$')
+  const dir = socketDir(ctx.config.app)
+  const colours = (['blue', 'green'] as const).map((colour) => [
+    `  ${colourService(ctx, colour)}:`,
+    `    extends: { file: ${yaml(join(ctx.dir, rt.file))}, service: ${yaml(rt.upstream.service)} }`,
+    '    ports: !reset []',
+    '    environment:',
+    `      BASALT_LISTEN_SOCKET: ${yaml(socketPath(ctx.config.app, colour))}`,
+    `      BASALT_LISTEN_PORT: ${yaml(String(target))}`,
+    `      NODE_OPTIONS: ${yaml(options)}`,
+    '    volumes:',
+    `      - ${yaml(`${dir}:${dir}`)}`,
+  ].join('\n'))
+  const text = `# Written by basalt-deploy for "${ctx.config.app}" (RFC 0012): the two colours of ${rt.upstream.service}. Rewritten on every release.\nservices:\n${colours.join('\n')}\n`
+  await ctx.host.mkdir(ctx.stateDir, 0o700)
+  await ctx.host.writeFile(zeroOverridePath(ctx), text, 0o600)
+}
+
+/**
+ * Start one colour with this commit's images: every other service first
+ * (`--no-deps`, so nothing recreates the colour that serves), then the colour,
+ * recreated even when its image did not change.
+ */
+export async function composeStartColour(ctx: DeployContext, sha: string, colour: Colour): Promise<string> {
+  const rt = composeOf(ctx)
+  for (const image of rt.images) {
+    const ref = `${image.tag}:${short(sha)}`
+    if ((await ctx.host.exec('docker', ['image', 'inspect', ref])).code !== 0) throw new DeployError(`the image ${ref} does not exist — nothing to start`)
+  }
+  await writeZeroOverride(ctx, sha)
+  for (const line of [...await externalVolumes(ctx, sha), ...await attachContainers(ctx, sha), ...await runJobs(ctx, sha)]) ctx.host.out.ok(line)
+  const listed = await ctx.host.exec('docker', composeArgs(ctx, 'config', '--services'), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
+  if (listed.code !== 0) throw new DeployError(`docker compose config --services failed: ${listed.stderr.trim().split('\n')[0] ?? ''}`)
+  const skip = new Set([rt.upstream.service, colourService(ctx, 'blue'), colourService(ctx, 'green')])
+  const others = listed.stdout.split('\n').map((s) => s.trim()).filter((s) => s && !skip.has(s))
+  if (others.length > 0) {
+    const up = await ctx.host.exec('docker', composeArgs(ctx, 'up', '-d', '--no-deps', ...others), { cwd: ctx.dir, env: composeEnv(ctx, sha), stream: true })
+    if (up.code !== 0) throw new DeployError(`docker compose up of ${others.join(', ')} failed (exit ${up.code})`)
+  }
+  const name = colourService(ctx, colour)
+  const up = await ctx.host.exec('docker', composeArgs(ctx, 'up', '-d', '--no-deps', '--force-recreate', name), { cwd: ctx.dir, env: composeEnv(ctx, sha), stream: true })
+  if (up.code !== 0) throw new DeployError(`docker compose up ${name} failed (exit ${up.code})`)
+  return `${name} up on ${short(sha)}, on ${socketPath(ctx.config.app, colour)}${others.length ? `; ${others.join(', ')} up` : ''}`
+}
+
+/** Stop a service of the project (a colour, or the legacy upstream); true when one was running. */
+export async function composeStopService(ctx: DeployContext, service: string): Promise<boolean> {
+  const running = (await composeServices(ctx, '0000000') ?? []).some((s) => s.service === service && s.state === 'running')
+  if (!running) return false
+  const stopped = await ctx.host.exec('docker', composeArgs(ctx, 'stop', service), { cwd: ctx.dir, env: composeEnv(ctx, '0000000') })
+  if (stopped.code !== 0) throw new DeployError(`docker compose stop ${service} failed: ${stopped.stderr.trim().split('\n')[0] ?? ''}`)
+  return true
+}
+
+/** Before anything changes: an upstream service two colours can be made of. */
+export async function composeZeroFindings(ctx: DeployContext, sha: string): Promise<Finding[]> {
+  const rt = composeOf(ctx)
+  const read = await ctx.host.exec('docker', baseArgs(ctx, 'config', '--format', 'json'), { cwd: ctx.dir, env: composeEnv(ctx, sha) })
+  if (read.code !== 0) return []
+  let service: Record<string, unknown> | undefined
+  try {
+    service = ((JSON.parse(read.stdout) as { services?: Record<string, Record<string, unknown>> }).services ?? {})[rt.upstream.service]
+  } catch {
+    return []
+  }
+  if (!service) return [{ id: 'zero-downtime', level: 'error', message: `zeroDowntime: no service "${rt.upstream.service}" in ${rt.file}` }]
+  if (service['container_name']) return [{ id: 'zero-downtime', level: 'error', message: `zeroDowntime: ${rt.upstream.service} sets container_name — two colours cannot share one name`, fix: `remove container_name from ${rt.upstream.service} in ${rt.file}` }]
+  return []
 }

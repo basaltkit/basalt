@@ -397,6 +397,8 @@ A Docker Compose project, its images built for each commit.
 | `keepImages` | `3` | Releases whose images are kept for a rollback without a rebuild |
 | `attach` | — | `{ container: [networks] }`: containers this project does not own, connected to its networks before `up` |
 | `jobs` | — | One-off commands before `up`, with this commit's images; see below |
+| `zeroDowntime` | `false` | Releases with no gap: the upstream service in two colours on unix sockets; see [Zero-downtime releases](/guide/deploy#zero-downtime) (0.13.0) |
+| `drainSeconds` | `10` | With `zeroDowntime`: how long the previous colour keeps serving after the switch, 0–300 |
 
 A **job** is `{ service, command?, once? }`. It runs as
 `docker compose run --rm --no-deps <service> [command]`. `once: { exists: '/path/glob' }`
