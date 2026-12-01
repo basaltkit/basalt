@@ -9,6 +9,7 @@ const PATHS = {
   plan: 'M12 15V3M7 8l5-5 5 5M5 21h14',
   history: 'M3 12a9 9 0 1 0 2.6-6.4L3 8M3 3v5h5M12 7v5l3 2',
   delivery: 'M4 20V11M10 20V5M16 20v-6M2 20h20',
+  external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
   fleet: 'M3 5h7v5H3zM14 5h7v5h-7zM3 14h7v5H3zM14 14h7v5h-7z',
   run: 'M4 17l6-5-6-5M12 19h8',
   targets: 'M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01',

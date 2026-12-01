@@ -418,7 +418,9 @@ describe('zero-downtime (RFC 0012 phase 2)', () => {
     expect(colourUp.args).toEqual(expect.arrayContaining(['-f', `${DIR}/.basalt/compose.zero.yml`, '--no-deps', '--force-recreate']))
     expect(running.has('api')).toBe(true)
     expect(host.files.get('/run/basalt/globex/current.sock')).toEqual({ kind: 'symlink', target: 'blue.sock' })
-    expect(host.transcript).toContain('the proxy still targets the TCP port')
+    expect(host.transcript).toContain('the next request reaches api-blue')
+    // Unmanaged vhosts: install never writes them — the message names them and the socket line.
+    expect(host.transcript).toContain('in globex-app.conf and globex-share.conf, point the API at "unix:/run/basalt/globex/current.sock|http://localhost/"')
   })
 
   it('the next release: green while blue serves; blue stops; the legacy api stops once the proxy targets the socket', async () => {

@@ -640,6 +640,58 @@ describe('the server screen (metrics, deploy 0.12+)', () => {
   })
 })
 
+describe('the app, one click away', () => {
+  it('Status opens with the app\'s links; the bar carries the domain; a successful run offers to open it', async () => {
+    const links = { app: 'https://myapp.example.com/', api: 'https://myapp.example.com/api/', health: 'https://myapp.example.com/api/readyz', tenants: 'https://*.myapp.example.com/' }
+    routes['status'] = () => json(reply(status({ links } as never)))
+    await start()
+    await until(() => has('Application'))
+    const open = [...main().querySelectorAll('a')].find((a) => a.textContent?.includes('Open the app')) as HTMLAnchorElement
+    expect(open.href).toBe('https://myapp.example.com/')
+    expect(open.rel).toBe('noopener noreferrer')
+    expect(has('myapp.example.com/api/readyz')).toBe(true)
+    expect(has('*.myapp.example.com')).toBe(true)
+    expect([...document.getElementById('target-bar')!.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toContain('https://myapp.example.com/')
+  })
+
+  it('a status whose links are unsafe shows no link at all', async () => {
+    routes['status'] = () => json(reply(status({ links: { app: 'javascript:alert(1)', health: 'javascript:x' } } as never)))
+    await start()
+    await until(() => has('Current release'))
+    expect(has('Application')).toBe(false)
+    expect([...document.querySelectorAll('a')].some((a) => a.getAttribute('href')?.startsWith('javascript'))).toBe(false)
+  })
+})
+
+describe('the run log follows its newest line', () => {
+  it('at the bottom it follows; scrolled up it waits, with a way back', async () => {
+    routes['attach'] = () => new Response(`${JSON.stringify({ kind: 'state', state: 'connecting' })}\n`)
+    await start()
+    app.watch(RUN, 'run')
+    await until(() => document.querySelector('ol.log') !== null)
+    const log = document.querySelector('ol.log') as HTMLOListElement
+    const jump = document.querySelector('.log-jump') as HTMLButtonElement
+    const view = (app as unknown as { run: { line: (level: string, text: string) => void } }).run
+    // jsdom has no layout: give the log a size, and say where it is scrolled to.
+    Object.defineProperty(log, 'clientHeight', { configurable: true, value: 200 })
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => 60 * log.childElementCount + 200 })
+    view.line('info', 'one')
+    expect(log.scrollTop).toBe(log.scrollHeight)
+    expect(jump.hidden).toBe(true)
+    // The operator scrolls up to read.
+    log.scrollTop = 0
+    log.dispatchEvent(new Event('scroll'))
+    view.line('info', 'two')
+    expect(log.scrollTop).toBe(0)
+    expect(jump.hidden).toBe(false)
+    jump.click()
+    expect(log.scrollTop).toBe(log.scrollHeight)
+    expect(jump.hidden).toBe(true)
+    view.line('info', 'three')
+    expect(log.scrollTop).toBe(log.scrollHeight)
+  })
+})
+
 describe('fleet', () => {
   const runView = (state: string, targets: Array<[string, string]>) => ({ id: 'abcdef012345', fleet: 'prod', startedAt: '2026-11-30T12:00:00Z', state, batch: 1, targets: targets.map(([name, s]) => ({ name, state: s })) })
 

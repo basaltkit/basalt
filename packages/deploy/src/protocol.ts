@@ -295,6 +295,20 @@ export interface StatusResult {
   /** Where a run fetches from (0.9.0+): which app a target really is. */
   source?: Source
   process: { kind: 'pm2'; name: string; status?: string; pid?: number; running: boolean } | { kind: 'compose'; lines: string[] }
+  /** Where the app answers (0.13.5+): with a proxy only — without one there is no public address. */
+  links?: AppLinks
+}
+
+/** The app's public addresses, from the config: what the UI links to. */
+export interface AppLinks {
+  /** `https://<domain>/`. */
+  app: string
+  /** `https://<domain><apiPrefix>/`, when the API has a prefix. */
+  api?: string
+  /** The health check through the proxy. */
+  health: string
+  /** `tenants: 'subdomain'`: the pattern, not a link (`https://*.<domain>/`). */
+  tenants?: string
 }
 
 export interface CheckResult {

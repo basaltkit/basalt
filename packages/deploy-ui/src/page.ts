@@ -494,6 +494,17 @@ dialog.is-danger .dialog-icon { background: var(--err-soft); color: var(--err); 
 .log li.warn { color: var(--term-warn); background: var(--term-warn-bg); box-shadow: inset 2px 0 0 var(--term-warn); }
 .log li.error { color: var(--term-err); background: var(--term-err-bg); box-shadow: inset 2px 0 0 var(--term-err); }
 .log li.ok { color: var(--term-ok); }
+.console { position: relative; }
+.ext-link, .ctx-link { color: var(--accent); text-decoration: none; display: inline-flex; align-items: center; gap: 4px; overflow-wrap: anywhere; }
+.ext-link:hover, .ctx-link:hover { text-decoration: underline; }
+.ext-link .icon, .ctx-link .icon { width: 13px; height: 13px; }
+.ctx-link { font-family: var(--font-mono); font-size: 12.5px; }
+.app-link { margin: 0; }
+.app-link-main { font-size: 20px; font-weight: 600; color: var(--text); text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+.app-link-main:hover { color: var(--accent); }
+a.button { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+.log-jump { position: absolute; right: var(--sp-4); bottom: var(--sp-3); padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text); font-size: 12.5px; box-shadow: 0 2px 8px rgb(0 0 0 / 0.35); cursor: pointer; }
+.log-jump:hover { background: var(--surface-3); }
 .log:empty::after { content: "No output yet."; display: block; padding: 0 var(--sp-4); color: var(--term-muted); }
 
 @keyframes spin { to { transform: rotate(360deg); } }
