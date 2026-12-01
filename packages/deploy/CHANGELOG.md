@@ -1,5 +1,11 @@
 # @basaltkit/deploy
 
+## 0.13.4
+
+### Patch Changes
+
+- 389e98a: A run from a terminal logs like a run from the UI: a tool's streamed output (a build, `compose up`) reaches the run log too, line by line, and is shown on the terminal as it comes; and the app's name is never redacted, even when a `.env` key holds it (an S3 access key that defaulted to it hid every "mukanda" in the log), as `--json` already did.
+
 ## 0.13.3
 
 ### Patch Changes
