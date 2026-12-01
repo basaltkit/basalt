@@ -1,5 +1,6 @@
 import type { CancelResult, DeployEvent, StepId } from '@basaltkit/deploy/protocol'
 import type { App } from './app.js'
+import { external, safeUrl, shown } from './links.js'
 import { ApiError } from './api.js'
 import { confirmDialog } from './dialog.js'
 import { append, button, el, quiet, replace } from './dom.js'
@@ -40,6 +41,9 @@ export class RunView {
   private readonly diagnostics: HTMLElement
   private dropped = 0
   private cancels = 0
+  /** At the bottom: new lines keep it there. Scrolled up to read: left alone, with a way back. */
+  private follow = true
+  private readonly jump: HTMLButtonElement
   private exitCode: number | undefined
   private failed: { code?: string; reason?: string; hint?: string } | undefined
   private lastError: DeployEvent | undefined
@@ -49,6 +53,12 @@ export class RunView {
     this.steps = el('ol', { class: 'steps', aria: { label: t('run.steps') } })
     this.findings = el('ul', { class: 'findings', aria: { label: t('run.findings') } })
     this.log = el('ol', { class: 'log', aria: { label: t('run.log') } })
+    this.jump = el('button', { type: 'button', class: 'log-jump', hidden: true, on: { click: () => this.toLatest() } }, `↓ ${t('run.latest')}`) as HTMLButtonElement
+    // Within a few pixels of the bottom counts as there: a line that wraps must not stop the follow.
+    this.log.addEventListener('scroll', () => {
+      this.follow = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 32
+      if (this.follow) this.jump.hidden = true
+    })
     this.outcome = el('div', { class: 'run-outcome' })
     this.actions = el('div', { class: 'page-actions' })
     this.diagnostics = el('pre', { class: 'diagnostics', hidden: true })
@@ -65,7 +75,8 @@ export class RunView {
         el('div', { class: 'card' }, el('div', { class: 'card-head' }, el('h3', {}, t('run.steps'))), el('div', { class: 'card-body' }, this.steps)),
         el('div', { class: 'console' },
           el('div', { class: 'console-head' }, el('h3', {}, icon('terminal'), t('run.log')), el('span', { class: 'console-meta' }, target.name)),
-          this.log)),
+          this.log,
+          this.jump)),
       this.findingsCard,
       this.diagnostics)
     this.renderActions()
@@ -227,6 +238,15 @@ export class RunView {
     const time = /T(\d\d:\d\d:\d\d)/.exec(clean(ts))?.[1]
     if (time) node.dataset['ts'] = time
     this.log.append(node)
+    if (this.follow) this.log.scrollTop = this.log.scrollHeight
+    else this.jump.hidden = false
+  }
+
+  /** Back to the newest line, and follow again. */
+  private toLatest(): void {
+    this.follow = true
+    this.jump.hidden = true
+    this.log.scrollTop = this.log.scrollHeight
   }
 
   private note(textValue: string): void {
@@ -331,7 +351,7 @@ function resultBanner(command: string, data: unknown, previewed?: string): HTMLE
   const d = (data ?? {}) as Record<string, unknown>
   if (command === 'run') {
     return banner(d['status'] === 'ok' ? 'ok' : 'err', t('run.release', { sha: clean(d['sha']).slice(0, 12), status: stepStatus(clean(d['status'])) }), [
-      d['url'] ? `${clean(d['url'])}` : '',
+      safeUrl(d['url']) ? external(safeUrl(d['url']) as string, t('run.openApp', { url: shown(safeUrl(d['url']) as string) }), 'button primary') : d['url'] ? clean(d['url']) : '',
       Array.isArray(d['migrations']) && d['migrations'].length > 0 ? t('run.migrations', { list: d['migrations'].map(clean).join(', ') }) : '',
       d['note'] ? clean(d['note']) : '',
     ])

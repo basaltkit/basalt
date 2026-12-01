@@ -626,6 +626,13 @@ O **Status** mostra o que corre agora no servidor: a release atual, o
 processo, o lock e a última execução. Carrega uma vez quando escolhes um target.
 Escolhe **Refresh** para o carregar de novo; a interface não faz polling.
 
+Atrás de um proxy (deploy 0.13.5), o Status abre com um cartão **Application**: o
+endereço da app como link, **Open the app**, e a API, o health check e o padrão
+dos tenants. A barra de cima mostra o domínio como link em todos os ecrãs, e uma
+execução bem-sucedida acaba com um botão que abre a app. Os links abrem num
+separador novo; a interface só transforma em link endereços `https://` com um
+nome de host simples.
+
 ![A página Status do staging, com a origem git.example.com/acme/app (main) na barra de cima: release atual b7e4c19d2a0f (saudável, deploy por alice via ui, migração 20261010_add_invoices), processo pm2 acme-api a correr, lock livre, última execução com saída 0](/guide/deploy/ui-status.png)
 
 A barra no topo mostra sempre onde estás: o target, o seu destino SSH e
@@ -764,7 +771,9 @@ nada e mostra os novos valores.
 
 A página da execução mostra os passos com os respetivos tempos e o log ao vivo.
 O output do build e das migrações vem marcado com a origem (`[pnpm]`,
-`[prisma]`, `[vite]`):
+`[prisma]`, `[vite]`). O log segue a linha mais recente enquanto estás no fundo;
+se subires para ler, fica onde está, com **↓ Latest lines** para voltar e seguir
+de novo:
 
 ![Uma execução ao vivo no passo backup: lock, preflight, fetch, env, infra, build e validate concluídos com tempos; o log mostra o fetch b7e4c19 → e31d0a7, o output do build e o pg_dump para /var/lib/basalt/acme/backups, e um aviso C8 aparece em Findings](/guide/deploy/ui-run-live.png)
 

@@ -399,6 +399,13 @@ const en = defineMessages({
 
   // ── run ──
   'run.steps': 'Steps',
+  'run.latest': 'Latest lines',
+  'run.openApp': 'Open {url}',
+  'status.application': 'Application',
+  'status.open': 'Open the app',
+  'status.api': 'API',
+  'status.health': 'Health check',
+  'status.tenants': 'Tenants',
   'run.log': 'Log',
   'run.findings': 'Findings',
   'run.resuming': '(resuming from event {seq}: earlier events were shown before; "Show from the start" replays them)',
@@ -872,6 +879,13 @@ const pt: Record<MessageKey, MessageValue> = {
   'release.failed': 'falhou',
 
   'run.steps': 'Passos',
+  'run.latest': 'Últimas linhas',
+  'run.openApp': 'Abrir {url}',
+  'status.application': 'Aplicação',
+  'status.open': 'Abrir a app',
+  'status.api': 'API',
+  'status.health': 'Health check',
+  'status.tenants': 'Tenants',
   'run.log': 'Registo',
   'run.findings': 'Verificações',
   'run.resuming': '(a retomar a partir do evento {seq}: os anteriores já foram mostrados; «Mostrar desde o início» repete-os)',

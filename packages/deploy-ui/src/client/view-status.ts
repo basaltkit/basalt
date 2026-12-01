@@ -1,5 +1,6 @@
 import type { StatusResult } from '@basaltkit/deploy/protocol'
 import type { App } from './app.js'
+import { external, shown, validLinks } from './links.js'
 import { button, card, el, emptyState, kv, pageHead, pill, quiet, when, type Child } from './dom.js'
 import { t } from './i18n.js'
 import { icon } from './icons.js'
@@ -27,6 +28,18 @@ export function renderStatus(app: App): HTMLElement {
 function statusPanels(app: App, s: StatusResult): Child[] {
   const current = s.releases.find((r) => r.status === 'ok')
   const panels: Child[] = []
+  // The app itself first: where it answers, one click away (deploy 0.13.5+).
+  const links = validLinks(s.links)
+  if (links) {
+    panels.push(card(t('status.application'), [
+      el('p', { class: 'app-link' }, external(links.app, shown(links.app), 'app-link-main')),
+      kv([
+        links.api ? [t('status.api'), external(links.api)] : null,
+        [t('status.health'), external(links.health)],
+        links.tenants ? [t('status.tenants'), el('span', { class: 'mono' }, shown(links.tenants))] : null,
+      ]),
+    ], { actions: [external(links.app, t('status.open'), 'button primary')] }))
+  }
   if (s.hold) {
     panels.push(banner('warn', t('status.held', { sha: short(s.hold.sha), at: when(s.hold.at), actor: s.hold.actor }), [
       s.hold.note,

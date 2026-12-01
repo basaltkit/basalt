@@ -16,7 +16,7 @@ import { appRoleOf, describeServices, dumpContainer, dumpUrlKey, externalOf, ext
 import { pm2List, pm2Preflight, pm2Release, resolvePort, pm2Retire, pm2StartColour } from './pm2.js'
 import { activeColour, colourName, currentSocket, drainSeconds, listenEnv, other, proxiedSockets, requireSocketDir, socketDirProblem, socketPath, switchTo, zeroDowntime, type Colour } from './zero.js'
 import { approvalFor, approvalsResult, approveRequest, consumeRequest, createRequest, listRequests } from './approval.js'
-import type { ApprovalRequest } from './protocol.js'
+import type { AppLinks, ApprovalRequest } from './protocol.js'
 import { appendAudit, sshKeyFingerprint } from './audit-log.js'
 import { applyOverride, checkOverride, commitFindings, confirmDeploy, timeFindings } from './policy.js'
 import { notifyQuietly, releasePayload } from './notify.js'
@@ -993,7 +993,7 @@ async function zeroStart(ctx: DeployContext, values: Map<string, string>, port: 
 async function zeroSwitch(ctx: DeployContext, cut: Cutover): Promise<void> {
   await switchTo(ctx, cut.to)
   cut.switched = true
-  ctx.host.out.ok(`${currentSocket(ctx.config.app)} → ${cut.to}.sock: the next request reaches ${colourName(ctx, cut.to)}`)
+  ctx.host.out.ok(`${currentSocket(ctx.config.app)} → ${cut.to}.sock: the next request reaches ${colourLabel(ctx, cut.to)}`)
 }
 
 /** Back as before: the link on the old colour, the new one stopped. */
@@ -1028,7 +1028,12 @@ async function zeroFinish(ctx: DeployContext, cut: Cutover): Promise<void> {
     const retired = isCompose(ctx) ? await composeStopService(ctx, legacy) : await pm2Retire(ctx, legacy, 'delete')
     if (retired) ctx.host.out.ok(`${legacy} ${isCompose(ctx) ? 'stopped' : 'deleted'}: the proxy now targets ${currentSocket(ctx.config.app)}`)
   } else {
-    ctx.host.out.warn(`the proxy still targets the TCP port (served by ${legacy}): to move it to ${currentSocket(ctx.config.app)}, run install-plan, then the root command it prints (RFC 0012 §2)`)
+    const proxy = ctx.config.proxy
+    const unmanaged = proxy?.kind === 'apache' && proxy.managed === false
+    ctx.host.out.warn(unmanaged
+      // install never writes an unmanaged vhost: the operator moves its ProxyPass lines.
+      ? `the proxy still targets the TCP port (served by ${legacy}): in ${(proxy.vhosts ?? []).join(' and ') || 'your vhosts'}, point the API at "unix:${currentSocket(ctx.config.app)}|http://localhost/" (basalt-deploy vhost prints the lines), then apachectl configtest and reload (RFC 0012 §2)`
+      : `the proxy still targets the TCP port (served by ${legacy}): to move it to ${currentSocket(ctx.config.app)}, run install-plan, then the root command it prints (RFC 0012 §2)`)
   }
 }
 
@@ -1170,6 +1175,7 @@ export async function status(ctx: DeployContext): Promise<number> {
       process: running,
       source,
       ...await subjectsOf(ctx, releases),
+      ...linksOf(ctx.config),
     })
   }
   return 0
@@ -1302,4 +1308,23 @@ async function planApproval(ctx: DeployContext, commits: Commits): Promise<{ req
   const result = approvalsResult(ctx, (await listRequests(ctx)).filter((r) => r.sha === sha))
   const request = result.requests.find((r) => r.state === 'approved') ?? result.requests.find((r) => r.state === 'pending')
   return { required: true, sha, ...(request ? { request } : {}) }
+}
+
+/** The app's public addresses (0.13.5): behind apache() or caddy() only — no proxy, no public address. */
+export function appLinks(config: DeployContext['config']): AppLinks | undefined {
+  const proxy = config.proxy
+  if (proxy?.kind !== 'apache' && proxy?.kind !== 'caddy') return undefined
+  const base = `https://${config.domain}`
+  const prefix = proxy.apiPrefix.replace(/\/$/, '')
+  return {
+    app: `${base}/`,
+    ...(prefix ? { api: `${base}${prefix}/` } : {}),
+    health: `${base}${prefix}${config.health?.path ?? '/health'}`,
+    ...(config.tenants === 'subdomain' ? { tenants: `https://*.${config.domain}/` } : {}),
+  }
+}
+
+const linksOf = (config: DeployContext['config']): { links?: AppLinks } => {
+  const links = appLinks(config)
+  return links ? { links } : {}
 }

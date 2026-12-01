@@ -609,6 +609,12 @@ sudo apt-get install -y nodejs
 process, the lock and the last run. It loads once when you choose a target.
 Choose **Refresh** to load it again; the UI does not poll.
 
+Behind a proxy (deploy 0.13.5), Status opens with an **Application** card: the
+app's address as a link, **Open the app**, and the API, the health check and the
+tenants' pattern. The top bar carries the domain as a link on every screen, and
+a successful run ends with a button that opens the app. Links open in a new tab;
+the UI only turns `https://` addresses with a plain host name into links.
+
 ![The Status page for staging, with the source git.example.com/acme/app (main) in the top bar: current release b7e4c19d2a0f (healthy, deployed by alice via ui, migration 20261010_add_invoices), process pm2 acme-api running, lock free, last run exit 0](/guide/deploy/ui-status.png)
 
 The bar at the top always shows where you are: the target, its SSH destination
@@ -739,7 +745,9 @@ shows the new values.
 ### The live run {#live-run}
 
 The run page shows the steps with their timings and the live log. Build and
-migration output is tagged with its source (`[pnpm]`, `[prisma]`, `[vite]`):
+migration output is tagged with its source (`[pnpm]`, `[prisma]`, `[vite]`).
+The log follows its newest line while you are at the bottom; scroll up to read
+and it stays put, with **↓ Latest lines** to go back and follow again:
 
 ![A live run at the backup step: lock, preflight, fetch, env, infra, build and validate done with timings; the log shows the fetch b7e4c19 → e31d0a7, the build output and the pg_dump to /var/lib/basalt/acme/backups, and a C8 warning sits under Findings](/guide/deploy/ui-run-live.png)
 

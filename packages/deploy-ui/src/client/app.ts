@@ -11,6 +11,7 @@ import { renderPlan } from './view-plan.js'
 import { RunView } from './view-run.js'
 import { renderServer } from './view-server.js'
 import { renderDelivery } from './view-delivery.js'
+import { external, shown, validLinks } from './links.js'
 import { renderFleet, type FleetRunView } from './view-fleet.js'
 import { renderStatus } from './view-status.js'
 import { renderTargets } from './view-targets.js'
@@ -262,6 +263,7 @@ export class App {
     if (!target) return this.clearBar()
     const status = this.status
     const source = validSource(status?.source)
+    const links = validLinks(status?.links)
     const sep = () => el('span', { class: 'ctx-sep', aria: { hidden: 'true' } }, ' · ')
     const item = (name: IconName, value: string, label?: string, extra = ''): Child[] => [sep(),
       el('span', { class: `ctx-item${extra}` }, icon(name), label ? el('span', { class: 'ctx-label' }, label) : null, label ? ' ' : null, el('span', { class: 'ctx-val' }, value))]
@@ -273,7 +275,9 @@ export class App {
       ...item('folder', target.dir),
       ...(this.hello ? [...item('server', this.hello.host, t('ctx.host')), ...item('tag', this.hello.version, t('ctx.deploy'), behind(this.hello.version) ? ' is-behind' : '')] : []),
       ...(status ? item('app', status.app, t('ctx.app')) : []),
-      ...(source ? item('branch', sourceText(source), t('ctx.source')) : []))
+      ...(source ? item('branch', sourceText(source), t('ctx.source')) : []),
+      // The app itself, one click away (deploy 0.13.5+).
+      ...(links ? [sep(), el('span', { class: 'ctx-item' }, icon('globe'), external(links.app, shown(links.app), 'ctx-link'))] : []))
   }
 
   private clearBar(): void {
