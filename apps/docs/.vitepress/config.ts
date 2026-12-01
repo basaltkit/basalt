@@ -181,6 +181,7 @@ export default defineConfig({
               items: [
                 { text: 'Ir para Produção', link: '/pt/guide/production' },
                 { text: 'Deploy para um servidor', link: '/pt/guide/deploy' },
+                { text: 'Operar em produção: os conceitos', link: '/pt/guide/deploy-operations' },
                 { text: 'Interface de deploy (deploy-ui)', link: '/pt/guide/deploy#ui' },
                 { text: 'Referência do deploy.config.ts', link: '/pt/guide/deploy-config' },
                 { text: 'Persistência & stores duráveis', link: '/pt/guide/persistence' },
@@ -326,6 +327,7 @@ export default defineConfig({
           items: [
             { text: 'Going to Production', link: '/guide/production' },
             { text: 'Deploying to a server', link: '/guide/deploy' },
+            { text: 'Production operations: the concepts', link: '/guide/deploy-operations' },
             { text: 'The deploy UI (deploy-ui)', link: '/guide/deploy#ui' },
             { text: 'deploy.config.ts reference', link: '/guide/deploy-config' },
             { text: 'Persistence & durable stores', link: '/guide/persistence' },
