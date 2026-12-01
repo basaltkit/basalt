@@ -15,6 +15,13 @@ deploys do dia a dia: primeiro no terminal, depois na interface.
 
 [[toc]]
 
+::: tip Os conceitos
+[Operar em produção](/pt/guide/deploy-operations) explica as ideias por trás deste
+manual: o que protege uma release, os deploys sem corte, as políticas e as
+aprovações, o registo de auditoria, os backups em que podes confiar, as frotas, e
+o que fazer quando algo corre mal num servidor real.
+:::
+
 ## Como funciona {#how-it-works}
 
 ![Arquitetura: na tua máquina, o browser fala com o basalt-deploy-ui em 127.0.0.1, que lança o ssh do sistema. Por SSH, como utilizador da aplicação, o servidor corre o basalt-deploy a partir do node_modules do checkout: a aplicação, a infraestrutura dedicada e o diretório de estado. Abaixo de uma fronteira de confiança, o root corre apenas a sua própria cópia fixada, para bootstrap e install, e lê o install-plan.json como dados.](/guide/deploy/architecture.svg)
@@ -901,6 +908,20 @@ no log de uma execução:
 | `[C9]` pnpm is not on PATH, ou outra major que não a declarada em `packageManager` | | `corepack enable`. Passa então a correr a versão declarada. |
 | `[C9]` pm2 / docker compose is not available to this user | | `npm i -g pm2` como utilizador da aplicação, depois `pm2 startup`; para o compose, verifica o Docker e o grupo `docker` do utilizador. |
 | `[disk]` … is nearly full / is getting full | Abaixo de 3 GB livres (ou a 95 %) um build falharia a meio; abaixo de 8 GB (ou a 90 %) os próximos deploys podem não caber. | Liberta espaço no servidor: vê o [`metrics`](#metrics) ou o [ecrã Servidor](#ui-server). O `--skip=disk` faz o deploy mesmo assim. |
+
+Achados dos controlos ([conceitos](/pt/guide/deploy-operations)):
+
+| Achado | Significado | Correção |
+|---|---|---|
+| `[policy.window]` outside the deploy window | A `policy.windows` não permite deploys agora. | Faz deploy dentro da janela, ou `--override="<porquê>"` (na interface: o campo do motivo). |
+| `[policy.freeze]` deploys are frozen until … | Está ativo um período de `policy.freeze`. | Espera, ou `--override="<porquê>"`. |
+| `[policy.checks]` / `[policy.signed]` | O commit que chega não está verde no GitHub, ou não está assinado por uma chave permitida. | Corrige o commit; ou `--override="<porquê>"`. |
+| `[policy.confirm]` | A execução precisa do nome da app escrito. | Num terminal, escreve-o; senão `--yes=<app>`. |
+| `[policy.approval]` | Não há um pedido aprovado para este commit. | `basalt-deploy request`, e depois outra pessoa `approve <id>`. O `--override` não ajuda. |
+| `[zero-downtime]` `/run/basalt/<app>` does not exist | O `zeroDowntime` está ligado e o install ainda não criou a pasta dos sockets. | `install-plan`, e depois o comando de root. |
+| `[zero-downtime]` … sets `container_name` | Duas cores não podem partilhar um nome de contentor. | Tira o `container_name` do serviço upstream. |
+| `the proxy still targets the TCP port` (aviso) | A release escuta no socket, o proxy ainda está na porta. | Passa o proxy para o `current.sock` ([passar uma app](/pt/guide/deploy-operations#zero-move)). |
+| `SIGHUP: stopping after this step` num log | O terminal ou a sessão SSH que lançou a execução fechou. | Lança deploys longos pela interface, ou em `tmux` ([acompanhar](/pt/guide/deploy-operations#watching)). |
 
 Um commit retido (`run` recusado com `held`) não é um erro a corrigir: faz
 push de uma correção (o hold termina quando o branch avança), ou usa **Deploy

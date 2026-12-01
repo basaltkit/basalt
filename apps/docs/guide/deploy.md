@@ -14,6 +14,13 @@ first from the terminal, then from the UI.
 
 [[toc]]
 
+::: tip The concepts
+[Production operations](/guide/deploy-operations) explains the ideas behind this
+manual: what protects a release, deploys with no gap, policies and approvals,
+the audit trail, backups you can trust, fleets, and what to do when something goes
+wrong on a real server.
+:::
+
 ## How it works {#how-it-works}
 
 ![Architecture: on your machine, the browser talks to basalt-deploy-ui on 127.0.0.1, which starts your system ssh. Over SSH, as the app user, the server runs basalt-deploy from the checkout's node_modules: the app, the dedicated infra and the state directory. Below a trust boundary, root runs only its own pinned copy, for bootstrap and install, and reads install-plan.json as data.](/guide/deploy/architecture.svg)
@@ -872,6 +879,20 @@ and in a run's log:
 | `[C9]` pnpm is not on PATH, or another major than `packageManager` declares | | `corepack enable`. It then runs the declared version. |
 | `[C9]` pm2 / docker compose is not available to this user | | `npm i -g pm2` as the app user, then `pm2 startup`; for compose, check Docker and the user's `docker` group. |
 | `[disk]` … is nearly full / is getting full | Below 3 GB free (or at 95 %) a build would fail half-way; below 8 GB (or at 90 %) the next deploys may not fit. | Free space on the server: see [`metrics`](#metrics) or the [Server screen](#ui-server). `--skip=disk` deploys anyway. |
+
+Findings of the controls ([concepts](/guide/deploy-operations)):
+
+| Finding | Meaning | Fix |
+|---|---|---|
+| `[policy.window]` outside the deploy window | `policy.windows` allows no deploy now. | Deploy inside the window, or `--override="<why>"` (in the UI: the reason field). |
+| `[policy.freeze]` deploys are frozen until … | A `policy.freeze` period is on. | Wait, or `--override="<why>"`. |
+| `[policy.checks]` / `[policy.signed]` | The incoming commit is not green on GitHub, or not signed by an allowed key. | Fix the commit; or `--override="<why>"`. |
+| `[policy.confirm]` | The run needs the app's name typed. | At a terminal, type it; otherwise `--yes=<app>`. |
+| `[policy.approval]` | No approved request for this commit. | `basalt-deploy request`, then someone else `approve <id>`. `--override` does not help. |
+| `[zero-downtime]` `/run/basalt/<app>` does not exist | `zeroDowntime` is on, and install has not made the socket directory. | `install-plan`, then the root command. |
+| `[zero-downtime]` … sets `container_name` | Two colours cannot share one container name. | Remove `container_name` from the upstream service. |
+| `the proxy still targets the TCP port` (warning) | The release listens on the socket, the proxy still on the port. | Move the proxy to `current.sock` ([moving over](/guide/deploy-operations#zero-move)). |
+| `SIGHUP: stopping after this step` in a run log | The terminal or SSH session that started the run closed. | Start long deploys from the UI, or in `tmux` ([watching](/guide/deploy-operations#watching)). |
 
 A held commit (`run` refused with `held`) is not an error to fix: push a fix (the
 hold ends when the branch moves on), or use **Deploy anyway** (`--unhold`). An
