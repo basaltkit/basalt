@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { processName } from './config.js'
+import { processName, vhostName } from './config.js'
 import { DeployError, type DeployContext } from './context.js'
 
 /**
@@ -83,4 +83,21 @@ export function proxiedSockets(text: string): string[] {
 
 export function requireSocketDir(problem: string | undefined, ctx: DeployContext): void {
   if (problem) throw new DeployError(`zero-downtime: ${problem} — install creates it (/etc/tmpfiles.d/basalt-${ctx.config.app}.conf): run install-plan, then the root command it prints`)
+}
+
+/** The proxy's own files say it targets current.sock. */
+export async function proxyUsesSocket(ctx: DeployContext): Promise<boolean> {
+  const proxy = ctx.config.proxy
+  const files: string[] = []
+  if (proxy?.kind === 'apache') {
+    const root = proxy.root ?? '/etc/apache2'
+    // What Apache serves (sites-enabled), else the file it links to.
+    for (const file of proxy.managed === false ? proxy.vhosts ?? [] : [vhostName(ctx.config) as string]) files.push(join(root, 'sites-enabled', file), join(root, 'sites-available', file))
+  } else if (proxy?.kind === 'caddy') {
+    files.push(join(proxy.root ?? '/etc/caddy', 'sites', `${ctx.config.app}.caddy`))
+  }
+  for (const file of files) {
+    if (proxiedSockets(await ctx.host.readFile(file) ?? '').includes(currentSocket(ctx.config.app))) return true
+  }
+  return false
 }

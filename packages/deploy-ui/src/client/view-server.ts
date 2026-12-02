@@ -1,4 +1,4 @@
-import type { MetricsResult } from '@basaltkit/deploy/protocol'
+import type { EnvironmentInfo, MetricsResult } from '@basaltkit/deploy/protocol'
 import type { App } from './app.js'
 import { card, el, emptyState, kv, pageHead, pill, when, type Child } from './dom.js'
 import { t } from './i18n.js'
@@ -72,6 +72,8 @@ function panels(m: MetricsResult): Child[] {
     ])]))
   }
 
+  if (m.environment) out.push(environmentCard(m.environment))
+
   const docker = m.docker
   if (docker && !docker.ok) out.push(banner('warn', t('server.noDocker'), [docker.reason]))
   if (docker?.ok) {
@@ -99,4 +101,34 @@ function panels(m: MetricsResult): Child[] {
     }))
   }
   return out
+}
+
+/** The Environment card (deploy 0.13.6): what the server runs the app with, as Forge shows it — read on demand. */
+export function environmentCard(e: EnvironmentInfo): HTMLElement {
+  const here = e.domain.resolvesTo.some((a) => e.addresses.includes(a))
+  const mono = (text: string) => el('span', { class: 'mono' }, text)
+  return card(t('server.environment'), [kv([
+    [t('server.envNode'), e.node.execPath
+      ? el('span', {}, t('server.envNodeValue', { version: e.node.version, source: e.node.source, user: e.node.user }),
+        el('br'), mono(e.node.execPath), e.node.engines ? el('span', { class: 'muted' }, ` · ${t('server.envEngines', { engines: e.node.engines })}`) : null)
+      : pill('err', t('server.envNoNode'))],
+    e.packageManager ? [t('server.envPm'), `${e.packageManager.name} ${e.packageManager.version}`] : null,
+    e.pm2 ? [t('server.envPm2'), el('span', {}, e.pm2.version ?? '',
+      ...e.pm2.processes.map((p) => el('span', { class: 'block mono' }, t('server.envPm2Process', { name: p.name, status: p.status, node: p.nodeVersion ?? '?' }))))] : null,
+    e.docker ? [t('server.envDocker'), el('span', {}, `${e.docker.version}${e.docker.compose ? ` · compose ${e.docker.compose}` : ''}`,
+      e.docker.rootless ? el('span', {}, ' ', pill('skip', t('server.envRootless'))) : null,
+      !e.docker.rootless && !e.docker.userInGroup ? el('span', {}, ' ', pill('warn', t('server.envNotInGroup'))) : null)] : null,
+    e.proxy ? [t('server.envProxy'), `${e.proxy.kind}${e.proxy.version ? ` ${e.proxy.version}` : ''}`] : null,
+    e.os ? [t('server.envOs'), [e.os.name, e.os.kernel].filter(Boolean).join(' · ')] : null,
+    e.addresses.length ? [t('server.envAddresses'), mono(e.addresses.join(', '))] : null,
+    e.domain.resolvesTo.length ? [t('server.envResolves', { domain: e.domain.name }), el('span', {}, mono(e.domain.resolvesTo.join(', ')), ' ',
+      here ? pill('ok', t('server.envResolvesHere')) : pill('skip', t('server.envResolvesElsewhere')))] : null,
+    e.zeroDowntime ? [t('server.envZero'), el('span', {},
+      t('server.envZeroValue', { colour: e.zeroDowntime.activeColour ?? t('server.envNoColour'), target: e.zeroDowntime.proxyOnSocket ? t('server.envSocket') : t('server.envPort') }), ' ',
+      e.zeroDowntime.proxyOnSocket ? pill('ok', 'current.sock') : pill('warn', t('server.envPort')))] : null,
+    e.tls ? [t('server.envTls'), el('span', {},
+      t('server.envTlsValue', { date: e.tls.validTo.slice(0, 10), days: t('server.days', { count: e.tls.daysLeft }) }), ' ',
+      !e.tls.trusted ? pill('err', t('server.envUntrusted')) : pill(e.tls.daysLeft < 14 ? 'warn' : 'ok', e.tls.daysLeft < 14 ? `${e.tls.daysLeft}d` : 'TLS'))] : null,
+    [t('server.envDeploy'), e.deployVersion],
+  ])], { foot: [el('p', { class: 'muted' }, t('server.envFoot'))] })
 }

@@ -13,6 +13,7 @@
  * of other applications are theirs.
  */
 import type { DeployContext } from './context.js'
+import { collectEnvironment, environmentLine } from './environment.js'
 import type { Finding, MetricsResult } from './protocol.js'
 
 /** Below either, a deploy stops before the build (`--skip=disk` to go on anyway). */
@@ -178,9 +179,15 @@ export async function metrics(ctx: DeployContext): Promise<number> {
   }
   // C4 makes every image tag start with the app name; the tags are named too, in case.
   const repositories = [ctx.config.app, ...(ctx.config.runtime.kind === 'compose' ? ctx.config.runtime.images.map((i) => i.tag) : [])]
-  const dockerUse = docker ? await dockerUsage(ctx, [...new Set(repositories)]) : undefined
+  const [dockerUse, env] = await Promise.all([
+    docker ? dockerUsage(ctx, [...new Set(repositories)]) : Promise.resolve(undefined),
+    // 0.13.6: the environment, in the same call (no extra SSH round trip for the dashboard).
+    collectEnvironment(ctx),
+  ])
+  findings.push(...env.findings)
 
   host.out.step(`${ctx.config.app} — ${host.hostname()}`)
+  host.out.info(`environment: ${environmentLine(env.environment)}`)
   for (const d of disks) host.out.info(`disk ${d.mount}: ${d.usedPercent}% used, ${gib(d.availBytes)} free of ${gib(d.sizeBytes)} (${d.paths.join(', ')})`)
   if (memory) host.out.info(`memory: ${gib(memory.availableBytes)} available of ${gib(memory.totalBytes)}; swap ${gib(memory.swapFreeBytes)} free of ${gib(memory.swapTotalBytes)}`)
   if (load) host.out.info(`load: ${load.map((l) => l.toFixed(2)).join(' ')}${cpus ? ` on ${cpus} CPU(s)` : ''}`)
@@ -201,6 +208,7 @@ export async function metrics(ctx: DeployContext): Promise<number> {
     ...(load ? { load: { one: load[0], five: load[1], fifteen: load[2], ...(cpus ? { cpus } : {}) } } : {}),
     ...(Number.isFinite(uptime) ? { uptimeSeconds: Math.round(uptime) } : {}),
     ...(dockerUse ? { docker: dockerUse } : {}),
+    environment: env.environment,
     thresholds: { disk: { error: DISK_ERROR, warning: DISK_WARNING } },
     findings,
   })

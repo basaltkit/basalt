@@ -380,6 +380,25 @@ Só nomeia as imagens desta app. As imagens de outras aplicações no mesmo
 servidor aparecem somadas, nunca listadas: apagá-las cabe a essas aplicações.
 O `metrics` nunca apaga nada.
 
+Desde a 0.13.6, a primeira linha diz **com que é que o servidor corre a app**, e
+o `--json` traz isso em `environment`: o `node` do PATH (o que o deploy usa no
+build), o caminho e de onde vem (`nvm`, `system`, `volta`, `fnm`, `asdf`), o
+gestor de pacotes, o pm2 e o Node com que corre cada processo desta app, o
+Docker (rootless, compose, se o utilizador está no grupo `docker`), o proxy, o
+sistema, os endereços do próprio servidor, para onde resolve o domínio, o estado
+do zero-downtime (cor a servir, `current.sock`, se o proxy aponta para ele) e o
+certificado. Tudo na mesma chamada, com umas quantas sondas `--version` locais:
+sem ida extra ao servidor e sem agente. Vem com dois avisos: o pm2 a correr a app
+com outro Node que não o do build (o pm2 guarda o interpretador com que arrancou)
+e o zero-downtime ligado com o proxy ainda no porto TCP. O IP público **não** é
+consultado: isso exigiria perguntar a terceiros.
+
+```console
+    environment: node v24.18.0 (nvm, ubuntu) · pnpm 11.8.0 · pm2 5.4.2 · apache 2.4.58 · Ubuntu 24.04.1 LTS
+```
+
+O `plan` mostra a mesma linha primeiro, antes do que um run faria.
+
 O `plan` e o `run` verificam os mesmos discos antes do build: avisam abaixo de
 8 GB livres ou a partir de 90 % ocupado, e param abaixo de 3 GB livres ou a
 partir de 95 %. Um build que fica sem disco a meio falha com o erro menos
@@ -667,8 +686,11 @@ bloqueado: uma funcionalidade em falta simplesmente não aparece.
 
 O **Server** corre o [`metrics`](#metrics) no servidor: os discos face aos
 limites que um deploy usa, a memória e a swap, a carga e o Docker (imagens, cache
-de build, volumes, as imagens desta app e quais estão a correr). Carrega quando
-abres o ecrã; escolhe **Refresh** para o ler outra vez.
+de build, volumes, as imagens desta app e quais estão a correr) e, desde a
+0.13.6, o cartão **Ambiente**: o Node e de onde vem (nvm ou do sistema), as
+ferramentas, o sistema, os endereços, para onde resolve o domínio (e se é este
+servidor), o zero-downtime e o certificado. Carrega quando abres o ecrã; escolhe
+**Refresh** para o ler outra vez.
 
 A página nunca apaga nada. No Docker, mostra os comandos que libertam espaço
 (`docker builder prune`, e `docker rmi` para as imagens desta app que não estão a

@@ -220,7 +220,7 @@ As the app user, in the checkout (`node node_modules/@basaltkit/deploy/dist/bin.
 | `env` | the `.env` and the containers only |
 | `rollback [--to=<sha>]` | the last healthy release. Code only — the database keeps its migrations. Holds the commit it left. |
 | `status` | where the code comes from (remote, branch, address without credentials), the last releases (who, from where), the process, the deploy lock, a hold |
-| `metrics` | (0.12.0) what the server has left: the disks the deploy writes to (against the thresholds `plan`/`run` use), memory, load, and Docker's space with this app's images. Read-only: no lock, safe while a deploy runs. Never removes anything; other apps' images are summed, never named. |
+| `metrics` | (0.12.0) what the server has left: the disks the deploy writes to (against the thresholds `plan`/`run` use), memory, load, and Docker's space with this app's images. Since 0.13.6 also the **environment**: Node and where it comes from (nvm/system), the package manager, pm2 and each process's Node, Docker, the proxy, the OS, the addresses, what the domain resolves to, zero-downtime and the certificate — in the same call, no public-IP lookup. Read-only: no lock, safe while a deploy runs. Never removes anything; other apps' images are summed, never named. |
 | `request [--note=…]` · `approve <id>` · `approvals` | (0.13.0) two-person approval (`policy.approval`): a request pins the branch's tip, someone else (another SSH key) approves it, the next run deploys exactly that commit once. |
 | `restore-drill [--dump=<file>]` | (0.13.0) restores the newest dump into a scratch database, counts its tables, drops it; under the lock, recorded in the audit log. |
 | `audit [--verify] [--format=csv\|json] [--since=<date>]` | (0.13.0) the audit log: every release and hold, hash-chained, with the SSH key that deployed (`ExposeAuthInfo yes`). `--verify` names the first broken line; `--format` exports to stdout. No lock. |
@@ -390,7 +390,7 @@ node node_modules/@basaltkit/deploy/dist/bin.js cancel 20261013T100000Z-5f2c9a1b
   first signal: when the run was already cancelled once, from any client, it
   is refused (`already-cancelled`) and nothing is signalled. A client that
   asked for the mild cancel never sends the immediate one by surprise.
-- `metrics --json` (0.12.0) reports `disks`, `memory`, `load`, `uptimeSeconds`, `docker` (space by type, containers, this app's images with `inUse`, other images summed) and the `findings` (`disk`, `memory`, `load`), with the disk `thresholds`.
+- `metrics --json` (0.12.0) reports `disks`, `memory`, `load`, `uptimeSeconds`, `docker` (space by type, containers, this app's images with `inUse`, other images summed), `environment` (0.13.6, `EnvironmentInfo`) and the `findings` (`disk`, `memory`, `load`, `environment`), with the disk `thresholds`.
 - `status --json` reports the lock, the active run and the last run, and (0.9.0) `source`: the config's remote and branch, and the remote's address as `host/path`, never with credentials, a query or a local path.
 - `--via=ui` records `via: "ui"` with the release; like `--actor`, it
   attributes, it does not authenticate.

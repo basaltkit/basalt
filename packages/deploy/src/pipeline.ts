@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { diskFindings } from './server-metrics.js'
+import { collectEnvironment, environmentLine } from './environment.js'
 import { apachePreflight } from './apache.js'
 import { caddyPreflight } from './caddy.js'
 import { backupDatabase, backupDir, backupPlaceFindings, restoreCommand, latestDump, offsiteCopy, restoreDrill, verifyDump } from './backup.js'
@@ -14,7 +15,7 @@ import { envValues } from './dotenv.js'
 import { applyInfra, describeInfra, dockerPostgres, maintainServices, planInfra, type InfraPlan } from './infra.js'
 import { appRoleOf, describeServices, dumpContainer, dumpUrlKey, externalOf, externalPostgres, grantTenantSchemas } from './services.js'
 import { pm2List, pm2Preflight, pm2Release, resolvePort, pm2Retire, pm2StartColour } from './pm2.js'
-import { activeColour, colourName, currentSocket, drainSeconds, listenEnv, other, proxiedSockets, requireSocketDir, socketDirProblem, socketPath, switchTo, zeroDowntime, type Colour } from './zero.js'
+import { activeColour, colourName, currentSocket, drainSeconds, listenEnv, other, proxiedSockets, requireSocketDir, socketDirProblem, socketPath, switchTo, zeroDowntime, type Colour, proxyUsesSocket } from './zero.js'
 import { approvalFor, approvalsResult, approveRequest, consumeRequest, createRequest, listRequests } from './approval.js'
 import type { AppLinks, ApprovalRequest } from './protocol.js'
 import { appendAudit, sshKeyFingerprint } from './audit-log.js'
@@ -606,7 +607,8 @@ export async function plan(ctx: DeployContext, options: RunOptions = {}): Promis
   const { env, infra } = await prepareEnv(ctx, checked.port)
   report(ctx.host, infra.findings)
   const { host, config, pm } = ctx
-  const lines = await stepped(ctx, 'plan', async () => planLines(ctx, options, checked, env, infra), 'plan — nothing below has run')
+  const environment = await collectEnvironment(ctx, { light: true }).then((e) => environmentLine(e.environment), () => undefined)
+  const lines = await stepped(ctx, 'plan', async () => planLines(ctx, options, checked, env, infra, environment), 'plan — nothing below has run')
   const commits = await planCommits(ctx, options)
   host.out.info(describeCommits(commits))
   // What the policies would say of the commit a run would bring.
@@ -651,9 +653,11 @@ export function describeCommits(commits: Commits): string {
 }
 
 /** What `plan` prints, one line per thing a run would do. */
-function planLines(ctx: DeployContext, options: RunOptions, checked: Preflight, env: EnvPlan, infra: InfraPlan): string[] {
+function planLines(ctx: DeployContext, options: RunOptions, checked: Preflight, env: EnvPlan, infra: InfraPlan, environment?: string): string[] {
   const { host, config, pm } = ctx
   const lines = [
+    // 0.13.6: what the server runs the app with, before what a run would do.
+    ...(environment ? [`environment: ${environment}`] : []),
     options.skip?.includes('fetch') ? 'fetch: skipped' : ((t) => `fetch: git ${fetchArgs(t).filter((a) => a !== '--quiet').join(' ')} && git merge --ff-only ${t.tracking}`)(gitTarget(ctx)),
     ...describeEnv(env).map((l) => `env: ${l}`),
     ...describeSystem(config.system?.packages ?? [], checked.system).map((l) => `system: ${l}`),
@@ -1037,22 +1041,6 @@ async function zeroFinish(ctx: DeployContext, cut: Cutover): Promise<void> {
   }
 }
 
-/** The proxy's own files say it targets current.sock. */
-export async function proxyUsesSocket(ctx: DeployContext): Promise<boolean> {
-  const proxy = ctx.config.proxy
-  const files: string[] = []
-  if (proxy?.kind === 'apache') {
-    const root = proxy.root ?? '/etc/apache2'
-    // What Apache serves (sites-enabled), else the file it links to.
-    for (const file of proxy.managed === false ? proxy.vhosts ?? [] : [vhostName(ctx.config) as string]) files.push(join(root, 'sites-enabled', file), join(root, 'sites-available', file))
-  } else if (proxy?.kind === 'caddy') {
-    files.push(join(proxy.root ?? '/etc/caddy', 'sites', `${ctx.config.app}.caddy`))
-  }
-  for (const file of files) {
-    if (proxiedSockets(await ctx.host.readFile(file) ?? '').includes(currentSocket(ctx.config.app))) return true
-  }
-  return false
-}
 
 async function rollbackTo(ctx: DeployContext, sha: string, values: Map<string, string>, port: number): Promise<{ ok: true } | { ok: false; why: string }> {
   // Compose: the images of `sha` exist (kept by retention), so the rebuild
@@ -1328,3 +1316,5 @@ const linksOf = (config: DeployContext['config']): { links?: AppLinks } => {
   const links = appLinks(config)
   return links ? { links } : {}
 }
+
+export { proxyUsesSocket } from './zero.js'
