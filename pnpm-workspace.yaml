@@ -90,6 +90,18 @@ minimumReleaseAgeExclude:
 # The zod entry below no longer forces a major — every package now declares
 # zod 4 — but it keeps the whole tree on one copy and one tested version.
 overrides:
+  # GHSA-37g9-w4hg-h9qr (high, 2026-12): ws 8.x below 8.23.0 answers every ping
+  # with a pong without bound, so a peer can exhaust memory. Every copy here is a
+  # dev tool's (docs > wrangler > miniflare; the Prisma 8 harness): same major,
+  # so raising it within 8.x is safe.
+  ws: ^8.23.1
+  # GHSA-25mm-r35j-6hgm, -mhqm-9wj8-w7r4, -jmj2-9c5q-vw73 and the rest of the
+  # 2026-12 node-tar wave (high): symlink/linkpath escapes, PAX header parsing,
+  # extraction deadlocks — all fixed in 8.0.2+ (pinned at 8.0.4: newer ones are younger than the release-age gate; raise it once they are not). The only copy is the Prisma 8
+  # harness's (prisma rc > @prisma/compute-sdk > @vercel/nft > @mapbox/node-pre-gyp,
+  # which asks for ^7): tar 8 keeps the CommonJS entry node-pre-gyp requires.
+  # Dev-only, never in a published package.
+  tar: 8.0.4
   # GHSA-ghv9-86vm-4v8m (critical, 2026-12): cross-spawn below 7.1.0 lets an
   # argument inject a command when it spawns a batch file on Windows. Every copy
   # here is a build tool's (eslint, prisma's CLI through @prisma/dev,
