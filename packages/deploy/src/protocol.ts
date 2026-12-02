@@ -415,9 +415,33 @@ export interface MetricsResult {
       otherImages: { count: number; sizeBytes: number }
     }
     | { ok: false; reason: string }
+  /** What the server runs the app with (0.13.6): Node and where it comes from, the tools, the OS, the addresses, zero-downtime, TLS. */
+  environment?: EnvironmentInfo
   /** What `plan`/`run` refuse (error) and warn about. */
   thresholds: { disk: { error: { freeBytes: number; usedPercent: number }; warning: { freeBytes: number; usedPercent: number } } }
   findings: Finding[]
+}
+
+/** `metrics.environment` (0.13.6). Read on demand, in the same call; nothing is kept on the server. */
+export interface EnvironmentInfo {
+  /** The @basaltkit/deploy that answered. */
+  deployVersion: string
+  /** The `node` on PATH — the one the deploy builds with — and where it comes from. */
+  node: { version: string; execPath: string; source: 'nvm' | 'volta' | 'fnm' | 'asdf' | 'system' | 'other'; user: string; engines?: string }
+  packageManager?: { name: string; version: string }
+  os?: { name?: string; kernel?: string }
+  /** The server's own addresses (`hostname -I`). The public IP is not looked up: that would ask a third party. */
+  addresses: string[]
+  /** What the domain resolves to from the server (`getent ahosts`). */
+  domain: { name: string; resolvesTo: string[] }
+  /** Groups of the user running the deploy. */
+  groups?: string[]
+  /** pm2 runtime: its version and the Node each of this app's processes runs with. */
+  pm2?: { version?: string; processes: Array<{ name: string; status: string; nodeVersion?: string; interpreter?: string }> }
+  docker?: { version: string; rootless: boolean; compose?: string; userInGroup: boolean }
+  proxy?: { kind: 'apache' | 'caddy'; version?: string }
+  zeroDowntime?: { activeColour?: 'blue' | 'green'; currentSocket: boolean; proxyOnSocket: boolean }
+  tls?: { validTo: string; daysLeft: number; trusted: boolean; names: string[] }
 }
 /** One line of `<stateDir>/audit.log` (0.13.0): chained by `prev`, the SHA-256 of the line before. */
 export interface AuditEntry {

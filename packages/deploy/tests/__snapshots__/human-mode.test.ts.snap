@@ -30,6 +30,7 @@ exports[`human mode, byte for byte > plan 1`] = `
   "exit 0",
   "STEP preflight",
   "STEP plan — nothing below has run",
+  "INFO environment: node: not on PATH · pnpm 11.8.0 · apache",
   "INFO fetch: git fetch -- origin +refs/heads/master:refs/remotes/origin/master && git merge --ff-only refs/remotes/origin/master",
   "INFO env: add APP_SECRET (generated)",
   "INFO env: add PAYCO_CALLBACK_URL (derived from the domain/port)",

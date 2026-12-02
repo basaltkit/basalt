@@ -137,6 +137,8 @@ p { margin: 0; }
 p + p { margin-top: var(--sp-2); }
 a { color: var(--accent-text); }
 .muted { color: var(--muted); }
+.block { display: block; }
+.kv .mono { overflow-wrap: anywhere; }
 .mono, code, kbd, pre { font-family: var(--font-mono); font-size: 12.5px; }
 code { background: var(--surface-3); border: 1px solid var(--border); padding: 0 5px; border-radius: var(--radius-xs); overflow-wrap: anywhere; color: var(--text-2); line-height: 18px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .num, time { font-variant-numeric: tabular-nums; }

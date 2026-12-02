@@ -370,6 +370,26 @@ It names this app's images only. Other applications' images on the same
 server are summed, never listed: removing them is up to those applications.
 `metrics` never removes anything.
 
+Since 0.13.6 the first line says **what the server runs the app with**, and
+`--json` carries it as `environment`: the `node` on PATH (the one the deploy
+builds with), its path and where it comes from (`nvm`, `system`, `volta`,
+`fnm`, `asdf`), the package manager, pm2 and the Node each of this app's
+processes runs with, Docker (rootless, compose, whether the user is in the
+`docker` group), the proxy, the OS, the server's own addresses, what the domain
+resolves to, the zero-downtime state (serving colour, `current.sock`, whether
+the proxy targets it) and the certificate. All of it in the same call, a few
+local `--version` probes: no extra round trip, no agent. Two warnings come with
+it: pm2 running the app with another Node than the deploy builds with (pm2 keeps
+the interpreter it was started with), and zero-downtime on while the proxy still
+targets the TCP port. The public IP is **not** looked up: that would ask a third
+party.
+
+```console
+    environment: node v24.18.0 (nvm, ubuntu) · pnpm 11.8.0 · pm2 5.4.2 · apache 2.4.58 · Ubuntu 24.04.1 LTS
+```
+
+`plan` prints the same line first, before what a run would do.
+
 `plan` and `run` check the same disks before the build: they warn below 8 GB
 free or at 90 % used, and stop below 3 GB free or at 95 %. A build that runs out
 of disk half-way fails with Docker's least readable error, and the run log
@@ -649,8 +669,11 @@ is blocked meanwhile: a missing feature is just not shown.
 
 **Server** runs [`metrics`](#metrics) on the server: the disks against the
 thresholds a deploy uses, memory and swap, the load, and Docker (images, build
-cache, volumes, this app's images and which ones run). It loads when you open
-the screen; choose **Refresh** to read it again.
+cache, volumes, this app's images and which ones run), and since 0.13.6 the
+**Environment** card: Node and where it comes from (nvm or the system), the
+tools, the OS, the addresses, what the domain resolves to (and whether it is this
+server), zero-downtime and the certificate. It loads when you open the screen;
+choose **Refresh** to read it again.
 
 The page never removes anything. Under Docker it prints the commands that free
 space (`docker builder prune`, and `docker rmi` for this app's images that do not
