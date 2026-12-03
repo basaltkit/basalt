@@ -206,6 +206,26 @@ export class PrismaAccessStore implements AccessStore {
       skipDuplicates: true,
     })
   }
+
+  async listUsers(scope: string, filter: { role?: string } = {}): Promise<string[]> {
+    assertKey(scope, 'scope', 'listUsers')
+    // Rows are read as { userId }: the client type lists only the columns the
+    // other methods use, but every row carries userId.
+    const select = { userId: true }
+    const holders = (await this.client.permUserRole.findMany({
+      where: { scope, ...(filter.role !== undefined ? { role: filter.role } : {}) },
+      select,
+      distinct: ['userId'],
+    })) as unknown as { userId: string }[]
+    const users = new Set(holders.map((r) => r.userId))
+    if (filter.role === undefined) {
+      const direct = (await this.client.permUserPermission.findMany({ where: { scope }, select, distinct: ['userId'] })) as unknown as {
+        userId: string
+      }[]
+      for (const r of direct) users.add(r.userId)
+    }
+    return [...users]
+  }
 }
 
 // --- temporary grants & delegations ----------------------------------------

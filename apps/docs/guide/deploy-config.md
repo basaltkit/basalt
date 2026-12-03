@@ -5,6 +5,11 @@ Every option of `deploy.config.ts`, the file `@basaltkit/deploy` reads on each
 secrets**: secrets live in the server's `.env`, which the deploy writes and
 keeps.
 
+The app root may be the repository root or a subfolder of a workspace
+(`apps/api`, with `pnpm-lock.yaml` at the repository root): the deploy finds the
+lockfile in either place, for detecting the package manager, the lockfile check
+(C11) and putting back a lockfile the package manager rewrote.
+
 `basalt-deploy init --domain=<host>` writes a first version from the project.
 `basalt-deploy check` validates it without a server. For the whole flow, from a
 fresh server to everyday deploys, see [Deploying to a server](/guide/deploy).

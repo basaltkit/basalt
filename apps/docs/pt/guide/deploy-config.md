@@ -5,6 +5,12 @@ em cada `plan` e `run`. Fica na raiz da aplicação, vai para o repositório e
 **não guarda segredos**: os segredos vivem no `.env` do servidor, que o deploy
 escreve e mantém.
 
+A raiz da aplicação pode ser a raiz do repositório ou uma subpasta de um
+workspace (`apps/api`, com o `pnpm-lock.yaml` na raiz do repositório): o deploy
+encontra o lockfile nos dois sítios, para detectar o gestor de pacotes, para a
+verificação do lockfile (C11) e para repor um lockfile que o gestor de pacotes
+reescreveu.
+
 O `basalt-deploy init --domain=<host>` escreve uma primeira versão a partir do
 projeto. O `basalt-deploy check` valida-o sem servidor. Para o fluxo completo,
 de um servidor novo aos deploys do dia a dia, vê

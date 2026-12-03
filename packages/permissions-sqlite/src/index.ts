@@ -120,6 +120,18 @@ export class SqliteAccessStore implements AccessStore {
     return rows.map((r) => r.permission)
   }
 
+  async listUsers(scope: string, filter: { role?: string } = {}): Promise<string[]> {
+    assertKey(scope, 'scope', 'listUsers')
+    const rows = (
+      filter.role !== undefined
+        ? this.db.prepare('SELECT DISTINCT user_id FROM perm_user_roles WHERE scope = ? AND role = ?').all(scope, filter.role)
+        : this.db
+            .prepare('SELECT user_id FROM perm_user_roles WHERE scope = ? UNION SELECT user_id FROM perm_user_permissions WHERE scope = ?')
+            .all(scope, scope)
+    ) as unknown as { user_id: string }[]
+    return rows.map((r) => r.user_id)
+  }
+
   async assignRole(userId: string, role: string, scope: string): Promise<void> {
     assertKey(userId, 'userId', 'assignRole')
     assertKey(role, 'role', 'assignRole')

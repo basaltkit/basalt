@@ -84,6 +84,26 @@ export function report(host: Host, findings: Finding[]): void {
   }
 }
 
+/**
+ * Where the lockfiles live: the app's own folder, and — when the app sits in a
+ * subfolder of a workspace (`apps/api`, lockfile at the repository root) —
+ * the root of its git checkout. The app's folder comes first.
+ */
+export async function lockfileDirs(host: Host, dir: string): Promise<string[]> {
+  const top = await host.exec('git', ['rev-parse', '--show-toplevel'], { cwd: dir })
+  const root = top.code === 0 ? top.stdout.trim() : ''
+  return root.startsWith('/') && root !== dir ? [dir, root] : [dir]
+}
+
+/** The first `name` in {@link lockfileDirs}: its path, or `undefined`. */
+export async function findLockfile(host: Host, dir: string, name: string): Promise<string | undefined> {
+  if (await host.exists(join(dir, name))) return join(dir, name)
+  for (const candidate of (await lockfileDirs(host, dir)).slice(1)) {
+    if (await host.exists(join(candidate, name))) return join(candidate, name)
+  }
+  return undefined
+}
+
 export async function detectPackageManager(host: Host, dir: string): Promise<DeployContext['pm']> {
   const text = await host.readFile(join(dir, 'package.json'))
   if (text) {
@@ -95,9 +115,13 @@ export async function detectPackageManager(host: Host, dir: string): Promise<Dep
       // An unreadable package.json is the build step's error to report.
     }
   }
-  if (await host.exists(join(dir, 'pnpm-lock.yaml'))) return 'pnpm'
-  if (await host.exists(join(dir, 'yarn.lock'))) return 'yarn'
-  if (await host.exists(join(dir, 'bun.lock'))) return 'bun'
+  // The app's folder first, then the workspace root (an app in a subfolder).
+  for (const base of await lockfileDirs(host, dir)) {
+    if (await host.exists(join(base, 'pnpm-lock.yaml'))) return 'pnpm'
+    if (await host.exists(join(base, 'yarn.lock'))) return 'yarn'
+    if (await host.exists(join(base, 'bun.lock'))) return 'bun'
+    if (await host.exists(join(base, 'package-lock.json'))) return 'npm'
+  }
   return 'npm'
 }
 

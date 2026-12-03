@@ -19,6 +19,8 @@ UI, with screenshots and a troubleshooting table
 ## The config
 
 `deploy.config.ts` at the app root, committed. It holds **no secrets**.
+The app root may be a workspace subfolder (`apps/api`); the lockfile is then
+found at the repository root.
 `basalt-deploy init --domain=<host>` writes it from the project:
 
 | Read from | Fills |

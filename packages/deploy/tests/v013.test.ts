@@ -29,7 +29,7 @@ function server(options: { dirtyAtStart?: string; rewriteOn?: (args: string[]) =
         const lines = [lockDirty ? ' M pnpm-lock.yaml' : '', other ? ` M ${other}` : ''].filter(Boolean)
         return ok(lines.join('\n'))
       }
-      if (args[0] === 'checkout' && args.includes('pnpm-lock.yaml')) { lockDirty = false; return ok() }
+      if (args[0] === 'checkout' && args.includes(':(top)pnpm-lock.yaml')) { lockDirty = false; return ok() }
       if (args[0] === 'rev-parse') return ok(args[1] === '--abbrev-ref' ? 'master\n' : `${'a'.repeat(40)}\n`)
       if (args[0] === 'ls-remote') return ok('x')
       return ok()
@@ -78,7 +78,7 @@ describe('a lockfile pnpm rewrote', () => {
     const { host, lockDirty } = server({ rewriteOn: (args) => args[0] === 'exec' })
     expect(await run(context(host, config()), { skip: ['tls'] })).toBe(0)
     expect(lockDirty()).toBe(false)
-    expect(host.commands('git')).toContain('git checkout -- pnpm-lock.yaml')
+    expect(host.commands('git')).toContain('git checkout -- :(top)pnpm-lock.yaml')
     // Rewritten by both `exec` steps (prisma generate, migrate deploy), said once.
     expect(host.transcript.match(/\[C11\] pnpm rewrote/g)).toHaveLength(1)
     expect(host.transcript).toContain('[C11] pnpm rewrote pnpm-lock.yaml during the deploy; put back to the committed version')
