@@ -699,6 +699,38 @@ tenant atual, por isso um grant global, uma concessão temporária, uma delegaç
 ou o bypass de super admin abriam a porta no servidor enquanto o menu a
 escondia.
 
+## Quem tem? — consultas inversas
+
+O inverso de `can()`: quem passaria uma verificação. Para um aviso ("avisar
+todos os que aprovam facturas"), um ecrã de administração ou uma guarda como
+"uma equipa nunca perde o último dono".
+
+```ts
+const approvers = await gate.usersWithPermission('invoices:approve')
+const owners = await gate.usersWithRole('owner', { scope: tenantId })
+```
+
+- `usersWithPermission(permission, { scope? })` — todos os utilizadores cujas
+  concessões permanentes (directas, por papel, com o `roleCatalog` e as
+  definições globais herdadas), concessões temporárias activas ou delegações
+  activas satisfazem a permissão. Os wildcards funcionam como em `can()`, e
+  cada candidato é confirmado com as mesmas regras de `can()`: a lista e a
+  verificação nunca discordam.
+- `usersWithRole(role, { scope? })` — quem tem um papel. Prefira a forma por
+  permissão quando a pergunta é o que as pessoas podem *fazer*: um papel não
+  diz nada sobre concessões temporárias nem delegações.
+- As duas lêem o scope indicado (por omissão, o actual) **e** o scope global,
+  como uma verificação — nunca outro tenant.
+- Fora da lista: o callback `superAdmin` (não se consegue enumerar) e as
+  políticas (decidem por recurso).
+
+Precisam do `listUsers(scope, { role? })` do store, que os stores em memória,
+Prisma (`@basaltkit/permissions-prisma`) e SQLite implementam. Um store próprio
+sem ele continua a servir todas as verificações; só as consultas inversas
+falham, a dizer que método falta. Lêem todos os titulares de concessões dos
+scopes envolvidos: bom para avisos e ecrãs de administração, não para um
+caminho quente.
+
 ## Referência de opções
 
 O `permissionsPlugin(options)` recebe as mesmas opções que `new Gate(options)`:

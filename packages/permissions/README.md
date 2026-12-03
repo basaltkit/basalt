@@ -407,6 +407,8 @@ user may do, not *which* tenant they belong to.
 | `isSuperAdmin(user)` | `Promise<boolean>` | Whether the `superAdmin` callback lets the user bypass every check (`false` without one). |
 | `describeAccess(user)` | `Promise<AccessReport>` | Everything the user may do right now, with provenance — what `GET /me/access` answers (see [What may I do?](#what-may-i-do)). Side-effect free. |
 | `effectiveRoles(userId)` | `Promise<string[]>` | Every role the user holds across the scopes a check consults (current + global). |
+| `usersWithPermission(permission, { scope? })` | `Promise<string[]>` | Who holds the permission — the reverse of `can()` without a resource: standing grants (direct, role, catalogue), live temporary grants and live delegations, in the scope (default: current) and the global one. Each candidate is confirmed with `can()`'s rules. Not `superAdmin` (a callback) nor policies. Needs the store's `listUsers`. |
+| `usersWithRole(role, { scope? })` | `Promise<string[]>` | Who holds the role in the scope (default: current) or globally. Needs the store's `listUsers`. |
 | `audienceRoles(userId)` | `Promise<string[]>` | The roles the audience guard confines on: the current scope's, or the global ones when the current scope has none. |
 | `assignRole` / `removeRole(userId, role, scope?)` | `Promise<void>` | Store write + `permission:role_assigned` / `permission:role_removed` hook. `scope` defaults to the current scope (see [Writes need a tenant or an explicit scope](#writes-need-a-tenant-or-an-explicit-scope)). |
 | `grantToRole(role, permissions, scope?)` / `grantToUser(userId, permissions, scope?)` | `Promise<void>` | Store write + `permission:granted` hook. Prefer these over the store's methods so changes reach the audit trail. |
@@ -426,6 +428,7 @@ Implement this on top of your database. `scope` is the tenant id or `GLOBAL_SCOP
 | `assignRole(userId, role, scope)` / `removeRole(...)` | Assign/remove a role. |
 | `grantToRole(role, permissions, scope)` | Grant permissions to a role. |
 | `grantToUser(userId, permissions, scope)` | Grant direct permissions. |
+| `listUsers?(scope, { role? })` | *Optional.* The distinct users holding a role or a direct permission in the scope (with `role`, that role's holders). Only `usersWithPermission` / `usersWithRole` need it; a store without it serves every other check. |
 
 `MemoryAccessStore` is the in-memory implementation (dev/tests).
 

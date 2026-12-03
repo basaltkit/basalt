@@ -1,6 +1,6 @@
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { DeployContext, Finding } from './context.js'
+import { findLockfile, type DeployContext, type Finding } from './context.js'
 import type { Host } from './host.js'
 
 /** Whether a certificate name (`*.example.com` or exact) covers `host`. Wildcards cover one label only. */
@@ -167,7 +167,9 @@ export async function lockfileFindings(ctx: DeployContext): Promise<Finding[]> {
     return []
   }
   if (!declared) return []
-  const lockfile = await ctx.host.readFile(join(ctx.dir, 'pnpm-lock.yaml'))
+  // An app in a workspace subfolder keeps its lockfile at the repository root.
+  const lockfilePath = await findLockfile(ctx.host, ctx.dir, 'pnpm-lock.yaml')
+  const lockfile = lockfilePath === undefined ? undefined : await ctx.host.readFile(lockfilePath)
   if (lockfile === undefined) return []
   const locked = lockedPnpm(lockfile)
   if (locked === undefined && Number(declared.split('.')[0]) < 12) return []

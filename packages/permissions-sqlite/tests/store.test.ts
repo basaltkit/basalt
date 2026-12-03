@@ -84,3 +84,16 @@ describe('grants are all-or-nothing (FA-070/I5)', () => {
     expect(await store.getUserPermissions('u1', 'acme')).toEqual([])
   })
 })
+
+describe('SqliteAccessStore.listUsers', () => {
+  it('lists distinct holders of a role or a direct grant in one scope', async () => {
+    const store = new SqliteAccessStore(openPermissionsDatabase())
+    await store.assignRole('u1', 'admin', 's')
+    await store.grantToUser('u1', ['x:y'], 's')
+    await store.grantToUser('u2', ['x:y'], 's')
+    await store.assignRole('u3', 'admin', 'other')
+    expect((await store.listUsers('s')).sort()).toEqual(['u1', 'u2'])
+    expect(await store.listUsers('s', { role: 'admin' })).toEqual(['u1'])
+    expect(await store.listUsers('s', { role: 'ghost' })).toEqual([])
+  })
+})

@@ -89,6 +89,20 @@ describe('PrismaAccessStore', () => {
   })
 })
 
+describe('PrismaAccessStore.listUsers', () => {
+  it('lists distinct holders of a role or a direct grant in one scope', async () => {
+    const store = new PrismaAccessStore(makeFakeClient())
+    await store.assignRole('u1', 'admin', 's')
+    await store.grantToUser('u1', ['x:y'], 's')
+    await store.grantToUser('u2', ['x:y'], 's')
+    await store.assignRole('u3', 'admin', 'other')
+    expect((await store.listUsers('s')).sort()).toEqual(['u1', 'u2'])
+    expect(await store.listUsers('s', { role: 'admin' })).toEqual(['u1'])
+    expect(await store.listUsers('s', { role: 'ghost' })).toEqual([])
+    await expect(store.listUsers('')).rejects.toThrow(TypeError)
+  })
+})
+
 describe('prismaAccessStore', () => {
   it('bundles the store named for permissionsPlugin', () => {
     expect(prismaAccessStore(client).store).toBeInstanceOf(PrismaAccessStore)

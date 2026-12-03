@@ -165,6 +165,13 @@ export interface AccessStore {
   removeRole(userId: string, role: string, scope: string): Promise<void>
   grantToRole(role: string, permissions: string[], scope: string): Promise<void>
   grantToUser(userId: string, permissions: string[], scope: string): Promise<void>
+  /**
+   * Optional reverse lookup: the distinct users holding a role or a direct
+   * permission in `scope` — with `role`, only the holders of that role. Needed
+   * by {@link Gate.usersWithPermission} and {@link Gate.usersWithRole}; a
+   * store without it still serves every other check.
+   */
+  listUsers?(scope: string, filter?: { role?: string }): Promise<string[]>
 }
 
 /**
@@ -275,6 +282,20 @@ export class MemoryAccessStore implements AccessStore {
     const set = this.userPermissions.get(key) ?? new Set()
     for (const permission of permissions) set.add(permission)
     this.userPermissions.set(key, set)
+  }
+
+  async listUsers(scope: string, filter: { role?: string } = {}): Promise<string[]> {
+    const users = new Set<string>()
+    const sources = filter.role === undefined ? [this.userRoles, this.userPermissions] : [this.userRoles]
+    for (const source of sources) {
+      for (const [key, values] of source) {
+        const [keyScope, userId] = JSON.parse(key) as [string, string]
+        if (keyScope !== scope || values.size === 0) continue
+        if (filter.role !== undefined && !values.has(filter.role)) continue
+        users.add(userId)
+      }
+    }
+    return [...users]
   }
 }
 
@@ -782,6 +803,82 @@ export class Gate {
     return [...roles]
   }
 
+  /**
+   * Who holds `permission` — the reverse of {@link can} without a resource:
+   * every user whose standing grants (direct or through a role, with the
+   * `roleCatalog`), live temporary grants or live delegations satisfy it in
+   * the current scope (or `options.scope`) and the global scope. Wildcards
+   * match as in `can()`. Candidates come from the store's
+   * {@link AccessStore.listUsers} and the temporary-grant and delegation
+   * stores; each is then confirmed with the same rules `can()` applies.
+   *
+   * Not included: `superAdmin` (a callback, it cannot be enumerated) and
+   * policies (they decide per resource). Reads every grant holder of the
+   * scopes, so it suits notifications and admin screens, not a hot path.
+   *
+   * ```ts
+   * const approvers = await gate.usersWithPermission('invoices:approve', { scope: GLOBAL_SCOPE })
+   * ```
+   */
+  async usersWithPermission(permission: string, options: { scope?: string } = {}): Promise<string[]> {
+    assertPermission(permission, 'usersWithPermission')
+    const scopes = this.lookupScopes(options.scope, 'usersWithPermission')
+    const candidates = new Set<string>()
+    for (const scope of scopes) {
+      for (const userId of await this.listStoreUsers(scope, {}, 'usersWithPermission')) candidates.add(userId)
+    }
+    const now = this.now()
+    for (const grant of (await this.options.temporaryGrants?.all()) ?? []) {
+      if (scopes.includes(grant.scope) && isLiveGrant(grant, grant.userId, grant.scope, now)) candidates.add(grant.userId)
+    }
+    for (const delegation of (await this.options.delegations?.all()) ?? []) {
+      if (scopes.includes(delegation.scope) && isLiveDelegation(delegation, delegation.toUserId, delegation.scope, now)) {
+        candidates.add(delegation.toUserId)
+      }
+    }
+    const holders: string[] = []
+    for (const userId of candidates) {
+      if (!isUserId(userId)) continue
+      if ((await this.canDirect(userId, permission, scopes)) || (await this.canViaDelegation(userId, permission, scopes))) {
+        holders.push(userId)
+      }
+    }
+    return holders
+  }
+
+  /**
+   * Who holds `role` in the current scope (or `options.scope`) or the global
+   * scope — the reverse of {@link effectiveRoles}. Needs the store's
+   * {@link AccessStore.listUsers}. Prefer {@link usersWithPermission} when the
+   * question is what people may do: a role says nothing about temporary
+   * grants or delegations.
+   */
+  async usersWithRole(role: string, options: { scope?: string } = {}): Promise<string[]> {
+    assertRole(role, 'usersWithRole')
+    const holders = new Set<string>()
+    for (const scope of this.lookupScopes(options.scope, 'usersWithRole')) {
+      for (const userId of await this.listStoreUsers(scope, { role }, 'usersWithRole')) holders.add(userId)
+    }
+    return [...holders]
+  }
+
+  /** The scopes a reverse lookup reads: the given (or current) scope plus the global ones, as `can()` does. */
+  private lookupScopes(explicit: string | undefined, operation: string): string[] {
+    if (explicit === undefined) return this.scopes()
+    assertScope(explicit, operation)
+    const scopes = [explicit, GLOBAL_SCOPE]
+    if (this.options.readLegacyGlobalScope) scopes.push(LEGACY_GLOBAL_SCOPE)
+    return scopes.filter((scope, index, all) => all.indexOf(scope) === index)
+  }
+
+  private async listStoreUsers(scope: string, filter: { role?: string }, operation: string): Promise<string[]> {
+    const store = this.options.store
+    if (typeof store.listUsers !== 'function') {
+      throw new TypeError(`${operation}: the AccessStore does not implement listUsers(scope, filter) — add it to use reverse lookups`)
+    }
+    return store.listUsers(scope, filter)
+  }
+
   private async emit<K extends PermissionHook>(hook: K, payload: BasaltHooks[K]): Promise<void> {
     await this.options.hooks?.emit(hook, payload)
   }
@@ -851,8 +948,8 @@ export class Gate {
   }
 
   /** Standing grants (user + roles) plus active temporary grants — no delegation. */
-  private async canDirect(userId: string, permission: string): Promise<boolean> {
-    for (const scope of this.scopes()) {
+  private async canDirect(userId: string, permission: string, scopes: string[] = this.scopes()): Promise<boolean> {
+    for (const scope of scopes) {
       const granted = new Set(await this.options.store.getUserPermissions(userId, scope))
       for (const role of await this.options.store.getUserRoles(userId, scope)) {
         for (const perm of await this.rolePermissions(role, scope)) granted.add(perm)
@@ -875,14 +972,14 @@ export class Gate {
   }
 
   /** Active delegations to the user, bounded by the delegator's DIRECT permissions (no chaining). */
-  private async canViaDelegation(userId: string, permission: string): Promise<boolean> {
+  private async canViaDelegation(userId: string, permission: string, scopes: string[] = this.scopes()): Promise<boolean> {
     if (!this.options.delegations) return false
     const now = this.now()
-    for (const scope of this.scopes()) {
+    for (const scope of scopes) {
       for (const d of await this.options.delegations.activeTo(userId, scope, now)) {
         if (!isLiveDelegation(d, userId, scope, now)) continue
         if (d.permissions.some((pattern) => permissionMatches(pattern, permission))) {
-          if (await this.canDirect(d.fromUserId, permission)) return true
+          if (await this.canDirect(d.fromUserId, permission, scopes)) return true
         }
       }
     }

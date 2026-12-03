@@ -677,6 +677,37 @@ Before `@basaltkit/permissions` 4.0 the route read only the current tenant's
 standing grants, so a global grant, a temporary grant, a delegation or the
 super-admin bypass opened the door on the server while the menu hid it.
 
+## Who holds it? — reverse lookups
+
+The reverse of `can()`: who would pass a check. For a notification ("tell
+everyone who approves invoices"), an admin screen, or a guard such as "a team
+never loses its last owner".
+
+```ts
+const approvers = await gate.usersWithPermission('invoices:approve')
+const owners = await gate.usersWithRole('owner', { scope: tenantId })
+```
+
+- `usersWithPermission(permission, { scope? })` — every user whose standing
+  grants (direct, through a role, with the `roleCatalog` and inherited global
+  definitions), live temporary grants or live delegations satisfy the
+  permission. Wildcards match as in `can()`, and each candidate is confirmed
+  with the same rules `can()` applies, so the list and the check never
+  disagree.
+- `usersWithRole(role, { scope? })` — the holders of a role. Prefer the
+  permission form when the question is what people may *do*: a role says
+  nothing about temporary grants or delegations.
+- Both read the given scope (default: the current one) **and** the global
+  scope, as a check does — never another tenant.
+- Not included: the `superAdmin` callback (it cannot be enumerated) and
+  policies (they decide per resource).
+
+They need the store's `listUsers(scope, { role? })`, which the memory,
+Prisma (`@basaltkit/permissions-prisma`) and SQLite stores implement. A store
+of your own without it keeps working for every check; only the reverse
+lookups throw, naming the missing method. They read every grant holder of the
+scopes involved: fine for notifications and admin screens, not for a hot path.
+
 ## Options reference
 
 `permissionsPlugin(options)` takes the same options as `new Gate(options)`:

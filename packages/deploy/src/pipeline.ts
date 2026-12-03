@@ -294,6 +294,9 @@ async function backupFindings(ctx: DeployContext, values: Map<string, string>, o
 }
 
 const LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock']
+const isLockfile = (path: string) => LOCKFILES.includes(path.split('/').pop() ?? '')
+/** A porcelain (repository-root) path as a pathspec git reads the same from any folder of the checkout. */
+const topPath = (path: string) => `:(top)${path}`
 
 async function gitFindings(ctx: DeployContext, options: RunOptions): Promise<Finding[]> {
   const findings = await dirtyFindings(ctx)
@@ -312,13 +315,16 @@ async function dirtyFindings(ctx: DeployContext): Promise<Finding[]> {
   if (dirty.code !== 0) return [{ id: 'git', level: 'error', message: `${ctx.dir} is not a git checkout` }]
   const changed = dirty.stdout.split('\n').map((l) => l.trimEnd()).filter(Boolean)
   if (changed.length > 0) {
-    const onlyLockfile = changed.every((l) => LOCKFILES.includes(l.slice(3)))
+    // Porcelain paths are relative to the repository root: an app in a
+    // subfolder sees its workspace lockfile as `pnpm-lock.yaml` and its own as
+    // `apps/api/pnpm-lock.yaml` — the file name decides.
+    const onlyLockfile = changed.every((l) => isLockfile(l.slice(3)))
     findings.push({
       id: 'git',
       level: 'error',
       message: `tracked files are modified on the server:\n${changed.map((l) => `        ${l}`).join('\n')}`,
       fix: onlyLockfile
-        ? 'only the lockfile — most likely rewritten by the package manager, not by a person: git checkout -- ' + changed.map((l) => l.slice(3)).join(' ') + ', and commit a lockfile written by the same pnpm as this server'
+        ? 'only the lockfile — most likely rewritten by the package manager, not by a person: git checkout -- ' + changed.map((l) => l.slice(3)).join(' ') + ' (from the repository root)' + ', and commit a lockfile written by the same pnpm as this server'
         : 'git stash (or commit them where they belong); a deploy builds what is committed',
     })
   }
@@ -442,11 +448,16 @@ async function build(ctx: DeployContext, values: Map<string, string>, sha: strin
  * NEXT deploy's dirty check. Put back, and said — the fix belongs in the
  * repository, not on the server.
  */
-async function settleLockfile(ctx: DeployContext, said?: { warned: boolean }): Promise<void> {
-  const status = await ctx.host.exec('git', ['status', '--porcelain', '--untracked-files=no', '--', ...LOCKFILES], { cwd: ctx.dir })
-  const rewritten = status.stdout.split('\n').map((l) => l.slice(3).trim()).filter(Boolean)
+export async function settleLockfile(ctx: DeployContext, said?: { warned: boolean }): Promise<void> {
+  // The app's own lockfiles and the workspace root's (an app in a subfolder):
+  // a bare `pnpm-lock.yaml` pathspec is relative to the folder git runs in, so
+  // it never saw a root lockfile, and the next deploy stopped on a dirty tree.
+  const pathspecs = [...LOCKFILES, ...LOCKFILES.map(topPath)]
+  const status = await ctx.host.exec('git', ['status', '--porcelain', '--untracked-files=no', '--', ...pathspecs], { cwd: ctx.dir })
+  const rewritten = [...new Set(status.stdout.split('\n').map((l) => l.slice(3).trim()).filter(Boolean))]
   if (status.code !== 0 || rewritten.length === 0) return
-  await git(ctx, ['checkout', '--', ...rewritten])
+  // Porcelain paths are relative to the repository root; `:(top)` reads them so from the app's folder.
+  await git(ctx, ['checkout', '--', ...rewritten.map(topPath)])
   if (said?.warned) return
   if (said) said.warned = true
   report(ctx.host, [{

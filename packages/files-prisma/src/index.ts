@@ -54,7 +54,11 @@ export interface PrismaFilesClient {
     create(a: any): Promise<PFile>
     updateMany(a: any): Promise<{ count: number }>
     deleteMany(a: any): Promise<{ count: number }>
-    aggregate(a: any): Promise<{ _sum: { size: bigint | null } }>
+    // Every level optional: with an `any` argument, TypeScript instantiates the
+    // generated `aggregate<T extends FileAggregateArgs>` with its constraint,
+    // whose mapped result makes both `_sum` and `size` optional. A required
+    // field here made a real generated client unassignable (strictNullChecks).
+    aggregate(a: any): Promise<{ _sum?: { size?: bigint | null } | null }>
   }
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
@@ -150,7 +154,7 @@ export class PrismaFileStore implements FileStore {
       where: { tenantId },
       _sum: { size: true },
     })
-    return Number(_sum.size ?? 0n)
+    return Number(_sum?.size ?? 0n)
   }
 }
 
