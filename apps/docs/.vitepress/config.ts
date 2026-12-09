@@ -141,6 +141,7 @@ export default defineConfig({
                 { text: 'Webhooks', link: '/pt/guide/webhooks' },
                 { text: 'Notificações', link: '/pt/guide/notifications' },
                 { text: 'Mail de entrada', link: '/pt/guide/inbound-mail' },
+                { text: 'Caixa de correio', link: '/pt/guide/mailbox' },
               ],
             },
             {
@@ -287,6 +288,7 @@ export default defineConfig({
             { text: 'Webhooks', link: '/guide/webhooks' },
             { text: 'Notifications', link: '/guide/notifications' },
             { text: 'Inbound mail', link: '/guide/inbound-mail' },
+            { text: 'Mailbox sync', link: '/guide/mailbox' },
           ],
         },
         {

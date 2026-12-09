@@ -1,0 +1,66 @@
+{
+  "name": "@basaltkit/mailbox",
+  "version": "0.0.0",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "description": "Read a mailbox from a Basalt app: an append-only IMAP sync (Gmail and Microsoft 365 over OAuth2 included) with a cursor per folder, at-least-once delivery to your handler and bounded parsing.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./imap": {
+      "types": "./dist/imap.d.ts",
+      "import": "./dist/imap.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@basaltkit/inbound-mail": "workspace:^"
+  },
+  "peerDependencies": {
+    "imapflow": "^2.0.0"
+  },
+  "peerDependenciesMeta": {
+    "imapflow": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@basaltkit/tsconfig": "workspace:^",
+    "@types/node": "^26.6.5",
+    "imapflow": "^2.12.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/basaltkit/basalt.git",
+    "directory": "packages/mailbox"
+  },
+  "homepage": "https://github.com/basaltkit/basalt/tree/main/packages/mailbox#readme",
+  "bugs": "https://github.com/basaltkit/basalt/issues",
+  "keywords": [
+    "basalt",
+    "email",
+    "imap",
+    "mailbox",
+    "sync",
+    "oauth2",
+    "multi-tenant"
+  ]
+}

@@ -16,6 +16,10 @@ migrações. O `inboundMailRoutes()` devolve rotas normais, como o
 Fastify, Express e Hono. O desenho está registado no RFC 0004
 (`docs/rfcs/0004-basaltkit-inbound-mail.md`).
 
+Para ler uma caixa que uma pessoa já usa (o Gmail ou o Microsoft 365 do
+escritório), em vez de receber correio num endereço da app, vê a
+[sincronização de caixa de correio](/pt/guide/mailbox).
+
 [[toc]]
 
 ## Porquê bytes e não strings

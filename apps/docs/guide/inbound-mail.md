@@ -16,6 +16,10 @@ migrations. `inboundMailRoutes()` returns ordinary routes, like
 Express and Hono. The design is recorded in RFC 0004
 (`docs/rfcs/0004-basaltkit-inbound-mail.md`).
 
+To read a mailbox a person already uses (the office Gmail or Microsoft 365
+inbox) rather than receive mail at an address the app owns, see
+[mailbox sync](/guide/mailbox).
+
 [[toc]]
 
 ## Why bytes, not strings

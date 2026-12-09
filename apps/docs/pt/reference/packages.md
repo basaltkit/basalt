@@ -33,6 +33,7 @@ Cada um funciona por si só; juntos formam o framework. Cada pacote é versionad
 | `@basaltkit/storage-gcs` · `@basaltkit/storage-azure` | Drivers para Google Cloud Storage e Azure Blob |
 | `@basaltkit/mailer` | Emails declarativos tipados, drivers SMTP/log/memory, remetente por tenant |
 | `@basaltkit/inbound-mail` | Receber email: entregas assinadas em bytes em bruto a partir de um relay, parse MIME com limites e veredictos A-R/ARC de confiança, encaminhamento por endereço |
+| `@basaltkit/mailbox` | Ler uma caixa de correio: sincronização IMAP só de acréscimo (Gmail e Microsoft 365 por OAuth2) com cursor por pasta e entrega pelo menos uma vez |
 | `@basaltkit/scheduler` | Cron fluente: `schedule.job(X).daily().at('03:00')`; `defineReconciler` volta a despachar trabalho encalhado |
 
 ## Filas
