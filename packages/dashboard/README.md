@@ -305,6 +305,42 @@ const overview = buildOverview({
 // overview.byPlan / byStatus / queue / topEvents
 ```
 
+#### Clickable cards, change and sparklines
+
+Every KPI carries a stable `key` (`mrr`, `arr`, `active`, `trialing`, `pastDue`,
+`churn`, `failedJobs`). Give `buildOverview` the previous period, links and
+recent values, and each card gets what a modern dashboard shows:
+
+```ts
+import { buildOverview, changeTone } from '@basaltkit/dashboard'
+
+const overview = buildOverview({
+  subscriptions, plans,
+  previous: lastMonthMetrics,                    // → change on MRR/ARR/active/trialing/past-due
+  activeAtStart: 120, previousChurn: 0.04,       // → change on Churn
+  links: { pastDue: '/subscriptions?status=past_due' },
+  trends: { mrr: [980, 1100, 1240] },            // oldest first
+})
+// { key:'mrr', label:'MRR', value:'$1,240', trend:[980,1100,1240],
+//   change:{ previous:1100, current:1240, delta:140, pct:0.13 } }
+// { key:'pastDue', …, better:'down', href:'/subscriptions?status=past_due' }
+
+changeTone(kpi.change!, kpi.better) // 'positive' | 'critical' | 'default'
+```
+
+`better: 'down'` marks numbers where a rise is bad news (past-due, churn, failed
+jobs); `changeTone` turns that into a colour so the shell doesn't need to know.
+All the new fields are optional, so `Kpi` also fits an app's own indicators:
+
+```ts
+const kpis: Kpi[] = [
+  { key: 'openCases', label: 'Open cases', value: '42', href: '/cases?status=open',
+    change: change(38, 42), trend: weeklyOpenCases },
+  { key: 'overdue', label: 'Overdue invoices', value: '4', href: '/invoices?overdue=1',
+    better: 'down', change: change(6, 4) },
+]
+```
+
 The shell renders `overview.kpis` directly — it decides nothing. See the
 ready-made **`apps/admin-demo`** for a full React shell that renders every section
 kind (metrics / resource / queue / audit) straight from this model.

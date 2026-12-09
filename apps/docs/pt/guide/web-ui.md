@@ -258,6 +258,26 @@ Os snapshots fazem match por `billableId`, por isso dás-lhe dois `subscriptions
 tirados em momentos diferentes (persiste um snapshot mensal, ou faz diff de um
 guardado). Tudo é puro e browser-safe.
 
+### Cards de KPI: ligações, variação e sparklines
+
+O `buildOverview` dá a cada KPI uma `key` estável, e preenche `change` a partir
+de `previous` (as métricas do período anterior), `href` a partir de `links` e
+`trend` a partir de `trends`. Os números em que subir é mau (`pastDue`,
+`churn`, `failedJobs`) trazem `better: 'down'`, e
+`changeTone(kpi.change, kpi.better)` diz ao shell se pinta a variação de verde ou
+de vermelho. Os campos são opcionais, por isso `Kpi` serve também para os
+indicadores da própria app:
+
+```ts
+import { change, changeTone, type Kpi } from '@basaltkit/dashboard'
+
+const vencidas: Kpi = {
+  key: 'overdue', label: 'Faturas vencidas', value: '4',
+  href: '/invoices?overdue=1', better: 'down', change: change(6, 4),
+}
+changeTone(vencidas.change!, vencidas.better) // 'positive' — menos é melhor
+```
+
 ### Branding white-label
 
 A vender o painel a outras empresas? Cada tenant traz o seu próprio nome de produto,
