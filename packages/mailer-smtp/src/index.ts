@@ -24,6 +24,15 @@ export class SmtpMailDriver implements MailDriver {
       subject: message.subject,
       ...(message.text ? { text: message.text } : {}),
       ...(message.html ? { html: message.html } : {}),
+      ...(message.attachments?.length
+        ? {
+            attachments: message.attachments.map((a) => ({
+              filename: a.filename,
+              content: Buffer.from(a.content, 'base64'),
+              ...(a.contentType ? { contentType: a.contentType } : {}),
+            })),
+          }
+        : {}),
     })
   }
 

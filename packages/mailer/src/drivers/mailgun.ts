@@ -23,9 +23,10 @@ export interface MailgunDriverOptions {
 
 /**
  * Delivers via the [Mailgun](https://mailgun.com) HTTP API — no SDK. Uses Basic
- * auth (`api:<key>`) and a form-encoded body, which covers simple text/HTML
- * messages. The framework's header-injection guard has already validated the
- * envelope.
+ * auth (`api:<key>`) and a form-encoded body; a message with attachments goes
+ * as `multipart/form-data` instead (one `attachment` part per file), which is
+ * the only way Mailgun accepts files. The framework's header-injection guard
+ * has already validated the envelope.
  */
 export class MailgunMailDriver implements MailDriver {
   readonly name = 'mailgun'
@@ -50,13 +51,25 @@ export class MailgunMailDriver implements MailDriver {
     if (message.html) form.set('html', message.html)
 
     const auth = Buffer.from(`api:${this.options.apiKey}`).toString('base64')
+    const anexos = message.attachments ?? []
+    let body: string | FormData = form.toString()
+    const headers: Record<string, string> = { authorization: `Basic ${auth}` }
+    if (anexos.length > 0) {
+      // Multipart: fetch sets the content-type with its boundary itself.
+      const multipart = new FormData()
+      for (const [k, v] of form) multipart.append(k, v)
+      for (const a of anexos) {
+        const blob = new Blob([Buffer.from(a.content, 'base64')], a.contentType ? { type: a.contentType } : {})
+        multipart.append('attachment', blob, a.filename)
+      }
+      body = multipart
+    } else {
+      headers['content-type'] = 'application/x-www-form-urlencoded'
+    }
     const res = await this.doFetch(`${this.baseUrl}/${this.options.domain}/messages`, {
       method: 'POST',
-      headers: {
-        authorization: `Basic ${auth}`,
-        'content-type': 'application/x-www-form-urlencoded',
-      },
-      body: form.toString(),
+      headers,
+      body,
     })
     if (!res.ok) {
       throw new MailDeliveryError('mailgun', res.status, (await safeText(res)).slice(0, 500))

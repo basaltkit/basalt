@@ -49,6 +49,18 @@ export class SesMailDriver implements MailDriver {
             ...(message.text ? { Text: { Data: message.text } } : {}),
             ...(message.html ? { Html: { Data: message.html } } : {}),
           },
+          // SES v2 `Message.Attachments`; over HTTPS `RawContent` is base64.
+          ...(message.attachments?.length
+            ? {
+                Attachments: message.attachments.map((a) => ({
+                  FileName: a.filename,
+                  RawContent: a.content,
+                  ContentDisposition: 'ATTACHMENT',
+                  ContentTransferEncoding: 'BASE64',
+                  ...(a.contentType ? { ContentType: a.contentType } : {}),
+                })),
+              }
+            : {}),
         },
       },
     })

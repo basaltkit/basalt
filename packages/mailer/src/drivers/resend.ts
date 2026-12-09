@@ -42,6 +42,16 @@ export class ResendMailDriver implements MailDriver {
       subject: message.subject,
       ...(message.text ? { text: message.text } : {}),
       ...(message.html ? { html: message.html } : {}),
+      // Resend takes the content as base64 — which is what a ResolvedMail carries.
+      ...(message.attachments?.length
+        ? {
+            attachments: message.attachments.map((a) => ({
+              filename: a.filename,
+              content: a.content,
+              ...(a.contentType ? { content_type: a.contentType } : {}),
+            })),
+          }
+        : {}),
     }
     const res = await this.doFetch(`${this.baseUrl}/emails`, {
       method: 'POST',

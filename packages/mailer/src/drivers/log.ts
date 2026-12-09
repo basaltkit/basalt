@@ -1,6 +1,6 @@
 import { isProductionEnvironment } from '@basaltkit/core'
 import type { MailDriver } from '../driver.js'
-import type { ResolvedMail } from '../message.js'
+import { attachmentSize, type ResolvedMail } from '../message.js'
 
 export interface LogMailDriverOptions {
   /**
@@ -29,7 +29,11 @@ export class LogMailDriver implements MailDriver {
     const body = this.logBody
       ? (message.text ?? message.html ?? '(empty body)')
       : '(body redacted in production — pass `logBody: true` to log it, or configure a real driver)'
-    this.sink(`[mail] ${message.mail} → ${message.to.join(', ')} | ${message.subject}\n` + body)
+    // Names and sizes, never the bytes: a log line is not a place for a PDF.
+    const anexos = (message.attachments ?? [])
+      .map((a) => `\n[attachment] ${a.filename} (${a.contentType ?? 'unknown type'}, ${attachmentSize(a)} bytes)`)
+      .join('')
+    this.sink(`[mail] ${message.mail} → ${message.to.join(', ')} | ${message.subject}\n` + body + anexos)
   }
 
   async disconnect(): Promise<void> {}

@@ -82,4 +82,17 @@ describe('SmtpMailDriver', () => {
     await driver.disconnect()
     expect(closed).toHaveLength(1)
   })
+
+  it('decodes base64 attachments back to bytes for nodemailer', async () => {
+    const bytes = Buffer.from([0x25, 0x50, 0x44, 0x46, 0xff])
+    await smtpMailer({ url: 'smtp://localhost:1025' }).send(
+      mail({ attachments: [{ filename: 'f.pdf', content: bytes.toString('base64'), contentType: 'application/pdf' }] }),
+    )
+    expect(sent[0]!.attachments).toEqual([{ filename: 'f.pdf', content: bytes, contentType: 'application/pdf' }])
+  })
+
+  it('omits `attachments` when there are none', async () => {
+    await smtpMailer({ url: 'smtp://localhost:1025' }).send(mail())
+    expect('attachments' in sent[0]!).toBe(false)
+  })
 })

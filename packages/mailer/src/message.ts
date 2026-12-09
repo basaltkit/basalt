@@ -37,7 +37,7 @@ export class MailHeaderInjectionError extends BasaltError {
   readonly status = 400
 
   constructor(
-    readonly field: 'subject' | 'to' | 'cc' | 'bcc' | 'replyTo' | 'from',
+    readonly field: 'subject' | 'to' | 'cc' | 'bcc' | 'replyTo' | 'from' | 'attachment',
     readonly value: string,
   ) {
     super(
@@ -109,6 +109,47 @@ export function assertHeaderSafe(message: ResolvedMail): void {
       if (!isPlausibleAddress(value)) throw new MailHeaderInjectionError(field, value)
     }
   }
+  // A filename and a content type both end up in MIME headers
+  // (Content-Disposition / Content-Type), so they get the same guard.
+  for (const a of message.attachments ?? []) {
+    if (!isSafeFilename(a.filename)) throw new MailHeaderInjectionError('attachment', a.filename)
+    if (a.contentType !== undefined && !CONTENT_TYPE.test(a.contentType)) {
+      throw new MailHeaderInjectionError('attachment', a.contentType)
+    }
+  }
+}
+
+/** `type/subtype`, with optional parameters — no line breaks, no quotes tricks. */
+const CONTENT_TYPE = /^[\w.+-]+\/[\w.+-]+(?:\s*;\s*[\w.+-]+=[\w.+-]+)*$/
+
+/** No control chars, no path separators, not empty, at most 255 chars. */
+function isSafeFilename(name: string): boolean {
+  return name.length > 0 && name.length <= 255 && !CONTROL_OR_NEWLINE.test(name) && !/[\\/]/.test(name)
+}
+
+/** A file to attach, as the caller passes it. */
+export interface Attachment {
+  /** The name the recipient sees, e.g. `invoice-2026-0042.pdf`. No path separators. */
+  filename: string
+  /** The bytes. A string is taken as UTF-8 text (a CSV, an `.ics`). */
+  content: Uint8Array | string
+  /** MIME type, e.g. `application/pdf`. Omitted ⇒ the driver/provider guesses from the name. */
+  contentType?: string
+}
+
+/**
+ * An attachment once resolved: the bytes as **base64**.
+ *
+ * Base64 and not a `Uint8Array` because a `ResolvedMail` must survive
+ * `useQueue()` — a job payload goes through JSON, and a `Uint8Array` comes out
+ * the other side as `{ "0": 37, "1": 80, … }`. Every HTTP provider wants base64
+ * anyway; SMTP decodes it back.
+ */
+export interface ResolvedAttachment {
+  filename: string
+  /** Base64 of the bytes. */
+  content: string
+  contentType?: string | undefined
 }
 
 export interface Envelope {
@@ -117,6 +158,8 @@ export interface Envelope {
   cc?: string | string[]
   bcc?: string | string[]
   replyTo?: string
+  /** Files to attach. Every built-in driver forwards them; `log` prints names and sizes only. */
+  attachments?: Attachment[]
 }
 
 /** Fully resolved message — what drivers receive. */
@@ -130,6 +173,8 @@ export interface ResolvedMail {
   subject: string
   text?: string | undefined
   html?: string | undefined
+  /** Omitted when the mail has none — existing drivers and fixtures stay valid. */
+  attachments?: ResolvedAttachment[] | undefined
 }
 
 export interface MailDefinition<T = void> {
@@ -164,6 +209,22 @@ export function validateMailData<T>(mail: MailDefinition<T>, data: unknown): T {
     throw new MailValidationError(mail.name, issues)
   }
   return result.data as T
+}
+
+/** Normalises caller attachments to base64 — see {@link ResolvedAttachment}. */
+export function resolveAttachments(list: Attachment[] | undefined): ResolvedAttachment[] | undefined {
+  if (!list || list.length === 0) return undefined
+  return list.map((a) => ({
+    filename: a.filename,
+    content: Buffer.from(typeof a.content === 'string' ? Buffer.from(a.content, 'utf8') : a.content).toString('base64'),
+    ...(a.contentType !== undefined ? { contentType: a.contentType } : {}),
+  }))
+}
+
+/** Decoded size in bytes of a base64 attachment — for logs, without decoding. */
+export function attachmentSize(a: ResolvedAttachment): number {
+  const padding = a.content.endsWith('==') ? 2 : a.content.endsWith('=') ? 1 : 0
+  return Math.floor((a.content.length * 3) / 4) - padding
 }
 
 export function toList(value: string | string[] | undefined): string[] {

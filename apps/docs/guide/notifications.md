@@ -131,6 +131,22 @@ in the subject or a malformed address in `from`/`to`/`cc`/`bcc`/`replyTo` —
 the classic `\r\nBcc: evil@x.com` vector — throws `MailHeaderInjectionError`
 (`MAIL_HEADER_INJECTION`, HTTP status 400). You don't call it yourself; it's
 the single assembly choke point, so every driver is protected, not just SMTP.
+Attachment filenames and content types are checked too (`field: 'attachment'`):
+no line breaks, no path separators.
+
+### Attachments
+
+```ts
+await mailer.send(InvoiceEmail, { number }, {
+  to: client.billingEmail,
+  attachments: [{ filename: `invoice-${number}.pdf`, content: pdfBytes, contentType: 'application/pdf' }],
+})
+```
+
+`content` is a `Uint8Array`, or a string taken as UTF-8 text. On the resolved
+message it is base64, so it survives a queue round-trip. Every built-in driver
+forwards attachments (Mailgun switches to multipart); the log driver prints only
+name, type and size.
 
 ### Drivers
 
