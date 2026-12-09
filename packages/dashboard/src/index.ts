@@ -22,7 +22,10 @@ export {
 } from './dashboard.js'
 export {
   buildOverview,
+  changeTone,
   type OverviewInput,
+  type OverviewKpiKey,
+  type KpiDirection,
   type OverviewModel,
   type Kpi,
   type KpiTone,

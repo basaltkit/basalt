@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { defineResource } from '@basaltkit/admin'
 import type { PlanDefinition, SubscriptionRecord } from '@basaltkit/subscriptions'
-import { buildOverview, standardDashboard } from '../src/index.js'
+import { buildOverview, changeTone, computeBillingMetrics, standardDashboard, type Kpi } from '../src/index.js'
 
 const plans: Record<string, PlanDefinition> = {
   free: { price: 0, features: {} },
@@ -59,6 +59,63 @@ describe('buildOverview', () => {
     expect(m.byPlan[0]).toEqual({ plan: 'pro', count: 4 })
     expect(m.byStatus.map((s) => s.status)).toEqual(['active', 'trialing', 'past_due', 'canceled'])
     expect(m.topEvents![0]).toEqual({ event: 'login', count: 2 })
+  })
+})
+
+describe('buildOverview — links, change and trend', () => {
+  it('keys every KPI and leaves the optional fields out by default', () => {
+    const m = buildOverview({ subscriptions: subs, plans, activeAtStart: 4, queue: { failed: 0 } })
+    expect(m.kpis.map((k) => k.key)).toEqual(['mrr', 'arr', 'active', 'trialing', 'pastDue', 'churn', 'failedJobs'])
+    for (const k of m.kpis) {
+      expect(k).not.toHaveProperty('href')
+      expect(k).not.toHaveProperty('change')
+      expect(k).not.toHaveProperty('trend')
+    }
+  })
+
+  it('computes a change against the previous period', () => {
+    const previous = computeBillingMetrics(subs.filter((s) => s.billableId !== 'a'), plans)
+    const m = buildOverview({ subscriptions: subs, plans, previous, activeAtStart: 4, previousChurn: 0.5 })
+    expect(kpi(m, 'Active').change).toEqual({ previous: 2, current: 3, delta: 1, pct: 0.5 })
+    expect(kpi(m, 'MRR').change!.delta).toBe(99)
+    expect(kpi(m, 'Past due').change).toEqual({ previous: 1, current: 1, delta: 0, pct: 0 })
+    expect(kpi(m, 'Churn').change).toEqual({ previous: 0.5, current: 0.25, delta: -0.25, pct: -0.5 })
+  })
+
+  it('marks the KPIs where lower is better', () => {
+    const m = buildOverview({ subscriptions: subs, plans, activeAtStart: 4, queue: {} })
+    expect(m.kpis.filter((k) => k.better === 'down').map((k) => k.key)).toEqual(['pastDue', 'churn', 'failedJobs'])
+  })
+
+  it('attaches links and a copy of each trend', () => {
+    const trend = [100, 120, 152]
+    const m = buildOverview({
+      subscriptions: subs,
+      plans,
+      links: { pastDue: '/subscriptions?status=past_due' },
+      trends: { mrr: trend },
+    })
+    expect(kpi(m, 'Past due').href).toBe('/subscriptions?status=past_due')
+    expect(kpi(m, 'MRR').trend).toEqual(trend)
+    expect(kpi(m, 'MRR').trend).not.toBe(trend)
+    expect(kpi(m, 'ARR')).not.toHaveProperty('href')
+  })
+
+  it('accepts an app-defined KPI with the same type', () => {
+    const k: Kpi = { key: 'overdue', label: 'Overdue invoices', value: '4', href: '/invoices?overdue=1', better: 'down' }
+    expect(k.better).toBe('down')
+  })
+})
+
+describe('changeTone', () => {
+  it('colours a change by the direction that is good', () => {
+    expect(changeTone(5)).toBe('positive')
+    expect(changeTone(-5)).toBe('critical')
+    expect(changeTone(5, 'down')).toBe('critical')
+    expect(changeTone(-5, 'down')).toBe('positive')
+    expect(changeTone(0)).toBe('default')
+    expect(changeTone(Number.NaN)).toBe('default')
+    expect(changeTone({ previous: 1, current: 3, delta: 2, pct: 2 }, 'down')).toBe('critical')
   })
 })
 

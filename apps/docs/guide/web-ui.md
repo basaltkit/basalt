@@ -258,6 +258,25 @@ Snapshots match by `billableId`, so feed it two `subscriptions.all()` taken at
 different times (persist a monthly snapshot, or diff a stored one). Everything is
 pure and browser-safe.
 
+### KPI cards: links, change and sparklines
+
+`buildOverview` gives every KPI a stable `key`, and fills `change` from
+`previous` (last period's metrics), `href` from `links` and `trend` from
+`trends`. Numbers where a rise is bad (`pastDue`, `churn`, `failedJobs`) carry
+`better: 'down'`, and `changeTone(kpi.change, kpi.better)` tells the shell
+whether to paint the delta green or red. The fields are optional, so `Kpi` is
+also the type for an app's own indicators:
+
+```ts
+import { change, changeTone, type Kpi } from '@basaltkit/dashboard'
+
+const overdue: Kpi = {
+  key: 'overdue', label: 'Overdue invoices', value: '4',
+  href: '/invoices?overdue=1', better: 'down', change: change(6, 4),
+}
+changeTone(overdue.change!, overdue.better) // 'positive' — fewer is better
+```
+
 ### White-label branding
 
 Selling the panel to other companies? Each tenant ships their own product name,
