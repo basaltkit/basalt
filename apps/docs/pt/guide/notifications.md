@@ -132,6 +132,22 @@ CR/LF no subject ou um endereço malformado em `from`/`to`/`cc`/`bcc`/`replyTo` 
 o vetor clássico `\r\nBcc: evil@x.com` — lança `MailHeaderInjectionError`
 (`MAIL_HEADER_INJECTION`, status HTTP 400). Não o chamas tu; é o ponto único de
 montagem, por isso todos os drivers ficam protegidos, não só o SMTP.
+O nome e o tipo de cada anexo também são verificados (`field: 'attachment'`):
+sem quebras de linha nem separadores de caminho.
+
+### Anexos
+
+```ts
+await mailer.send(InvoiceEmail, { number }, {
+  to: client.billingEmail,
+  attachments: [{ filename: `fatura-${number}.pdf`, content: pdfBytes, contentType: 'application/pdf' }],
+})
+```
+
+`content` é um `Uint8Array`, ou uma string lida como texto UTF-8. Na mensagem
+resolvida vai em base64, para sobreviver a uma volta pela queue. Todos os
+drivers incluídos passam os anexos (o Mailgun muda para multipart); o driver de
+log só mostra o nome, o tipo e o tamanho.
 
 ### Drivers
 

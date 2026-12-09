@@ -210,6 +210,34 @@ await mailer.send(WelcomeEmail, { name: 'Ada' }, {
 
 If `to` or `from` is missing, a `MailIncompleteError` is thrown (code `MAIL_INCOMPLETE`).
 
+### Attachments
+
+Files go in the envelope, next to the recipients — the same mail can be sent
+with or without them:
+
+```ts
+const pdf: Uint8Array = await renderInvoicePdf(invoice)
+
+await mailer.send(InvoiceEmail, { number: invoice.number }, {
+  to: client.billingEmail,
+  attachments: [
+    { filename: `invoice-${invoice.number}.pdf`, content: pdf, contentType: 'application/pdf' },
+    { filename: 'lines.csv', content: csvText, contentType: 'text/csv; charset=utf-8' }, // a string is UTF-8 text
+  ],
+})
+```
+
+On the resolved message the bytes are **base64** (`ResolvedMail.attachments[].content`),
+so a message handed to `useQueue()` survives the JSON of a job payload intact.
+Every built-in driver forwards them: Resend and SES as base64, Mailgun as
+`multipart/form-data`, SMTP (`@basaltkit/mailer-smtp`) as bytes. The `log`
+driver prints each file's name, type and size — never its content.
+
+The filename and content type end up in MIME headers, so the header-injection
+guard checks them too: a line break, a path separator (`/` or `\`) or an empty
+name throws `MailHeaderInjectionError` with `field: 'attachment'`. The mailer
+sets no size limit; each provider does, counted after base64 — check yours.
+
 ### Sender per tenant (multi-tenant)
 
 In a multi-tenant SaaS application (several customers on the same application), each customer may want its own sender. The `from` option accepts a function, evaluated on each send. The `tenantFrom` helper reads `ctx().tenant.mailFrom` from the request context:
@@ -375,7 +403,7 @@ All implement `MailDriver` (`name`, `send(message)`, `disconnect()`):
 | `SmtpMailDriver` | Production | `new SmtpMailDriver({ url })` — sends via nodemailer. Works with SES SMTP credentials too. |
 | `ResendMailDriver` | Production | `new ResendMailDriver({ apiKey, baseUrl?, fetch? })` — Resend HTTP API, no SDK. |
 | `SesMailDriver` | Production | `new SesMailDriver({ region, accessKeyId, secretAccessKey, … })` — SES v2 over HTTPS with a hand-rolled SigV4 signature (`node:crypto` only, no AWS SDK). |
-| `MailgunMailDriver` | Production | `new MailgunMailDriver({ apiKey, domain, region? })` — Mailgun HTTP API, Basic auth, form-encoded body. |
+| `MailgunMailDriver` | Production | `new MailgunMailDriver({ apiKey, domain, region? })` — Mailgun HTTP API, Basic auth, form-encoded body (multipart when there are attachments). |
 | `LogMailDriver` | Development | `new LogMailDriver(sink?, { logBody? })` — prints the envelope; the body honours `logBody`. |
 | `MemoryMailDriver` | Testing | `sent: ResolvedMail[]` property and `ofMail(name)` method. |
 
@@ -390,8 +418,11 @@ so a driver never has to re-validate the envelope.
 | `createMailPreviewServer(previews, opts?)` | function | Browser dev server behind `mail:preview` |
 | `definePreview<T>(preview)` | function | Type-checks a preview's sample data against its mail |
 | `tenantFrom(fallback?)` | function | Dynamic sender that reads `ctx().tenant.mailFrom` |
-| `Envelope` | type | `{ to, from?, cc?, bcc?, replyTo? }` |
-| `ResolvedMail` | type | Final message: `{ mail, to[], from, cc[], bcc[], replyTo?, subject, text?, html? }` |
+| `Envelope` | type | `{ to, from?, cc?, bcc?, replyTo?, attachments? }` |
+| `Attachment` | type | `{ filename, content: Uint8Array \| string, contentType? }` — what you pass |
+| `ResolvedMail` | type | Final message: `{ mail, to[], from, cc[], bcc[], replyTo?, subject, text?, html?, attachments? }` |
+| `ResolvedAttachment` | type | `{ filename, content /* base64 */, contentType? }` — what drivers receive |
+| `attachmentSize(attachment)` | function | Decoded size in bytes of a resolved attachment, without decoding it |
 | `html` / `raw` / `escapeHtml` / `SafeHtml` | HTML safety | Escaping tagged template, its trusted-fragment escape hatch, and the manual escaper |
 | `assertHeaderSafe(message)` | function | The header-injection choke point, exported for custom send paths |
 | `renderPreviewResponse(previews, mailer, pathname, query?)` | function | Pure preview router — assertable without a socket |

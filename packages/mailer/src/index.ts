@@ -9,6 +9,7 @@ import { createMailPreviewServer, type MailPreview } from './preview.js'
 import {
   assertHeaderSafe,
   MailIncompleteError,
+  resolveAttachments,
   toList,
   validateMailData,
   type Envelope,
@@ -39,9 +40,12 @@ export {
   MailHeaderInjectionError,
   MailDeliveryError,
   assertHeaderSafe,
+  attachmentSize,
+  type Attachment,
   type MailDefinition,
   type MailSchema,
   type Envelope,
+  type ResolvedAttachment,
   type ResolvedMail,
 } from './message.js'
 
@@ -134,6 +138,8 @@ export class Mailer {
       text: mail.text?.(validated),
       html,
     }
+    const attachments = resolveAttachments(envelope.attachments)
+    if (attachments) message.attachments = attachments
     // Single header-injection choke point: guards every driver, not just SMTP.
     assertHeaderSafe(message)
     return message
