@@ -150,6 +150,7 @@ the `saas` keyword on npm.
 | `@basaltkit/flags` | Feature flags — per-tenant/user targeting, deterministic rollouts |
 | `@basaltkit/webhooks` | Outbound webhooks — signed delivery, retries, per-tenant subscriptions |
 | `@basaltkit/inbound-mail` | Receive email — signed raw-byte deliveries from a relay, bounded MIME parsing, trusted A-R/ARC verdicts, address routing |
+| `@basaltkit/mailbox` | Read a mailbox — append-only IMAP sync (Gmail, Microsoft 365 over OAuth2) with a cursor per folder, at-least-once delivery, bounded parsing |
 | `@basaltkit/audit` · `@basaltkit/activity` · `@basaltkit/notifications` | Audit trail, activity feed, multi-channel notifications |
 | `@basaltkit/realtime` | Server→client push (WebSocket/SSE), per-tenant channels, presence, events bridge, Redis backplane |
 | `@basaltkit/realtime-client` | Browser client for `@basaltkit/realtime` — subscribe channels over WS/SSE, auto-reconnect, zero deps |
