@@ -521,6 +521,22 @@ roleCatalog })` (or `inheritGlobalRolePermissions`) instead of granting the
 catalogue into every tenant — see
 [One role catalogue for every tenant](/guide/authorization#one-role-catalogue-for-every-tenant).
 
+Each team role is mirrored under its own name by default. When the app's
+permission roles are named differently — or a team role should not become a
+permission role at all — map them with `mirrorRoles`:
+
+```ts
+teamsPlugin({
+  access,
+  mirrorRoles: { admin: 'institution_admin', member: false }, // owner: unlisted, kept as 'owner'
+})
+```
+
+A listed role is renamed, `false` skips it, and an unlisted role keeps its name;
+`mirrorRoles: false` mirrors nothing. Without it, `addMember(…, 'admin')` gives
+the user a permission role `admin` that may carry no grants — harmless, but it
+shows up in `describeAccess()`.
+
 ## Options reference
 
 `teamsPlugin(options)`:
@@ -531,6 +547,7 @@ catalogue into every tenant — see
 | `invitations` | `InvitationStore` | in-memory | Where invitations (hashed tokens) live |
 | `users` | `MemberUserSource` | — | Read-only user directory behind `membersWithUsers` / `roleRecipients`; an `@basaltkit/auth` `UserSource` fits as-is |
 | `access` | `RoleAssigner` | — | Mirrors every membership change into a `@basaltkit/permissions` role grant in the tenant's scope |
+| `mirrorRoles` | `boolean \| Record<string, string \| false>` | `true` | Which permission role each team role is mirrored as: a map renames or (`false`) skips; `false` mirrors nothing |
 | `inviteTtl` | `DurationInput` | `'7d'` | Invitation link lifetime |
 | `roleRank` | `Record<string, number>` | `{ owner: 3, admin: 2, member: 1 }` | Role hierarchy; roles outside the map have no rank (matched exactly) |
 | `grantableRoles` | `TeamRole[]` | `[]` | Unranked roles an acting user may still grant; any other role outside `roleRank` is refused (`TEAM_ROLE_NOT_GRANTABLE`) |

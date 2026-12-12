@@ -635,6 +635,32 @@ prismaMigrator({ configPath: './prisma/tenants/prisma.config.ts', envKey: 'MY_AP
 ```
 :::
 
+### Escrever uma migração dos tenants {#tenant-migration-new}
+
+O `prisma migrate dev` escreve migrações migrando uma base de dados, e o plano
+dos tenants é um schema por tenant. O `tenantMigrationNewCommand()` escreve-as
+em vez dele: repete o histórico dos tenants num schema descartável, compara-o
+com o ficheiro do schema dos tenants, escreve o SQL como a migração seguinte e
+apaga o schema temporário — aconteça o que acontecer. Nenhum schema de um tenant
+é tocado.
+
+```ts
+import { tenantMigrationNewCommand } from '@basaltkit/prisma'
+
+commandsPlugin([tenantMigrationNewCommand()]) // prisma/tenants/{prisma.config.ts,schema.prisma,migrations}
+```
+
+```bash
+pnpm basalt tenant:migration:new add_credits
+# Wrote prisma/tenants/migrations/20261212093000_add_credits/migration.sql — review it, then `basalt tenant:migrate`.
+```
+
+Precisa de um URL PostgreSQL onde criar o schema temporário (`DATABASE_URL`, ou
+a opção `envKey` / `url`) e de um cliente para correr o `CREATE SCHEMA` — o
+cliente central do contexto do comando, que o `prismaPlugin` fornece, ou
+`admin`. O `configPath`, o `schemaPath` e o `migrationsDir` mudam os caminhos.
+Um schema que já coincide com o histórico não escreve nada.
+
 ### Sair com sucesso não prova que aconteceu alguma coisa
 
 O `prisma migrate deploy` sai com código 0 quando **não** encontra migrações

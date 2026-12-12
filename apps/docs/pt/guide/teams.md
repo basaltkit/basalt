@@ -536,6 +536,22 @@ lá também. Define uma vez o que `owner`/`admin`/`member` podem fazer com
 de conceder o catálogo em cada tenant — vê
 [Um catálogo de roles para todos os tenants](/pt/guide/authorization#um-catalogo-de-roles-para-todos-os-tenants).
 
+Por omissão, cada role da equipa é espelhado com o seu próprio nome. Quando os
+roles de permissões da app têm outros nomes — ou um role da equipa não deve
+tornar-se role de permissões — mapeia-os com `mirrorRoles`:
+
+```ts
+teamsPlugin({
+  access,
+  mirrorRoles: { admin: 'institution_admin', member: false }, // owner: não listado, fica 'owner'
+})
+```
+
+Um role listado é renomeado, `false` ignora-o, e um role não listado mantém o
+nome; `mirrorRoles: false` não espelha nada. Sem isto, `addMember(…, 'admin')` dá
+ao utilizador um role de permissões `admin` que pode não ter concessões —
+inofensivo, mas aparece no `describeAccess()`.
+
 ## Referência de opções
 
 `teamsPlugin(options)`:
@@ -546,6 +562,7 @@ de conceder o catálogo em cada tenant — vê
 | `invitations` | `InvitationStore` | em memória | Onde vivem os convites (tokens em hash) |
 | `users` | `MemberUserSource` | — | Directório de utilizadores (só de leitura) por trás de `membersWithUsers` / `roleRecipients`; um `UserSource` do `@basaltkit/auth` serve tal como está |
 | `access` | `RoleAssigner` | — | Espelha cada mudança de membership numa concessão de role de `@basaltkit/permissions` no âmbito do tenant |
+| `mirrorRoles` | `boolean \| Record<string, string \| false>` | `true` | Como que role de permissões cada role da equipa é espelhado: um mapa renomeia ou (`false`) ignora; `false` não espelha nada |
 | `inviteTtl` | `DurationInput` | `'7d'` | Tempo de vida do link de convite |
 | `roleRank` | `Record<string, number>` | `{ owner: 3, admin: 2, member: 1 }` | Hierarquia de roles; roles fora do mapa não têm rank (comparação exacta) |
 | `grantableRoles` | `TeamRole[]` | `[]` | Roles sem rank que um utilizador ativo pode ainda conceder; qualquer outro role fora de `roleRank` é recusado (`TEAM_ROLE_NOT_GRANTABLE`) |

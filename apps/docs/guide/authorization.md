@@ -170,6 +170,10 @@ non-empty string `id` is unauthenticated: `can`/`authorize`/`hasRole` throw
 `AuthRequiredGuardError` (401) rather than evaluating — or crashing on — an
 anonymous caller.
 
+A policy action may itself contain `:` — the resource is the first segment and
+the action is the rest, so `curriculum:plan:approve` reaches the
+`'plan:approve'` check of `definePolicy('curriculum', …)`.
+
 ### Policies decide one object, not a list
 
 A policy answers a yes/no question about **one loaded object**. It cannot
@@ -588,6 +592,39 @@ land in `GLOBAL_SCOPE`. A custom `scope` option decides for itself, and
 hand (`new Gate(...)`) learns that tenancy is active from the `tenancyActive`
 option; `permissionsPlugin` wires it from `tenancyPlugin`'s marker.
 
+## Hierarchical scopes {#scope-parents}
+
+Some grants follow a tree: a coordinator appointed for a faculty manages every
+department under it; a folder's editor edits its subfolders. Give the Gate the
+ancestors of a scope, nearest first, and a check in a scope also consults the
+grants held in its ancestors (then the global scope, as always):
+
+```ts
+permissionsPlugin({
+  store,
+  inheritGlobalRolePermissions: ['coordinator'],
+  scopeParents: async (scope) => (scope.startsWith('unit:') ? await unitAncestry(scope) : []),
+})
+
+await gate.assignRole(ana.id, 'coordinator', 'unit:faculty')
+await gate.canIn(ana, 'curriculum:manage', 'unit:department')  // true — faculty is an ancestor
+await gate.canIn(ana, 'curriculum:manage', 'unit:university')  // false — grants never flow up
+await gate.authorizeIn(ana, 'curriculum:manage', plan.unitScope) // 403 PERMISSION_DENIED otherwise
+```
+
+- `gate.canIn(user, permission, scope)` / `authorizeIn` check in an explicit
+  scope — the one the touched resource belongs to, loaded server-side, never a
+  scope the client sent. `can()`, `authorize()` and `meta.can` walk the
+  ancestors of the request scope the same way.
+- `scopeParents` is asked once per scope per request (cached on the request
+  context). Return only scopes of the same tenant: the answer is trusted. At
+  most 32; the global scopes are dropped, as they are consulted anyway.
+- Writes are never widened: `assignRole(…, 'unit:faculty')` still lands in
+  exactly that scope.
+- `gate.describeAccess(user, { scope })` reports what `canIn()` honours there —
+  roles and grants of the scope and its ancestors — for an interface that shows
+  the doors of one unit.
+
 ## Temporary grants and delegation
 
 Two time-boxed mechanisms sit on top of the standing grants. Both are **opt-in**
@@ -747,6 +784,7 @@ scopes involved: fine for notifications and admin screens, not for a hot path.
 | `now` | `() => number` | `Date.now` | Injectable clock (tests) |
 | `onMissingPolicy` | `'error' \| 'rbac'` | `'error'` | What `can(user, perm, resource)` does when no policy check matches `resource:action`: `'error'` throws `MissingPolicyError` (fail closed), `'rbac'` falls back to the granted permission strings. Also decides whether a resource requirement without a policy refuses the boot |
 | `resourceNotFound` | `'not-found' \| 'deny'` | `'not-found'` | Plugin only. What a [resource requirement](#policies-in-the-guard-resource-requirements) answers when its loader finds nothing: `404 RESOURCE_NOT_FOUND` or an audited `403 PERMISSION_DENIED` |
+| `scopeParents` | `(scope) => string[] \| Promise<string[]>` | — | Ancestors of a scope, nearest first; checks also consult their grants. See [Hierarchical scopes](#scope-parents) |
 | `roleCatalog` | `Record<string, string[]>` | — | Code-defined role → permissions valid in every scope; a role grants them only in the scope where it is held. See [One role catalogue for every tenant](#one-role-catalogue-for-every-tenant) |
 | `inheritGlobalRolePermissions` | `boolean \| string[]` | `false` | A tenant-held role also resolves its permissions from its `GLOBAL_SCOPE` definition (only in that tenant); a list limits it to those role names |
 | `readLegacyGlobalScope` | `boolean` | `false` | Also read rows under the pre-1.5 global scope `'global'` as global. Transition aid — see [The global scope can't be a tenant](#the-global-scope-can-t-be-a-tenant) |

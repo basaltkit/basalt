@@ -136,6 +136,12 @@ export {
   type PrismaStatusTarget,
 } from './status-command.js'
 export {
+  tenantMigrationNewCommand,
+  migrationTimestamp,
+  type TenantMigrationNewCommandConfig,
+  type PrismaScriptRunner,
+} from './migration-new-command.js'
+export {
   tenantMigrateCommand,
   type TenantMigrateCommandConfig,
 } from './migrate-command.js'

@@ -174,6 +174,10 @@ utilizador sem `id` de texto não vazio não está autenticado: `can`/`authorize
 `hasRole` lançam `AuthRequiredGuardError` (401) em vez de avaliar — ou rebentar
 com — um chamador anónimo.
 
+Uma ação de política pode ter ela própria `:` — o recurso é o primeiro segmento
+e a ação é o resto, por isso `curriculum:plan:approve` chega à verificação
+`'plan:approve'` de `definePolicy('curriculum', …)`.
+
 ### As políticas decidem um objeto, não uma lista
 
 Uma política responde sim/não sobre **um objeto já carregado**. Não responde a
@@ -606,6 +610,41 @@ por si, e `allowGlobalWrites: true` repõe o fallback antigo por inteiro. Um Gat
 construído à mão (`new Gate(...)`) sabe que a tenancy está ativa pela opção
 `tenancyActive`; o `permissionsPlugin` liga-a ao marcador do `tenancyPlugin`.
 
+## Scopes hierárquicos {#scope-parents}
+
+Algumas concessões seguem uma árvore: um coordenador nomeado para uma faculdade
+gere todos os departamentos dela; o editor de uma pasta edita as subpastas. Dá ao
+Gate os ascendentes de um scope, do mais próximo para o mais distante, e uma
+verificação num scope consulta também as concessões dos seus ascendentes (depois
+o scope global, como sempre):
+
+```ts
+permissionsPlugin({
+  store,
+  inheritGlobalRolePermissions: ['coordinator'],
+  scopeParents: async (scope) => (scope.startsWith('unit:') ? await unitAncestry(scope) : []),
+})
+
+await gate.assignRole(ana.id, 'coordinator', 'unit:faculty')
+await gate.canIn(ana, 'curriculum:manage', 'unit:department')  // true — a faculdade é ascendente
+await gate.canIn(ana, 'curriculum:manage', 'unit:university')  // false — as concessões nunca sobem
+await gate.authorizeIn(ana, 'curriculum:manage', plan.unitScope) // senão 403 PERMISSION_DENIED
+```
+
+- O `gate.canIn(user, permission, scope)` / `authorizeIn` verifica num scope
+  explícito — o do recurso tocado, carregado no servidor, nunca um scope enviado
+  pelo cliente. O `can()`, o `authorize()` e o `meta.can` percorrem da mesma
+  forma os ascendentes do scope do pedido.
+- O `scopeParents` é perguntado uma vez por scope por pedido (em cache no
+  contexto do pedido). Devolve só scopes do mesmo tenant: a resposta é confiada.
+  No máximo 32; os scopes globais são descartados, porque são consultados de
+  qualquer forma.
+- As escritas nunca se alargam: `assignRole(…, 'unit:faculty')` continua a cair
+  exatamente nesse scope.
+- O `gate.describeAccess(user, { scope })` reporta o que o `canIn()` honra lá —
+  roles e concessões do scope e dos seus ascendentes — para uma interface que
+  mostra as portas de uma unidade.
+
 ## Concessões temporárias e delegação
 
 Dois mecanismos limitados no tempo assentam sobre as concessões permanentes.
@@ -771,6 +810,7 @@ O `permissionsPlugin(options)` recebe as mesmas opções que `new Gate(options)`
 | `now` | `() => number` | `Date.now` | Relógio injetável (testes) |
 | `onMissingPolicy` | `'error' \| 'rbac'` | `'error'` | O que `can(user, perm, resource)` faz quando nenhum check de política corresponde a `resource:action`: `'error'` lança `MissingPolicyError` (falha fechada), `'rbac'` volta às strings de permissão concedidas. Decide também se um requisito de recurso sem política recusa o boot |
 | `resourceNotFound` | `'not-found' \| 'deny'` | `'not-found'` | Só no plugin. O que um [requisito de recurso](#politicas-no-guard-requisitos-de-recurso) responde quando o loader não encontra nada: `404 RESOURCE_NOT_FOUND` ou um `403 PERMISSION_DENIED` auditado |
+| `scopeParents` | `(scope) => string[] \| Promise<string[]>` | — | Ascendentes de um scope, do mais próximo; as verificações consultam também as concessões deles. Vê [Scopes hierárquicos](#scope-parents) |
 | `roleCatalog` | `Record<string, string[]>` | — | Role → permissões definido em código, válido em todos os scopes; um role só as concede no scope onde é detido. Vê [Um catálogo de roles para todos os tenants](#um-catalogo-de-roles-para-todos-os-tenants) |
 | `inheritGlobalRolePermissions` | `boolean \| string[]` | `false` | Um role detido num tenant resolve também as permissões da sua definição em `GLOBAL_SCOPE` (só nesse tenant); uma lista limita-o a esses roles |
 | `readLegacyGlobalScope` | `boolean` | `false` | Ler também as linhas do scope global anterior à 1.5 (`'global'`) como globais. Ajuda de transição — vê [O scope global não pode ser um tenant](#o-scope-global-nao-pode-ser-um-tenant) |

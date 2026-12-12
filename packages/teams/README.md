@@ -304,6 +304,7 @@ Options (`TeamsOptions`; `TeamsPluginOptions` is the same minus `hooks`, plus `a
 | `invitations` | `InvitationStore` | `MemoryInvitationStore` | Where invitations live. |
 | `users` | `MemberUserSource` | — | Read-only user directory for `membersWithUsers` / `roleRecipients`. An `@basaltkit/auth` `UserSource` fits as-is. |
 | `access` | `RoleAssigner` | — | Mirrors roles (e.g. permissions' AccessStore). |
+| `mirrorRoles` | `boolean \| Record<string, string \| false>` | `true` | Which permission role each team role is mirrored as: `{ admin: 'institution_admin', member: false }` renames and skips; unlisted roles keep their name; `false` mirrors nothing. |
 | `inviteTtl` | `DurationInput` | `'7d'` | Invitation link validity. |
 | `roleRank` | `Record<string, number>` | `{ owner: 3, admin: 2, member: 1 }` | Role hierarchy. |
 | `grantableRoles` | `readonly TeamRole[]` | `[]` | Unranked roles an acting user may still grant. |

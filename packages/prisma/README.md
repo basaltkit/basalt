@@ -427,6 +427,17 @@ By default each tenant is migrated with `prismaMigrator()`, which runs `npx pris
 
 In a command (`runCli`), `prismaPlugin` puts its central `client` in `ctx().db`, so `db()` and `tenantClient()` resolve outside a request too.
 
+### `tenant:migration:new` — writing a tenant migration
+
+`prisma migrate dev` migrates one database; the tenant plane is a schema per tenant. `tenantMigrationNewCommand()` replays the tenant history into a scratch schema, diffs it against the tenant schema file, writes `<migrationsDir>/<timestamp>_<name>/migration.sql` and drops the scratch schema. No tenant is touched.
+
+```ts
+commandsPlugin([tenantMigrationNewCommand()]) // defaults: prisma/tenants/{prisma.config.ts,schema.prisma,migrations}
+// pnpm basalt tenant:migration:new add_credits
+```
+
+Needs a PostgreSQL URL (`DATABASE_URL`, `envKey` or `url`) and a client for `CREATE SCHEMA` (the command context's, from `prismaPlugin({ client })`, or `admin`). See [Writing a tenant migration](https://basaltkit-docs.pages.dev/guide/database-per-tenant#tenant-migration-new).
+
 ### `tenant:migrate` CLI command
 
 A ready-to-use command-line version — register it with `@basaltkit/cli`'s `commandsPlugin`:

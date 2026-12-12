@@ -241,6 +241,16 @@ function assertPermissions(value: unknown, operation: string): asserts value is 
   for (const permission of value as unknown[]) assertPermission(permission, operation)
 }
 
+/** `resource:action` of a policy lookup: the action is everything after the first ':' (`plan:approve`). */
+function splitPolicyPermission(permission: string): [string, string] | undefined {
+  const at = permission.indexOf(':')
+  if (at <= 0 || at === permission.length - 1) return undefined
+  return [permission.slice(0, at), permission.slice(at + 1)]
+}
+
+/** `scopeParents` answers, per request context, per Gate. */
+const scopeParentsCache = new WeakMap<object, WeakMap<object, Map<string, readonly string[]>>>()
+
 function assertScope(value: unknown, operation: string): asserts value is string {
   if (typeof value !== 'string' || value.length === 0) {
     throw new TypeError(`${operation}: scope must be a non-empty string`)
@@ -519,6 +529,24 @@ export interface GateOptions {
    */
   inheritGlobalRolePermissions?: boolean | readonly string[]
   /**
+   * Hierarchical scopes: the ancestors of a scope, nearest first — a faculty
+   * for a department, the university for a faculty. A check in a scope then
+   * also consults the grants held in its ancestors (then the global scope, as
+   * always), so a role assigned on `unit:faculty` holds on every department
+   * under it. Asked for the request scope by `can()`/`authorize()`/`meta.can`
+   * and for an explicit scope by {@link Gate.canIn}; answered once per scope per
+   * request (cached on the request context).
+   *
+   * ```ts
+   * scopeParents: async (scope) => scope.startsWith('unit:') ? unitAncestry(scope) : []
+   * ```
+   *
+   * The answer is trusted: return only scopes of the same tenant. At most 32;
+   * the global scopes are dropped (they are consulted anyway). Writes are
+   * never widened — a grant still lands in exactly the scope it names.
+   */
+  scopeParents?: (scope: string) => readonly string[] | Promise<readonly string[]>
+  /**
    * Let a write with no explicit `scope` land in {@link GLOBAL_SCOPE} when no
    * tenant is in the context, even though tenancy is active. Default `false`:
    * in a multi-tenant app such a write throws {@link ScopeRequiredError}
@@ -671,9 +699,34 @@ export class Gate {
       }
     }
 
-    if (await this.canDirect(user.id, permission)) return true
-    if (await this.canViaDelegation(user.id, permission)) return true
+    const scopes = await this.checkScopes(this.scope())
+    if (await this.canDirect(user.id, permission, scopes)) return true
+    if (await this.canViaDelegation(user.id, permission, scopes)) return true
     return false
+  }
+
+  /**
+   * `can()` in an explicit scope — the unit, project or folder the action
+   * touches — instead of the request's: the grants held there, in its
+   * ancestors ({@link GateOptions.scopeParents}) and globally. RBAC only: a
+   * resource check belongs to a policy, which can call `canIn()` itself.
+   *
+   * The scope must come from the resource (loaded server-side), never from
+   * the client: the check answers for whatever scope it is given.
+   */
+  async canIn(user: PolicyUser, permission: string, scope: string): Promise<boolean> {
+    if (!isPolicyUser(user)) throw new AuthRequiredGuardError()
+    assertPermission(permission, 'canIn')
+    assertScope(scope, 'canIn')
+    if (await this.options.superAdmin?.(user)) return true
+    const scopes = await this.checkScopes(scope)
+    if (await this.canDirect(user.id, permission, scopes)) return true
+    return this.canViaDelegation(user.id, permission, scopes)
+  }
+
+  /** Like {@link canIn}, but throws PERMISSION_DENIED (403). */
+  async authorizeIn(user: PolicyUser, permission: string, scope: string): Promise<void> {
+    if (!(await this.canIn(user, permission, scope))) throw await this.denied(user.id, permission, scope)
   }
 
   /**
@@ -722,9 +775,9 @@ export class Gate {
 
   /** The filter for exactly `resource:action` — the same lookup rules as {@link policyCheck}. */
   private policyFilter(permission: string): PolicyFilter<unknown> | undefined {
-    const segments = permission.split(':')
-    if (segments.length !== 2) return undefined
-    const [resourceName, action] = segments as [string, string]
+    const split = splitPolicyPermission(permission)
+    if (!split) return undefined
+    const [resourceName, action] = split
     const filters = this.policies.get(resourceName)?.filters
     if (!filters || !Object.hasOwn(filters, action)) return undefined
     const filter = filters[action]
@@ -756,9 +809,9 @@ export class Gate {
    * not decide it — that is a missing policy, not a match.
    */
   private policyCheck(permission: string): PolicyCheck<never> | undefined {
-    const segments = permission.split(':')
-    if (segments.length !== 2) return undefined
-    const [resourceName, action] = segments as [string, string]
+    const split = splitPolicyPermission(permission)
+    if (!split) return undefined
+    const [resourceName, action] = split
     const policy = this.policies.get(resourceName)
     if (!policy || !Object.hasOwn(policy.checks, action)) return undefined
     const check = policy.checks[action]
@@ -792,6 +845,34 @@ export class Gate {
     const scopes = [this.scope(), GLOBAL_SCOPE]
     if (this.options.readLegacyGlobalScope) scopes.push(LEGACY_GLOBAL_SCOPE)
     return scopes.filter((scope, index, all) => all.indexOf(scope) === index)
+  }
+
+  /** `scope`, its ancestors (`scopeParents`), then the global scope(s) — what a check consults. */
+  private async checkScopes(scope: string): Promise<string[]> {
+    const scopes = [scope, ...(await this.ancestors(scope)), GLOBAL_SCOPE]
+    if (this.options.readLegacyGlobalScope) scopes.push(LEGACY_GLOBAL_SCOPE)
+    return scopes.filter((candidate, index, all) => all.indexOf(candidate) === index)
+  }
+
+  private async ancestors(scope: string): Promise<readonly string[]> {
+    const parents = this.options.scopeParents
+    if (!parents || isReservedScope(scope)) return []
+    const context = tryCtx() as object | undefined
+    let cache = context ? scopeParentsCache.get(context)?.get(this) : undefined
+    const hit = cache?.get(scope)
+    if (hit) return hit
+    const answer: unknown = await parents(scope)
+    if (!Array.isArray(answer) || answer.length > 32 || !answer.every((item) => typeof item === 'string' && item.length > 0)) {
+      throw new TypeError(`scopeParents(${scope}) must return an array of at most 32 non-empty scope strings`)
+    }
+    const result = Object.freeze((answer as string[]).filter((item, index, all) => item !== scope && !isReservedScope(item) && all.indexOf(item) === index))
+    if (context) {
+      let byGate = scopeParentsCache.get(context)
+      if (!byGate) scopeParentsCache.set(context, (byGate = new WeakMap()))
+      if (!cache) byGate.set(this, (cache = new Map()))
+      cache.set(scope, result)
+    }
+    return result
   }
 
   /** The union of the user's roles over every scope a check consults. */
@@ -909,8 +990,8 @@ export class Gate {
    * Emits `permission:denied` and returns the error to throw. Every refusal
    * the package makes goes through here, so the audit trail sees them all.
    */
-  async denied(userId: string, permission: string): Promise<PermissionDeniedError> {
-    await this.emit('permission:denied', { userId, permission, scope: this.scope() })
+  async denied(userId: string, permission: string, scope: string = this.scope()): Promise<PermissionDeniedError> {
+    await this.emit('permission:denied', { userId, permission, scope })
     return new PermissionDeniedError(permission)
   }
 
@@ -1172,18 +1253,22 @@ export class Gate {
    * still decided by the Gate — this only lets an interface show the doors
    * that open and hide the ones that don't.
    */
-  async describeAccess(user: PolicyUser): Promise<AccessReport> {
+  async describeAccess(user: PolicyUser, options: { scope?: string } = {}): Promise<AccessReport> {
     if (!isPolicyUser(user)) throw new AuthRequiredGuardError()
+    if (options.scope !== undefined) assertScope(options.scope, 'describeAccess')
+    // The scopes a check in that scope (default: the request's) consults —
+    // its ancestors included, so the report matches canIn()/can().
+    const scopes = await this.checkScopes(options.scope ?? this.scope())
     const superAdmin = (await this.options.superAdmin?.(user)) === true
     const grants: AccessGrant[] = superAdmin ? [{ permission: '*', source: 'super-admin' }] : []
-    grants.push(...(await this.directGrants(user.id)))
+    grants.push(...(await this.directGrants(user.id, scopes)))
 
     if (this.options.delegations) {
       const now = this.now()
-      for (const scope of this.scopes()) {
+      for (const scope of scopes) {
         for (const d of await this.options.delegations.activeTo(user.id, scope, now)) {
           if (!isLiveDelegation(d, user.id, scope, now)) continue
-          const bound = await this.directGrants(d.fromUserId)
+          const bound = await this.directGrants(d.fromUserId, scopes)
           for (const pattern of d.permissions) {
             for (const held of bound) {
               const permission = permissionMeet(pattern, held.permission)
@@ -1203,8 +1288,10 @@ export class Gate {
       }
     }
 
+    const roles = new Set<string>()
+    for (const scope of scopes) for (const role of await this.options.store.getUserRoles(user.id, scope)) roles.add(role)
     return {
-      roles: await this.effectiveRoles(user.id),
+      roles: [...roles],
       permissions: [...new Set(grants.map((g) => g.permission))].sort(),
       superAdmin,
       grants: dedupeGrants(grants),
@@ -1216,10 +1303,10 @@ export class Gate {
    * standing user and role grants plus live temporary grants, over every
    * scope a check consults. No delegation (delegations don't chain).
    */
-  private async directGrants(userId: string): Promise<AccessGrant[]> {
+  private async directGrants(userId: string, scopes: string[] = this.scopes()): Promise<AccessGrant[]> {
     const grants: AccessGrant[] = []
     const now = this.now()
-    for (const scope of this.scopes()) {
+    for (const scope of scopes) {
       for (const permission of await this.options.store.getUserPermissions(userId, scope)) {
         grants.push({ permission, source: 'direct', scope })
       }
