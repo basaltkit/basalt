@@ -1,5 +1,20 @@
 # @basaltkit/audit
 
+## 3.3.0
+
+### Minor Changes
+
+- 12e1a6b: Audit in production says when it cannot be verified, and reads by period or actor are indexed.
+  
+  - `auditPlugin` with no `integrity` option logs a boot warning when `NODE_ENV=production` (BK-U10): the trail is written without a hash chain. Set `integrity`, or `integrity: 'none'` to keep a plain trail and silence it.
+  - The audit-prisma schemas (PostgreSQL and MySQL) add `@@index([at])` and `@@index([actorId, at])` (BK-U20); existing installs pick them up with their next migration (`basalt prisma:sync`, then `prisma migrate dev`). audit-sqlite's `migrate()` adds `idx_audit_at` and `idx_audit_actor`.
+- b0ad646: `audit.record(event, payload, { tx })` writes the entry inside the caller's transaction, so it commits with the change it describes or disappears with it (BK-U21). New optional `AuditStore.inTransaction(tx)` and `AuditStore.lockChain(tenantId)`; `PrismaAuditStore` implements both (a PostgreSQL `pg_advisory_xact_lock` on the chain, skipped on MySQL/SQLite) and `SqliteAuditStore` implements `inTransaction`. A store without it throws instead of writing outside the transaction. `AuditChainConflictError` now carries status 409.
+
+### Patch Changes
+
+- Updated dependencies [12e1a6b]
+  - @basaltkit/events@1.4.0
+
 ## 3.2.1
 
 ### Patch Changes

@@ -1,5 +1,17 @@
 # @basaltkit/auth
 
+## 5.3.0
+
+### Minor Changes
+
+- 12e1a6b: `canSignIn` policy for disabled accounts (BK-U13). `createAuth({ canSignIn: (user) => user.status === 'active' })` is asked on password, social and SSO login, refresh, `createSession()` and every request carrying a bearer token or a session. A refused account gets `403 AUTH_ACCOUNT_DISABLED` (`AccountDisabledError`, exported); a refused refresh also revokes the token family. `auth.canSignIn(user)` / `auth.assertCanSignIn(user)` run the same check. No policy, no change.
+- b0ad646: `authRoutes({ password })` no longer applies the password policy to `POST /auth/login` (only register and reset): an account whose password predates a stricter policy can sign in again, and a failed login no longer reveals the policy (BK-U17). Login keeps the 1024-character cap. A revoked access token (`revokeAllTokens`, password reset) is now `401 AUTH_TOKEN_INVALID` ("The token is invalid.") instead of the `400` of expired e-mail links (BK-U14).
+
+### Patch Changes
+
+- Updated dependencies [12e1a6b]
+  - @basaltkit/http@3.1.0
+
 ## 5.2.0
 
 ### Minor Changes
