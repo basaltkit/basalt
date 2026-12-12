@@ -1,5 +1,22 @@
 # @basaltkit/permissions
 
+## 5.2.0
+
+### Minor Changes
+
+- 12e1a6b: Revoke and sync a role's permissions (BK-U15), and reach the access store from the container (BK-U09).
+  
+  - `gate.revokeFromRole(role, permissions, scope?)` removes permissions from a role and emits the new `permission:revoked` hook (captured by `auditPlugin`).
+  - `gate.syncRole(role, permissions, scope?)` makes the stored role match a declared list — grants what is missing, revokes what is not declared — and returns `{ granted, revoked }`.
+  - `AccessStore.revokeFromRole?` is a new optional method, implemented by `MemoryAccessStore`, `prismaAccessStore` (needs `deleteMany` on the role-permission model, which every generated client has) and `sqliteAccessStore`. A custom store without it makes both Gate calls throw a `TypeError` naming the method.
+  - `permissionsPlugin` registers its store as `ACCESS_STORE`, so a seed or a command reaches the same instance.
+- a062950: Hierarchical scopes (BK-U16). `GateOptions.scopeParents: (scope) => ancestors` makes a grant held on a scope hold below it (a faculty's coordinator on its departments). `can()`/`authorize()`/`meta.can` walk the ancestors of the request scope; new `gate.canIn(user, permission, scope)` / `gate.authorizeIn()` check in an explicit scope; `describeAccess(user, { scope })` reports what holds there. Answers are cached per request, validated (at most 32, global scopes dropped), and writes are never widened. Policy actions may now contain `:` — `curriculum:plan:approve` reaches the `'plan:approve'` check of `definePolicy('curriculum', …)` (previously such permissions never reached a policy).
+
+### Patch Changes
+
+- Updated dependencies [12e1a6b]
+  - @basaltkit/http@3.1.0
+
 ## 5.1.0
 
 ### Minor Changes
