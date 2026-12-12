@@ -37,7 +37,7 @@ Within `@basaltkit/ai` itself there are two halves. The **offline** half
 source files — no network, no key, safe in CI. The **model-backed** half
 (`ai:plan`, `ai:make`, `--review`) calls an LLM through a provider you choose.
 Nothing in either half touches your database except the explicitly gated
-`prisma db push`.
+`prisma migrate dev`.
 
 ## Install (dev-only)
 
@@ -116,7 +116,7 @@ Run them as `pnpm basalt ai:…` in the app, or as `basalt ai:…` once the
 | `basalt ai:doctor` | Diagnostics only (no fixes applied) | no | no | `1` if any **error**-severity finding |
 | `basalt ai:fix [id]` | Apply an auto-fixable diagnostic | no | **source files** | `1` only if the requested `id` has no auto-fix |
 | `basalt ai:plan "…"` | Natural language → architecture plan | **yes** | no | `1` on empty request, no provider, or a bad model response |
-| `basalt ai:make "…"` | Plan **and** implement a feature | **yes** | **source files** (+ opt-in DB push) | `1` if the review gate fails or any step fails |
+| `basalt ai:make "…"` | Plan **and** implement a feature | **yes** | **source files** (+ opt-in migration) | `1` if the review gate fails or any step fails |
 
 ### `basalt ai` — the overview
 
@@ -233,17 +233,17 @@ basalt ai:make "an invoices module per tenant: number, amount, issue date and st
 | Flag | Effect |
 | --- | --- |
 | `--dry-run` | Generate in memory, write nothing; skips both prompts (great with `--review`) |
-| `--yes` | Skip the confirmation prompt — **and pre-consent to `prisma db push`** |
+| `--yes` | Skip the confirmation prompt — **and pre-consent to `prisma migrate dev`** |
 | `--force` | Overwrite files that already exist instead of refusing |
-| `--migrate` | Run `prisma db push` after generating |
-| `--no-migrate` | Suppress the "run `prisma db push` now?" prompt entirely |
+| `--migrate` | Run `prisma migrate dev` after generating |
+| `--no-migrate` | Suppress the "run `prisma migrate dev` now?" prompt entirely |
 | `--review` | An LLM **Review agent** critiques the generated code |
 | `--verify` | Run the project's typecheck (`pnpm -s typecheck`) after generating |
 
 ::: warning `--yes` implies `--migrate`
 The confirmation prompt and the migration prompt are the same consent in the
-CLI's model: passing `--yes` pre-approves the write *and* runs `prisma db push`.
-If you want the files but not the schema push, use `--no-migrate` alongside it,
+CLI's model: passing `--yes` pre-approves the write *and* runs `prisma migrate dev`.
+If you want the files but not the migration, use `--no-migrate` alongside it,
 or answer the prompts interactively.
 :::
 
@@ -265,7 +265,7 @@ A full backend vertical per entity — all through official APIs:
 
 The model is merged into `prisma/schema.prisma` (models already present are left
 alone), and the resource is auto-wired into `src/app.ts`. The step people forget
-is the schema push: without it the regenerated Prisma client has no delegate for
+is the migration: without it the regenerated Prisma client has no delegate for
 the new model and every route 500s — which is exactly why the command offers to
 run it for you.
 
@@ -281,7 +281,7 @@ export AI_PROVIDER=openai AI_BASE_URL=… AI_API_KEY=… AI_MODEL=…
 
 pnpm basalt ai:make "an invoices module per tenant: number, amount, issue date and status (paid/pending), linked to a client"
 # 1. review the plan → confirm
-# 2. answer 'y' to run `prisma db push`
+# 2. answer 'y' to run `prisma migrate dev`
 # 3. restart the dev server so it loads the regenerated Prisma client
 ```
 
@@ -345,9 +345,9 @@ It reads the *same* `AI_*` environment variables, documented below.
 | Flag | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `--dry-run` | boolean | `false` | In-memory build: no writes, no prompts. The way to inspect a build before trusting it |
-| `--yes` | boolean | `false` | Skip the write confirmation **and** pre-consent to `prisma db push` |
+| `--yes` | boolean | `false` | Skip the write confirmation **and** pre-consent to `prisma migrate dev` |
 | `--force` | boolean | `false` | Overwrite existing files; without it a clash aborts with `FileExistsError` |
-| `--migrate` | boolean | `false` | Run `prisma db push` right after merging the model |
+| `--migrate` | boolean | `false` | Run `prisma migrate dev` right after merging the model |
 | `--no-migrate` | boolean | `false` | Never offer the migration prompt — for when you manage migrations yourself |
 | `--review` | boolean | `false` | Run the LLM Review agent over the generated code; an error-severity issue exits `1` |
 | `--verify` | boolean | `false` | Run `pnpm -s typecheck` in the project (180 s timeout); a failure exits `1` |
@@ -386,13 +386,13 @@ read exactly the same set.
 | `ai:make — the plan has no entity to generate.` | `runMake` | `1` | The plan came back with an empty `entities` array — rephrase the request |
 | `ai:make — nothing to generate: the plan reuses ecosystem packages. …` | `runMake` | `1` | Programmatic/MCP only (the CLI stops earlier with exit `0`): every capability is covered by a package — run the listed `package` steps |
 | `Refusing to overwrite existing files (use force to replace): …` | `FileExistsError` (`@basaltkit/generator`) | `1` | A generated path already exists — re-run with `--force` |
-| `✗ prisma db push failed: …` | `runPrismaPush` | `1` | `DATABASE_URL` unreachable, or the merged model doesn't validate |
+| `✗ prisma migrate dev failed: …` | `runPrismaMigrate` | `1` | `DATABASE_URL` unreachable, or the merged model doesn't validate |
 | `Usage: basalt ai:plan "<what you want to build>"` | `commands.ts` | `1` | The request argument was empty |
 | ``no auto-fix — apply manually (see `basalt ai:doctor`)`` | `planFix` | `1` (only when an `id` was given) | The rule has no auto-fixer — only two rules do |
 | `target file not found` | `planFix` | `1` (only when an `id` was given) | The fix's target (`src/app.ts`, `src/env.ts`) wasn't detected — the outcome is `unfixable` |
 
 - **Every route 500s right after `ai:make`** — the Prisma client wasn't
-  regenerated. Run `npx prisma db push` and **restart the dev server**; the
+  regenerated. Run `npx prisma migrate dev` and `npx prisma generate`, then **restart the dev server**; the
   running process holds the old client.
 - **`ai:doctor` is green in dev and red in CI (or vice-versa)** — the rules read
   files, not environment. A different checkout layout (no `src/app.ts`, a
@@ -405,7 +405,7 @@ read exactly the same set.
   Leave streaming on, or lower `maxTokens` via `ai:plan` over MCP; `AI_STREAM=false`
   makes this *more* likely, not less.
 - **`ai:make --yes` migrated when you didn't want it to** — `--yes` pre-consents to
-  `prisma db push`. Add `--no-migrate`.
+  `prisma migrate dev`. Add `--no-migrate`.
 - **A tenant-scoped model came out without `tenantId`** — the deterministic review
   gate reports it as a `Tenant isolation` failure and exits `1`. Fix the plan (say
   "per tenant" explicitly) rather than patching the generated model.

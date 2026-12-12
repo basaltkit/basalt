@@ -58,21 +58,46 @@ export interface PrismaPushResult {
 }
 
 /**
- * Run the project's own `prisma db push` — creates the table(s) and regenerates the client.
- * Best-effort. `--no` keeps npx from downloading a Prisma CLI the project does not have
- * (npm's `latest` is the Prisma 8 release candidate, which has no `db push`).
+ * Run the project's own `prisma migrate dev --name <name>`, then `prisma
+ * generate` (Prisma 7's `migrate dev` no longer generates the client). Never
+ * `db push`: an app that boots with `assertMigrated` refuses a database
+ * without migration history, and production has nothing to replay (BK-U04).
+ * Best-effort. `--no` keeps npx from downloading a Prisma CLI the project does
+ * not have.
  */
-export async function runPrismaPush(baseDir: string): Promise<PrismaPushResult> {
+export async function runPrismaMigrate(baseDir: string, name: string): Promise<PrismaPushResult> {
+  const options = { cwd: baseDir, timeout: 180_000, maxBuffer: 10 * 1024 * 1024 }
+  let output = ''
   try {
-    const { stdout } = await run('npx', ['--no', '--', 'prisma', 'db', 'push'], {
-      cwd: baseDir,
-      timeout: 180_000,
-      maxBuffer: 10 * 1024 * 1024,
-    })
-    return { ok: true, output: stdout.slice(-2000) }
+    const migrate = await run('npx', ['--no', '--', 'prisma', 'migrate', 'dev', '--name', migrationName(name)], options)
+    output += migrate.stdout
+    const generate = await run('npx', ['--no', '--', 'prisma', 'generate'], options)
+    output += generate.stdout
+    return { ok: true, output: output.slice(-2000) }
   } catch (error) {
     const e = error as { stdout?: string; stderr?: string; message?: string }
-    const output = (e.stdout ?? '') + (e.stderr ?? '') || e.message || 'unknown error'
-    return { ok: false, output: output.slice(-3000) }
+    const failed = (e.stdout ?? '') + (e.stderr ?? '') || e.message || 'unknown error'
+    return { ok: false, output: (output + failed).slice(-3000) }
   }
+}
+
+/** A migration name Prisma accepts: lowercase words joined by `_`, at most 60 characters. */
+export function migrationName(name: string): string {
+  const clean = name
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 60)
+    .replace(/_+$/, '')
+  return clean || 'ai_make'
+}
+
+/**
+ * @deprecated Runs `prisma migrate dev` + `prisma generate` now: `db push`
+ * leaves no migration history, which `assertMigrated` refuses. Use
+ * {@link runPrismaMigrate}, which takes the migration name.
+ */
+export async function runPrismaPush(baseDir: string): Promise<PrismaPushResult> {
+  return runPrismaMigrate(baseDir, 'ai_make')
 }

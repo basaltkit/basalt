@@ -170,16 +170,17 @@ tenant without DNS. It also lets any client pick any tenant, so it never runs
 outside `NODE_ENV === 'test'`. "Not production" is not the same condition:
 staging runs with other values and inherits the door.
 Even where it runs, it cannot override the host: the subdomain and domain
-resolvers are authoritative, so `nosuch.example.com` answers 404 instead of
-asking the header, and the header is only consulted when the host names no
+resolvers are authoritative, so `nosuch.example.com` answers 404 on every
+route (account and sign-in routes included) instead of asking the header, and the header is only consulted when the host names no
 tenant at all.
 
 **One reserved list.** `www`, `app`, `api`, `admin`, `central`, `platform`,
 `mail`, `static`, `docs`, `status` — whatever names your apex, your API host and
 your marketing pages use. The framework only reserves `global`. Put the list in
 one module and use it in three places: `validateTenantId` (so `tenancy.create()`
-refuses it), the sign-up validator (so the user gets a 400, not a 500) and the
-subdomain resolver if you wrap it. Two lists drift: we found one where sign-up
+refuses it), the sign-up validator (so the user gets a 400, not a 500) and
+`subdomainResolver({ base, exclude: RESERVED })` (so `admin.example.com` is your
+platform host, not an unknown tenant answered with 404). Two lists drift: we found one where sign-up
 allowed `central` and the plan schema did not.
 
 **`canonicalDomain` on the plugin, not at the call site.** The tenant's own

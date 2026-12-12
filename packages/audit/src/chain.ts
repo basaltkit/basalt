@@ -55,6 +55,8 @@ export function parseAuditChainKey(key: string): string | undefined {
  * silently accept a duplicate), otherwise concurrent writers fork the chain.
  */
 export class AuditChainConflictError extends BasaltError {
+  /** A concurrent writer won: retry (the store's own writes do; a caller's transaction is retried by the caller). */
+  readonly status = 409
   constructor(tenantId: string | undefined, seq: number | undefined, options?: ErrorOptions) {
     super(
       'AUDIT_CHAIN_CONFLICT',

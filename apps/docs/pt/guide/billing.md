@@ -795,7 +795,7 @@ um 402 `BILLING_SUBSCRIPTION_REQUIRED` permanente — enquanto a falha real
 aconteceu antes, no Prisma. Se as subscrições nunca ativam, verifica este modelo
 primeiro.
 
-Acrescenta as duas colunas e corre `npx prisma db push` (ou gera uma migração).
+Acrescenta as duas colunas e cria uma migração com `npx prisma migrate dev`.
 :::
 
 ```ts

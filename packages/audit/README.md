@@ -130,6 +130,25 @@ The scope can only **narrow**: inside a context with a tenant (or a user), a
 different `scope.tenantId` (or `scope.actorId`) throws a `TypeError`. Queue jobs
 need neither: `@basaltkit/queue` restores the dispatcher's tenant and user.
 
+#### Inside your transaction
+
+Pass the caller's transaction as `tx` and the entry is written inside it — it
+commits with the change it describes, or disappears with it:
+
+```ts
+await prisma.$transaction(async (tx) => {
+  await tx.unit.create({ data })
+  await audit.record('unit.created', { id: data.id }, { tx })
+})
+```
+
+The store must implement `inTransaction(tx)` (`@basaltkit/audit-prisma` and
+`@basaltkit/audit-sqlite` do; others throw a `TypeError`). With a hash chain, a
+concurrent writer can make the insert fail with `AuditChainConflictError` (409),
+aborting the transaction: retry it like a serialization failure. On PostgreSQL the
+Prisma store takes a transaction-scoped advisory lock on the chain first, so
+concurrent transactions take turns instead.
+
 The `audit:` event prefix is **reserved** for framework events. Today only
 `'audit:redacted'` is enforced — `record('audit:redacted', …)` throws a
 `TypeError`, because only `audit.redact()` may write it — but do not name your

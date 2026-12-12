@@ -45,7 +45,7 @@ model AuthAccountLink    { id String @id  provider String  subject String  userI
 model AuthPasskey        { id String @id  credentialId String  userId String  publicKey String  counter BigInt  transports String?  deviceName String?  createdAt DateTime  lastUsedAt DateTime?  @@index([userId]) @@map("auth_passkeys") }
 ```
 
-Then `prisma migrate dev` (or `prisma db push`) and `prisma generate`.
+Then `prisma migrate dev` and `prisma generate`. Not `prisma db push`: it leaves no migration history, and `assertMigrated` refuses that database.
 
 > `scopes` and `recoveryCodes` use PostgreSQL scalar lists (`String[]`). On a
 > database without scalar-list support, model them as `Json` (the stores read

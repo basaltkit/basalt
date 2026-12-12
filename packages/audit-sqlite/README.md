@@ -106,6 +106,7 @@ END;
 
 ## Notes
 
+- **Inside your transaction.** `audit.record(event, payload, { tx: db })` writes through the `DatabaseSync` connection that holds your `BEGIN`, so the entry commits or rolls back with your change. SQLite transactions belong to the connection: pass the one you ran `BEGIN` on.
 - **Append-only by contract** — one `audit_entries` table, no delete; the only
   update is the attested erasure above.
 - Queries return **newest-first** with the same filters as the in-memory store:

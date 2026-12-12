@@ -175,8 +175,8 @@ qualquer tenant, por isso nunca corre fora de `NODE_ENV === 'test'`. "Não é
 produção" não é a mesma condição: o staging corre com outros valores e herda a
 porta aberta.
 Mesmo onde corre, não se sobrepõe ao host: os resolvers de subdomínio e de
-domínio são autoritativos, por isso `nosuch.example.com` responde 404 em vez de
-perguntar ao header, e o header só é consultado quando o host não nomeia tenant
+domínio são autoritativos, por isso `nosuch.example.com` responde 404 em todas as
+rotas (as de conta e de login incluídas) em vez de perguntar ao header, e o header só é consultado quando o host não nomeia tenant
 nenhum.
 
 **Uma lista reservada.** `www`, `app`, `api`, `admin`, `central`, `platform`,
@@ -184,7 +184,9 @@ nenhum.
 páginas de marketing usam. O framework só reserva `global`. Põe a lista num
 módulo e usa-a em três sítios: no `validateTenantId` (para o `tenancy.create()`
 a recusar), no validador do signup (para o utilizador receber um 400, não um
-500) e no resolver de subdomínio se o embrulhares. Duas listas divergem:
+500) e no `subdomainResolver({ base, exclude: RESERVED })` (para o
+`admin.example.com` ser o host da plataforma e não um tenant desconhecido que
+responde 404). Duas listas divergem:
 encontrámos uma em que o signup permitia `central` e o schema de planos não.
 
 **`canonicalDomain` no plugin, não no ponto de chamada.** O domínio

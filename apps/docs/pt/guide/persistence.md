@@ -107,10 +107,12 @@ createApp({
 Não copies os modelos à mão — corre **`basalt prisma:sync`**. Descobre todos os pacotes
 `@basaltkit/*-prisma` instalados e funde os modelos de que precisam no teu
 `prisma/schema.prisma` (interativo por predefinição; `--yes` adiciona-os todos,
-`--only=auth,teams` restringe, `--push` aplica imediatamente):
+`--only=auth,teams` restringe, `--migrate` corre `prisma migrate dev` para cada schema
+que mudou). Nunca `db push`: a app arranca com `assertMigrated` e recusa uma base
+sem histórico de migrações, por isso o `--push` é recusado:
 
 ```bash
-pnpm basalt prisma:sync --push        # adiciona modelos em falta + cria as tabelas
+pnpm basalt prisma:sync --migrate     # adiciona modelos em falta + cria a migração e as tabelas
 ```
 
 É idempotente e nunca toca nos teus próprios modelos. Quando o teu `datasource` é
@@ -547,6 +549,32 @@ sem ator — a não ser que lhe dês um:
   outro tenant. Ambos os valores têm de ser strings imprimíveis não vazias com no
   máximo 256 caracteres. Nunca reencaminhes input do cliente para ele.
 
+#### Registar dentro da tua transacção {#audit-in-transaction}
+
+O `audit.record()` escreve pelo cliente do próprio store — outra ligação, fora de
+qualquer `$transaction` que tenhas aberta. Se essa transacção fizer rollback (uma
+falha de serialização no `COMMIT`, uma verificação posterior que lança), o trilho
+fica com uma entrada para uma alteração que nunca aconteceu. Passa a tua transacção
+como `tx`:
+
+```ts
+await prisma.$transaction(async (tx) => {
+  const unit = await tx.unit.create({ data })
+  await audit.record('unit.created', { id: unit.id }, { tx })
+}, { isolationLevel: 'Serializable' })
+```
+
+A entrada passa a confirmar-se com a alteração que descreve, ou a desaparecer com
+ela. O `@basaltkit/audit-prisma` e o `@basaltkit/audit-sqlite` suportam-no (o store
+implementa `inTransaction(tx)`); o store em memória e os outros lançam um `TypeError`
+em vez de escreverem fora da transacção. Com `integrity: 'hash-chain'` em
+PostgreSQL, o store obtém um advisory lock da transacção sobre a cadeia antes de ler
+a cabeça, para que transacções concorrentes que estendem a mesma cadeia esperem a
+sua vez (libertado no `COMMIT`/`ROLLBACK`). Um conflito que ainda assim aconteça
+(MySQL, ou um snapshot `Serializable` tirado antes do lock) faz falhar o insert com
+`AuditChainConflictError` (409) e aborta a tua transacção: repete-a como qualquer
+falha de serialização.
+
 #### Atribuir chamadores não humanos {#attributing-non-human-callers}
 
 Dentro de um pedido, o ator é `ctx().user?.id`, por isso um chamador sem
@@ -955,7 +983,7 @@ plugin que o consome — vê [Auth](/pt/guide/auth), [Teams](/pt/guide/teams),
 
 | Erro | Código | Quando |
 | --- | --- | --- |
-| `Error: @basaltkit/<pkg>-prisma: the Prisma client has no <model> model.` | — | Uma factory `prisma*` correu contra um cliente cujo schema não tem os modelos. Corre `basalt prisma:sync --push` e depois `prisma generate`. Clientes lazy/proxy (base de dados por tenant) saltam a verificação e falham na primeira utilização |
+| `Error: @basaltkit/<pkg>-prisma: the Prisma client has no <model> model.` | — | Uma factory `prisma*` correu contra um cliente cujo schema não tem os modelos. Corre `basalt prisma:sync --migrate` e depois `prisma generate`. Clientes lazy/proxy (base de dados por tenant) saltam a verificação e falham na primeira utilização |
 | `Error: @basaltkit/tenancy-prisma: domain "…" is already owned by tenant "…".` | — | O `save()` tentou reivindicar um domínio personalizado que pertence a outro tenant. Os domínios são globalmente únicos para o encaminhamento ser inequívoco; o save inteiro é rejeitado antes de qualquer escrita. A source SQLite impõe a mesma regra com uma constraint PRIMARY KEY, dentro de uma transação que faz rollback |
 | `ColumnLengthError: @basaltkit/<pkg>-prisma: <Model>.<column> is N characters, over its column limit of M.` | `COLUMN_LENGTH_EXCEEDED` | Um store configurado com `columnLimits` recusou um valor que a sua coluna MySQL não comporta. Nada foi escrito. Alarga a coluna e sobe o limite, ou encurta o valor — vê [MySQL](#mysql) |
 | `AggregateError` vindo de `bus.emit(...)` | — | Uma escrita de captura do outbox falhou. A captura é aguardada de propósito — o emissor tem de ver a falha em vez de acreditar que um evento perdido foi registado |

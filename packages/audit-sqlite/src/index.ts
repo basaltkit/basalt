@@ -156,6 +156,19 @@ type Bindable = null | number | string
 export class SqliteAuditStore implements AuditStore {
   constructor(private readonly db: DatabaseSync) {}
 
+  /**
+   * This store over the connection that holds the caller's transaction (BK-U21).
+   * SQLite transactions belong to the connection: pass the `DatabaseSync` the
+   * caller ran `BEGIN` on (usually the same one this store was built with).
+   */
+  inTransaction(tx: unknown): SqliteAuditStore {
+    if (tx === this.db) return this
+    if (tx === null || typeof tx !== 'object' || typeof (tx as { prepare?: unknown }).prepare !== 'function') {
+      throw new TypeError('@basaltkit/audit-sqlite: inTransaction needs the DatabaseSync connection that holds the transaction')
+    }
+    return new SqliteAuditStore(tx as DatabaseSync)
+  }
+
   async append(entry: AuditEntry): Promise<void> {
     this.insert(entry)
   }

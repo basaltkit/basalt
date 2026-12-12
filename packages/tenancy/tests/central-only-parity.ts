@@ -12,7 +12,7 @@ import { ctx, definePlugin, ensureMetadata } from '@basaltkit/core'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BasaltRoute } from '../../http/src/index.js'
 import type { ParityDriver } from '../../http/tests/adapter-parity.js'
-import { headerResolver, MemoryTenantSource, tenancyPlugin } from '../src/index.js'
+import { authoritative, headerResolver, MemoryTenantSource, tenancyPlugin } from '../src/index.js'
 
 const NOT_FOUND = { error: { code: 'NOT_FOUND', message: 'Route not found.' } }
 
@@ -117,6 +117,44 @@ export function centralOnlyParitySuite(adapter: string, driver: ParityDriver): v
       expect(res.status).toBe(200)
       expect(res.json).toEqual({ tenant: 'acme' })
       expect(switched).toEqual(['acme'])
+    })
+
+    // BK-U02: an authoritative resolver (a subdomain, here stood in for by a
+    // header the test controls: fetch cannot set Host) names a tenant that
+    // does not exist. The central plane must not answer on that host.
+    const bySubdomain = (unknownTenant?: 'central') =>
+      tenancyPlugin({
+        source: new MemoryTenantSource().add({ id: 'acme', name: 'Acme' }),
+        resolvers: [
+          authoritative((request) => {
+            const raw = request.headers?.['x-subdomain']
+            const value = Array.isArray(raw) ? raw[0] : raw
+            return value ? { id: value } : null
+          }),
+        ],
+        ...(unknownTenant ? { unknownTenant } : {}),
+      })
+
+    it('answers an unknown tenant host with 404 on tenant: false and central-only routes (BK-U02)', async () => {
+      reset()
+      const send = await driver.boot(routes, [bySubdomain(), signIn])
+      for (const url of ['/account', '/platform/plans']) {
+        const res = await send({ method: 'GET', url, headers: { 'x-subdomain': 'nosuch', 'x-user': 'u1' } })
+        expect(res.status).toBe(404)
+        expect((res.json as { error: { code: string } }).error.code).toBe('TENANCY_NOT_RESOLVED')
+      }
+      expect(log).toEqual([])
+      // The apex (no subdomain) and a real tenant still work.
+      expect((await send({ method: 'GET', url: '/account' })).json).toEqual({ tenant: null })
+      expect((await send({ method: 'GET', url: '/account', headers: { 'x-subdomain': 'acme' } })).json).toEqual({ tenant: 'acme' })
+    })
+
+    it("unknownTenant: 'central' keeps serving tenant: false routes without a tenant", async () => {
+      reset()
+      const send = await driver.boot(routes, [bySubdomain('central'), signIn])
+      const res = await send({ method: 'GET', url: '/account', headers: { 'x-subdomain': 'nosuch' } })
+      expect(res.status).toBe(200)
+      expect(res.json).toEqual({ tenant: null })
     })
 
     it('refuses to boot on a meta.tenant value it does not know', async () => {

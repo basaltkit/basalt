@@ -8,7 +8,7 @@ import { createPlan, withGeneratorEntities } from './plan/plan.js'
 import { renderPlan } from './plan/render.js'
 import { packageSteps, runMake } from './make/make.js'
 import { renderMakeResult } from './make/render.js'
-import { runPrismaPush } from './make/schema.js'
+import { runPrismaMigrate } from './make/schema.js'
 import { verifyProject } from './make/verify.js'
 import { reviewImplementation } from './review/review.js'
 import { renderAgentReview } from './review/render.js'
@@ -177,7 +177,7 @@ export function aiCommands(options: AiCommandsOptions = {}): CommandDefinition[]
         '--dry-run': 'Show what would be generated, write nothing',
         '--yes': 'Skip the confirmation (also runs the migration)',
         '--force': 'Overwrite files that already exist',
-        '--migrate': 'Run prisma db push for the new models',
+        '--migrate': 'Run prisma migrate dev for the new models',
         '--no-migrate': 'Never offer the migration',
         '--review': 'Agent review of the generated code',
         '--verify': 'Typecheck the project afterwards',
@@ -264,7 +264,7 @@ export function aiCommands(options: AiCommandsOptions = {}): CommandDefinition[]
           result = await runMake(ctx, plan, {
             baseDir,
             force: flags['force'] === true,
-            // --migrate, or --yes (pre-consented), runs prisma db push inside runMake.
+            // --migrate, or --yes (pre-consented), runs prisma migrate dev inside runMake.
             migrate: flags['migrate'] === true || flags['yes'] === true,
           })
         } catch (error) {
@@ -273,7 +273,7 @@ export function aiCommands(options: AiCommandsOptions = {}): CommandDefinition[]
         }
         renderMakeResult(result, io)
 
-        // The step most often forgotten: without db push the Prisma client has no
+        // The step most often forgotten: without a migration the Prisma client has no
         // delegate for the new model, so every route 500s. Offer it right here.
         if (
           !result.migration &&
@@ -286,19 +286,22 @@ export function aiCommands(options: AiCommandsOptions = {}): CommandDefinition[]
         ) {
           io.log('')
           const ok = await io.confirm(
-            'Run `prisma db push` now to create the table(s) + regenerate the Prisma client? (the routes 500 until you do)',
+            'Run `prisma migrate dev` now to create the table(s) + regenerate the Prisma client? (the routes 500 until you do)',
           )
           if (ok) {
-            io.log('Running prisma db push...')
-            const push = await runPrismaPush(baseDir)
+            io.log('Running prisma migrate dev...')
+            const push = await runPrismaMigrate(
+              baseDir,
+              `add_${result.resources.filter((r) => r.prisma).map((r) => r.name).join('_')}`,
+            )
             io.log(
               push.ok
-                ? '✓ prisma db push done — restart the dev server to load the regenerated client.'
-                : `✗ prisma db push failed:\n${push.output}`,
+                ? '✓ prisma migrate dev done — restart the dev server to load the regenerated client.'
+                : `✗ prisma migrate dev failed:\n${push.output}`,
             )
             if (!push.ok) return 1
           } else {
-            io.log('Skipped — run `npx prisma db push` and restart the server before using the routes.')
+            io.log('Skipped — run `npx prisma migrate dev` and restart the server before using the routes.')
           }
         }
 

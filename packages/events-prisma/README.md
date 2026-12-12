@@ -33,7 +33,7 @@ pnpm add @basaltkit/events @basaltkit/events-prisma
 Don't hand-copy the model — run **`basalt prisma:sync`** (from [`@basaltkit/prisma`](https://github.com/basaltkit/basalt/tree/main/packages/prisma)), which discovers every installed `@basaltkit/*-prisma` package and merges its models into your `prisma/schema.prisma`:
 
 ```bash
-pnpm basalt prisma:sync --push        # add the OutboxEntry model + create the table
+pnpm basalt prisma:sync --migrate     # add the OutboxEntry model + its migration
 ```
 
 Or copy the reference model from [`prisma/schema.prisma`](./prisma/schema.prisma):

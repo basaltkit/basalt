@@ -282,9 +282,12 @@ fastifyPlugin({ routes: [...appRoutes, ...authRoutes(), ...mfaRoutes(), ...apiKe
 | `POST /auth/verify/request` · `POST /auth/verify` | `{ email }` · `{ token }` | email verification |
 | `POST /auth/password/forgot` · `POST /auth/password/reset` | `{ email }` · `{ token, password }` | password reset |
 
-`password` is validated at `min(8)` and `email` as an email address on every
+A new `password` (register, reset) is validated at `min(8)`, or against the
+`authRoutes({ password })` policy, and `email` as an email address on every
 route that takes them — a shorter password is a `400` validation error, not a
-weak account. Inputs are also size-capped before any work is done: emails at 254
+weak account. **Login never applies the policy**: an account whose password
+predates a stricter policy still signs in, and a stranger learns nothing about
+the policy from a failed login. Inputs are also size-capped before any work is done: emails at 254
 characters, passwords at 1024 (whatever `password` policy you pass), tokens at
 512 — an oversized body is a `400`, never a hash.
 
@@ -459,7 +462,9 @@ token whose user no longer exists is refused.
 
 `auth.revokeAllTokens(userId)` is a full "log out everywhere": it revokes every
 refresh token and server-side session of the user and, with a `tokenVersions`
-store, every outstanding access token.
+store, every outstanding access token. A revoked access token is answered like
+any other dead credential: `401 AUTH_TOKEN_INVALID`, never the `400` of an
+expired e-mail link.
 
 ::: tip Writing your own store
 `AuthTokenStore.markUsed` and `RefreshTokenStore.markUsed` return

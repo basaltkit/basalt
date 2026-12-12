@@ -37,6 +37,21 @@ describe('FA-007 — authoritative resolvers: no fall-through to a client header
     expect(await t.resolve({ headers: { host: 'nosuch.app.com', 'x-tenant-id': 'globex' } })).toBeNull()
   })
 
+  it('resolveClaim tells an unknown subdomain from the apex (BK-U02)', async () => {
+    const t = new Tenancy(source(), [subdomainResolver({ base: 'app.com', exclude: ['admin'] }), headerResolver()])
+    expect(await t.resolveClaim({ headers: { host: 'nosuch.app.com' } })).toEqual({ tenant: null, unknownTenant: true })
+    expect(await t.resolveClaim({ headers: { host: 'app.com' } })).toEqual({ tenant: null, unknownTenant: false })
+    expect(await t.resolveClaim({ headers: { host: 'www.app.com' } })).toEqual({ tenant: null, unknownTenant: false })
+    // a platform host listed in `exclude` is not a tenant claim at all
+    expect(await t.resolveClaim({ headers: { host: 'ADMIN.app.com' } })).toEqual({ tenant: null, unknownTenant: false })
+    // an unknown custom domain is not (domainResolver cannot tell it from the apex)
+    const d = new Tenancy(source(), [domainResolver()])
+    expect(await d.resolveClaim({ headers: { host: 'evil.example' } })).toEqual({ tenant: null, unknownTenant: false })
+    // strict mode agrees
+    const strict = new Tenancy({ source: source(), resolvers: [subdomainResolver({ base: 'app.com' }), headerResolver()], onConflict: 'error' })
+    expect(await strict.resolveClaim({ headers: { host: 'nosuch.app.com', 'x-tenant-id': 'globex' } })).toEqual({ tenant: null, unknownTenant: true })
+  })
+
   it('the header can never override a real subdomain, whatever the list order', async () => {
     const t = new Tenancy(source(), [headerResolver(), subdomainResolver({ base: 'app.com' })])
     expect((await t.resolve({ headers: { host: 'acme.app.com', 'x-tenant-id': 'globex' } }))?.id).toBe('acme')

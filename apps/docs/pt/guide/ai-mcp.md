@@ -207,7 +207,7 @@ seguinte. Entrada:
   "workspaceRoot": ".",                 // opcional, confinado ao diretório de arranque
   "mode": "preview",                    // "preview" (predefinição) | "apply"
   "force": false,                       // sobrescreve ficheiros existentes (só no apply)
-  "migrate": false                      // corre `prisma db push` (só no apply)
+  "migrate": false                      // corre `prisma migrate dev` (só no apply)
 }
 ```
 
@@ -233,7 +233,7 @@ modelo de segurança é o ponto central.
 - **O apply é explícito.** É preciso `mode:"apply"` para escrever.
 - **Sobrescrever exige `force`.** Um `apply` recusa-se a esmagar ficheiros
   existentes a menos que `force:true`.
-- **O `migrate` tem duplo portão.** O `prisma db push` só corre com `migrate:true`, e
+- **O `migrate` tem duplo portão.** O `prisma migrate dev` só corre com `migrate:true`, e
   nunca por predefinição.
 - **As escritas estão confinadas ao workspace.** Um `workspaceRoot` (ou qualquer
   caminho-alvo) que escape ao diretório de arranque — via travessia `..`, caminho
@@ -458,7 +458,7 @@ stdin.
 | `basalt_make` | `workspaceRoot` | `string` | `cwd` do servidor | Tem de ficar dentro do diretório de arranque — imposto, não indicativo |
 | `basalt_make` | `mode` | `'preview' \| 'apply'` | `'preview'` | `apply` é o único valor que escreve |
 | `basalt_make` | `force` | `boolean` | `false` | Permite sobrescrever os caminhos reportados em `preview.clashes` |
-| `basalt_make` | `migrate` | `boolean` | `false` | Corre `prisma db push` depois de escrever (só no apply) |
+| `basalt_make` | `migrate` | `boolean` | `false` | Corre `prisma migrate dev` depois de escrever (só no apply) |
 
 ## Modos de falha & resolução de problemas
 
@@ -497,7 +497,7 @@ malformado produz um código de erro de protocolo.
   regras têm auto-corretores; as restantes são decisões manuais deliberadas.
 - **As rotas dão 500 depois do `mode:"apply"`** — foi adicionado um model Prisma mas
   o cliente não foi regenerado. Volta a correr o `apply` com `migrate:true`, ou corre
-  `npx prisma db push` tu mesmo, e depois reinicia o dev server.
+  `npx prisma migrate dev` tu mesmo, e depois reinicia o dev server.
 - **O progresso nunca chega** — estás no transporte HTTP. Ele é só pedido/resposta;
   as notificações servidor→cliente precisam de stdio.
 - **O servidor arranca mas o cliente não mostra nada** — em stdio, o stdout *é* o

@@ -14,7 +14,7 @@ export interface MakeOptions {
   softDelete?: boolean
   /** Path to the Prisma schema to merge models into. Default `prisma/schema.prisma`. */
   schemaPath?: string
-  /** After merging models, run `prisma db push` (creates tables + regenerates the client). */
+  /** After merging models, run `prisma migrate dev` + `prisma generate` (creates tables + regenerates the client). */
   migrate?: boolean
   /** Abort the operation (checked at each resource boundary). */
   signal?: AbortSignal
@@ -35,7 +35,7 @@ export interface SchemaMerge {
   written: boolean
 }
 
-/** Result of an opt-in `prisma db push`. */
+/** Result of an opt-in `prisma migrate dev` + `prisma generate`. */
 export interface Migration {
   ok: boolean
   /** Tail of the command output. */

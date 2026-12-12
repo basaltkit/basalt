@@ -143,7 +143,7 @@ describe('multi-entity permission guards', () => {
 
 // ── Fix #3: follow-up text; external-relation note ──
 describe('follow-ups', () => {
-  it('recommends prisma db push and notes a relation to a model not in the plan', async () => {
+  it('recommends prisma migrate dev and notes a relation to a model not in the plan', async () => {
     const p = plan(
       [{ name: 'Consulta', tenantScoped: true, relations: [{ name: 'paciente', model: 'Paciente' }], fields: [{ name: 'inicio', type: 'DateTime' }] }],
       [],
@@ -151,7 +151,7 @@ describe('follow-ups', () => {
     )
     const r = await runMake(ctx, p, { dryRun: true, baseDir: '/p' })
     const text = r.followUps.join('\n')
-    expect(text).toMatch(/prisma db push/)
+    expect(text).toMatch(/prisma migrate dev/)
     expect(text).not.toMatch(/prisma:sync/)
     expect(text).toMatch(/not in this plan \(Paciente\)/)
   })

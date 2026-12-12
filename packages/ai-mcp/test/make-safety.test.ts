@@ -125,7 +125,7 @@ describe('basalt_make — safety (temp-dir sandbox)', () => {
     expect(isError(r3)).toBe(false)
   })
 
-  it('does NOT run prisma db push unless migrate:true (default apply leaves migration undefined)', async () => {
+  it('does NOT run prisma migrate dev unless migrate:true (default apply leaves migration undefined)', async () => {
     const server = buildAiMcpServer({ cwd: root })
     const res = await call(server, { plan: PLAN, mode: 'apply' })
     expect(isError(res)).toBe(false)

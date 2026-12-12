@@ -35,7 +35,7 @@ export function renderMakeResult(result: MakeResult, io: LineWriter): void {
     }
   }
   if (result.migration) {
-    io.log(result.migration.ok ? 'Migration: ✓ prisma db push' : 'Migration: ✗ prisma db push failed')
+    io.log(result.migration.ok ? 'Migration: ✓ prisma migrate dev' : 'Migration: ✗ prisma migrate dev failed')
     if (!result.migration.ok) {
       for (const line of result.migration.output.split('\n').slice(-6)) io.log(`  ${line}`)
     }

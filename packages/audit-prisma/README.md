@@ -242,6 +242,7 @@ See the [MySQL section of the persistence guide](https://basaltkit-docs.pages.de
   `?tenantId[not]=x` — would be read by Prisma as an operator; it throws a
   `TypeError` instead, as does a `limit` that is not a non-negative safe integer.
 - The `payload` is stored as JSON text and round-trips unchanged.
+- **Inside your transaction.** `audit.record(event, payload, { tx })` writes through the `tx` of your `$transaction(async (tx) => ...)` (`store.inTransaction(tx)`), so the entry commits or rolls back with your change. With a hash chain on PostgreSQL it first takes `pg_advisory_xact_lock` on the chain, so concurrent transactions extending it take turns; on MySQL/SQLite the lock is skipped and the `(chain, seq)` unique constraint alone refuses a duplicate link (`AuditChainConflictError`, 409: retry the transaction).
 - For **database-per-tenant**, route the store through the active tenant's client
   — see the [Database-per-tenant guide](https://basaltkit-docs.pages.dev/guide/database-per-tenant).
 - `PrismaAuditClient` types delegate **arguments** as `any` (returns stay precise)

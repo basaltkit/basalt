@@ -105,10 +105,12 @@ createApp({
 Don't hand-copy the models — run **`basalt prisma:sync`**. It discovers every
 installed `@basaltkit/*-prisma` package and merges the models they need into your
 `prisma/schema.prisma` (interactive by default; `--yes` adds them all,
-`--only=auth,teams` restricts, `--push` applies immediately):
+`--only=auth,teams` restricts, `--migrate` runs `prisma migrate dev` for each schema
+that changed). Never `db push`: the app boots with `assertMigrated` and refuses a
+database without migration history, so `--push` is refused:
 
 ```bash
-pnpm basalt prisma:sync --push        # add missing models + create the tables
+pnpm basalt prisma:sync --migrate     # add missing models + create the migration and the tables
 ```
 
 It's idempotent and never touches your own models. When your `datasource` is
@@ -530,6 +532,31 @@ actor — unless you give it one:
   rather than writing into another tenant's chain. Both values must be non-empty
   printable strings of at most 256 characters. Never forward client input into it.
 
+#### Recording inside your transaction {#audit-in-transaction}
+
+`audit.record()` writes through the store's own client — another connection,
+outside any `$transaction` you have open. If that transaction then rolls back (a
+serialization failure at `COMMIT`, a later check that throws), the trail keeps an
+entry for a change that never happened. Pass your transaction as `tx`:
+
+```ts
+await prisma.$transaction(async (tx) => {
+  const unit = await tx.unit.create({ data })
+  await audit.record('unit.created', { id: unit.id }, { tx })
+}, { isolationLevel: 'Serializable' })
+```
+
+The entry now commits with the change it describes, or disappears with it.
+`@basaltkit/audit-prisma` and `@basaltkit/audit-sqlite` support it (a store
+implements `inTransaction(tx)`); the memory store and others throw a `TypeError`
+rather than write outside the transaction. With `integrity: 'hash-chain'` on
+PostgreSQL, the store takes a transaction-scoped advisory lock on the chain before
+reading its head, so concurrent transactions extending the same chain take turns
+(released at `COMMIT`/`ROLLBACK`). A conflict that still happens (MySQL, or a
+`Serializable` snapshot taken before the lock) fails the insert with
+`AuditChainConflictError` (409) and aborts your transaction: retry it like any
+serialization failure.
+
 #### Attributing non-human callers {#attributing-non-human-callers}
 
 Inside a request the actor is `ctx().user?.id`, so a caller without a user (a
@@ -925,7 +952,7 @@ configured on the plugin that consumes it — see [Auth](/guide/auth),
 
 | Error | Code | When |
 | --- | --- | --- |
-| `Error: @basaltkit/<pkg>-prisma: the Prisma client has no <model> model.` | — | A `prisma*` factory ran against a client whose schema lacks the models. Run `basalt prisma:sync --push`, then `prisma generate`. Lazy/proxy clients (database-per-tenant) skip the check and fail at first use instead |
+| `Error: @basaltkit/<pkg>-prisma: the Prisma client has no <model> model.` | — | A `prisma*` factory ran against a client whose schema lacks the models. Run `basalt prisma:sync --migrate`, then `prisma generate`. Lazy/proxy clients (database-per-tenant) skip the check and fail at first use instead |
 | `Error: @basaltkit/tenancy-prisma: domain "…" is already owned by tenant "…".` | — | `save()` tried to claim a custom domain another tenant owns. Domains are globally unique so routing stays unambiguous; the whole save is rejected before any write. The SQLite source enforces the same rule with a PRIMARY KEY constraint, inside a transaction that rolls back |
 | `ColumnLengthError: @basaltkit/<pkg>-prisma: <Model>.<column> is N characters, over its column limit of M.` | `COLUMN_LENGTH_EXCEEDED` | A store configured with `columnLimits` refused a value its MySQL column cannot hold. Nothing was written. Widen the column and raise the limit, or shorten the value — see [MySQL](#mysql) |
 | `AggregateError` from `bus.emit(...)` | — | A `captureEvents` outbox write failed. The capture is awaited on purpose — the emitter must see the failure rather than believe a lost event was recorded |

@@ -70,4 +70,18 @@ describe('F-22 · authRoutes({ password })', () => {
     const body = corpoDe(authRoutes({ password: { minLength: 12 } }), '/auth/register')
     expect(body.safeParse({ email: 'nao-e-email', password: '123456789012' }).success).toBe(false)
   })
+
+  it('never applies to login: an older, shorter password still signs in (BK-U17)', () => {
+    // A stricter policy adopted later must not lock out the accounts created
+    // before it, and a 400 on login would tell a stranger what the policy is.
+    const routes = authRoutes({ password: { minLength: 12 }, rateLimit: false })
+    const body = corpoDe(routes, '/auth/login')
+    expect(body.safeParse({ email: 'a@b.pt', password: '123456789' }).success).toBe(true)
+    expect(body.safeParse({ email: 'a@b.pt', password: 'x' }).success).toBe(true)
+    expect(body.safeParse({ email: 'a@b.pt', password: '' }).success).toBe(false)
+    // the length cap still protects the hasher
+    expect(body.safeParse({ email: 'a@b.pt', password: 'x'.repeat(10_000) }).success).toBe(false)
+    // and the same policy still governs register
+    expect(corpoDe(routes, '/auth/register').safeParse({ email: 'a@b.pt', password: '123456789' }).success).toBe(false)
+  })
 })

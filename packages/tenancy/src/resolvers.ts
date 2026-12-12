@@ -48,16 +48,19 @@ function hostOf(request: ResolutionRequest): string | undefined {
 }
 
 /**
- * acme.basalt.app → { id: 'acme' }. Ignores the bare base domain and 'www'.
- * Authoritative: `nosuch.basalt.app` resolves to no tenant, never to a fallback.
+ * acme.basalt.app → { id: 'acme' }. Ignores the bare base domain, 'www' and
+ * every subdomain in `exclude` (the platform's own hosts: `admin`, `api`).
+ * Authoritative: `nosuch.basalt.app` names a tenant that does not exist, so the
+ * tenancy plugin answers 404 there (see `unknownTenant`), never a fallback.
  */
-export function subdomainResolver(options: { base: string }): TenantResolver {
+export function subdomainResolver(options: { base: string; exclude?: readonly string[] }): TenantResolver {
   const suffix = `.${tryNormalizeDomain(options.base) ?? options.base.toLowerCase()}`
+  const excluded = new Set(['www', ...(options.exclude ?? []).map((name) => name.toLowerCase())])
   return authoritative((request) => {
     const host = hostOf(request)
     if (!host || !host.endsWith(suffix)) return null
     const subdomain = host.slice(0, -suffix.length)
-    if (!subdomain || subdomain === 'www' || subdomain.includes('.')) return null
+    if (!subdomain || excluded.has(subdomain) || subdomain.includes('.')) return null
     return { id: subdomain }
   })
 }

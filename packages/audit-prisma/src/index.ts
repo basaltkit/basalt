@@ -79,6 +79,8 @@ export interface PrismaAuditClient {
   }
   /** Interactive transaction, used by `redact()`. Every generated client has it. */
   $transaction?(fn: (tx: any) => Promise<any>, options?: any): Promise<any>
+  /** Raw statement, used by `lockChain()` inside a caller's transaction. Every generated client has it. */
+  $executeRawUnsafe?(query: string, ...values: any[]): Promise<number>
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
@@ -135,6 +137,16 @@ function isChainConflict(error: unknown): boolean {
   if (target === undefined) return true
   const text = Array.isArray(target) ? target.join(',') : String(target)
   return /chain|seq/i.test(text)
+}
+
+/**
+ * The database has no `pg_advisory_xact_lock` (MySQL, SQLite): Prisma reports
+ * an unknown function as a raw-query failure (`P2010`) whose message names it.
+ */
+function isMissingAdvisoryLock(error: unknown): boolean {
+  const e = error as { code?: unknown; message?: unknown } | null
+  const message = typeof e?.message === 'string' ? e.message : ''
+  return /pg_advisory_xact_lock|hashtext/i.test(message) && !/deadlock/i.test(message)
 }
 
 /** The `AuditEntry` columns the store writes as strings. */
@@ -195,12 +207,47 @@ export interface PrismaAuditStoreOptions {
 
 export class PrismaAuditStore implements AuditStore {
   private readonly limits: AuditColumnLimits | undefined
+  /** Set once the database refused the PostgreSQL advisory lock (MySQL, SQLite). */
+  private advisoryLock: { supported: boolean } = { supported: true }
 
   constructor(
     private readonly client: PrismaAuditClient,
-    options: PrismaAuditStoreOptions = {},
+    private readonly options: PrismaAuditStoreOptions = {},
   ) {
     this.limits = resolveColumnLimits(PKG, options.columnLimits, auditMysqlColumnLimits)
+  }
+
+  /**
+   * This store over the caller's transaction client — what
+   * `audit.record(event, payload, { tx })` writes through, so the entry
+   * commits or rolls back with the caller's own writes (BK-U21).
+   */
+  inTransaction(tx: unknown): PrismaAuditStore {
+    const client = tx as PrismaAuditClient | null
+    if (client === null || typeof client !== 'object' || typeof client.auditEntry?.create !== 'function') {
+      throw new TypeError(`${PKG}: inTransaction needs the Prisma transaction client (the \`tx\` of $transaction(async (tx) => ...))`)
+    }
+    const store = new PrismaAuditStore(client, this.options)
+    store.advisoryLock = this.advisoryLock
+    return store
+  }
+
+  /**
+   * Inside a caller's transaction: a PostgreSQL transaction-scoped advisory
+   * lock on the chain, so two transactions extending the same chain take
+   * turns instead of both linking after the same head. Released at COMMIT or
+   * ROLLBACK. On a database without advisory locks (MySQL, SQLite: a failed
+   * statement there does not abort the transaction) it is skipped from then
+   * on, and the `(chain, seq)` unique constraint alone refuses a duplicate link.
+   */
+  async lockChain(tenantId: string | undefined): Promise<void> {
+    if (!this.advisoryLock.supported || typeof this.client.$executeRawUnsafe !== 'function') return
+    try {
+      await this.client.$executeRawUnsafe('SELECT pg_advisory_xact_lock(1096114543, hashtext($1))', auditChainKey(tenantId))
+    } catch (error) {
+      if (!isMissingAdvisoryLock(error)) throw error
+      this.advisoryLock.supported = false
+    }
   }
 
   async append(entry: AuditEntry): Promise<void> {

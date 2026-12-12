@@ -158,3 +158,33 @@ describe('F-19 · without targets, nothing changes', () => {
     expect(central).toContain('model AuthUser')
   })
 })
+
+describe('BK-U04 · never suggest or run `prisma db push`', () => {
+  const planos = () =>
+    prismaSyncCommand({
+      targets: {
+        central: { schemaPath: 'prisma/schema.prisma', domains: ['tenancy'] },
+        tenant: { schemaPath: 'prisma/tenants/schema.prisma', domains: ['auth'] },
+      },
+    })
+
+  it('suggests migrate dev with each plane config, never db push', async () => {
+    const p = projecto()
+    const { codigo, rows } = await correr(p.raiz, planos(), { yes: true })
+    const text = rows.join('\n')
+    expect(codigo).toBe(0)
+    expect(text).not.toContain('db push')
+    // --yes wrote each plane its own config, so the suggestion names it
+    expect(text).toContain('npx prisma migrate dev --config prisma/prisma.config.ts')
+    expect(text).toContain('npx prisma migrate dev --config prisma/tenants/prisma.config.ts')
+  })
+
+  it('refuses --push before touching any schema', async () => {
+    const p = projecto()
+    const antes = readFileSync(p.tenant, 'utf8')
+    const { codigo, rows } = await correr(p.raiz, planos(), { yes: true, push: true })
+    expect(codigo).toBe(1)
+    expect(rows.join('\n')).toMatch(/--push is refused/)
+    expect(readFileSync(p.tenant, 'utf8')).toBe(antes)
+  })
+})
