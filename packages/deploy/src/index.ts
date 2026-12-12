@@ -5,6 +5,7 @@ export {
   pm2,
   compose,
   apache,
+  APACHE_SECURITY_HEADERS,
   caddy,
   none,
   external,

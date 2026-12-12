@@ -54,7 +54,7 @@ definições de email muda.
 ### Queue
 
 ```bash
-pnpm add @basaltkit/queue-bullmq bullmq
+pnpm add @basaltkit/queue-bullmq bullmq ioredis
 ```
 
 ```diff

@@ -48,6 +48,13 @@ function makeFakeClient(): PrismaPermissionsClient {
       async createMany({ data }) {
         return insert(rolePerms, data)
       },
+      async deleteMany({ where }: { where: { scope: string; role: string; permission: { in: string[] } } }) {
+        const before = rolePerms.length
+        const keep = rolePerms.filter((r) => !(r.scope === where.scope && r.role === where.role && where.permission.in.includes(r.permission)))
+        rolePerms.length = 0
+        rolePerms.push(...keep)
+        return { count: before - keep.length }
+      },
     },
   }
 }
@@ -106,5 +113,25 @@ describe('PrismaAccessStore.listUsers', () => {
 describe('prismaAccessStore', () => {
   it('bundles the store named for permissionsPlugin', () => {
     expect(prismaAccessStore(client).store).toBeInstanceOf(PrismaAccessStore)
+  })
+})
+
+describe('PrismaAccessStore.revokeFromRole (BK-U15)', () => {
+  it('takes only the named permissions from the role, in that scope', async () => {
+    const store = new PrismaAccessStore(client)
+    await store.grantToRole('editor', ['a:read', 'a:write', 'a:delete'], 't1')
+    await store.grantToRole('editor', ['a:write'], 't2')
+    await store.revokeFromRole('editor', ['a:write', 'a:delete', 'a:ghost'], 't1')
+    expect(await store.getRolePermissions('editor', 't1')).toEqual(['a:read'])
+    expect(await store.getRolePermissions('editor', 't2')).toEqual(['a:write'])
+    await store.revokeFromRole('editor', [], 't1') // no-op
+    expect(await store.getRolePermissions('editor', 't1')).toEqual(['a:read'])
+  })
+
+  it('refuses a client without deleteMany, and bad input', async () => {
+    const { deleteMany: _omit, ...rest } = client.permRolePermission
+    const store = new PrismaAccessStore({ ...client, permRolePermission: rest })
+    await expect(store.revokeFromRole('editor', ['a:read'], 't1')).rejects.toThrow(/deleteMany/)
+    await expect(new PrismaAccessStore(client).revokeFromRole('editor', [''], 't1')).rejects.toThrow(TypeError)
   })
 })

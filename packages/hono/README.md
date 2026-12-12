@@ -148,9 +148,12 @@ DEFAULT_BODY_LIMIT // 1_048_576 — 1 MiB, the default
 ### Client IP (`request.ip`)
 
 Per-client rate limiting (`securityPlugin`) and the IP login throttle key on `request.ip`.
-By default the adapter reads the socket address on `@hono/node-server` and Bun — never a
-client-controlled header. On other runtimes (edge, Deno) or behind a trusted proxy, pass a
-resolver; without one, a one-time warning is printed and rate limits share one bucket.
+By default the adapter reads the socket address on `@hono/node-server` and Bun, and
+`X-Forwarded-For` only from a proxy on this machine (`trustProxy: 'loopback'`, the same
+default as Fastify and Express). A proxy elsewhere: `trustProxy: ['10.0.0.0/8']` or a
+function; `false` reads the socket alone — see [Client IP behind a proxy](https://basaltkit-docs.pages.dev/guide/adapters#trust-proxy). On other runtimes (edge,
+Deno), pass a resolver, which replaces `trustProxy`; without one, a one-time warning is
+printed and rate limits share one bucket.
 
 ```ts
 honoPlugin({ routes, getClientIp: (c) => c.req.header('cf-connecting-ip') }) // Cloudflare

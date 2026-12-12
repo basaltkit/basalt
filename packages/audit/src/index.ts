@@ -2345,6 +2345,16 @@ export function auditPlugin(options: AuditPluginOptions = {}) {
         metadata.add('commands', createAuditVerifyCommand(() => container.get(AUDIT)))
       }
 
+      // An "append-only audit trail" without a chain cannot be verified, and
+      // nothing says so (BK-U10). Warn in production when integrity was never
+      // chosen; an explicit `integrity: 'none'` is a decision and stays quiet.
+      if (options.integrity === undefined && process.env['NODE_ENV'] === 'production') {
+        console.warn(
+          "[basalt:audit] integrity is not configured: entries are written without a hash chain, so the trail cannot be verified. " +
+            "Set auditPlugin({ integrity: { mode: 'hash-chain', key } }) (or integrity: 'none' to accept an unverifiable trail and silence this).",
+        )
+      }
+
       hooks.onAny(async (hook, payload) => {
         if (!selectHook(hook)) return
         try {

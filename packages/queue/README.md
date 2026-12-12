@@ -28,7 +28,7 @@ This module gives you three things you'd normally have to build by hand:
 pnpm add @basaltkit/queue
 
 # plus the backend you run in production — BullMQ/Redis here:
-pnpm add @basaltkit/queue-bullmq bullmq
+pnpm add @basaltkit/queue-bullmq bullmq ioredis
 ```
 
 The package depends on `@basaltkit/core` and `@basaltkit/events` (installed automatically). For development and tests you need nothing else — the sync driver ships here and has no dependencies.

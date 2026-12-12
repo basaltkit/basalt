@@ -542,13 +542,45 @@ Known differences that remain, all deliberate or harmless:
 - **`x-request-id`** is set by the route pipeline, so it is on every response
   a route produced and absent from a `404` for an unknown path or a pre-hook's
   own answer (a `429`, a preflight), on all three.
-- **`request.ip` behind a proxy.** Each adapter reports the socket address by
-  default. Behind a proxy you trust, enable it explicitly — Fastify
-  `fastify: { trustProxy }`, Express `app.set('trust proxy', …)` on an app you
-  pass in, Hono `getClientIp` — or every client shares the proxy's IP (and one
-  rate-limit bucket).
+- **`request.ip` behind a proxy.** All three trust **`loopback`** by default:
+  a proxy on the same machine (the Apache or Caddy `basalt-deploy` installs) has
+  its `X-Forwarded-For` read, so `request.ip` is the real client; a request from
+  anywhere else is reported by its socket address, and a forged header changes
+  nothing. A proxy on another machine needs the `trustProxy` option — see
+  [Client IP behind a proxy](#trust-proxy).
 - **`/metrics` and `/openapi.json` are public**: edge routes skip enrichers and
   guards. Keep them off the public listener, or put a pre-hook in front.
+
+## Client IP behind a proxy {#trust-proxy}
+
+`request.ip` is the key of per-client rate limits, the IP login throttle, API-key
+allowlists and the audit `ip`. Behind a reverse proxy the socket is the proxy, so
+the client is in `X-Forwarded-For` — a header anyone can send. The adapters read
+it only from a proxy you trust, with the same rule on all three
+([`proxy-addr`](https://github.com/jshttp/proxy-addr) semantics):
+
+```ts
+fastifyPlugin({ routes })                                   // default: 'loopback'
+expressPlugin({ routes, trustProxy: ['loopback', '10.0.0.0/8'] })
+honoPlugin({ routes, trustProxy: (address) => address === '10.0.0.5' })
+fastifyPlugin({ routes, trustProxy: false })                // the socket, always
+```
+
+| `trustProxy` | Trusts |
+|---|---|
+| `'loopback'` (default) | a proxy on this machine (`127.0.0.1/8`, `::1`) |
+| `'uniquelocal'`, `'linklocal'`, an IP, a CIDR, or a list of them | the proxies at those addresses |
+| `(address, hop) => boolean` | whatever the function accepts |
+| `true` | every hop — only when something in front always overwrites the header |
+| `false` | nobody: `request.ip` is the socket address |
+
+The walk goes from the socket backwards through `X-Forwarded-For` and stops at
+the first address it does not trust, so a client cannot prepend its own entries.
+A hop count (`trustProxy: 2`) is not accepted: Fastify ignores numbers, and the
+three must agree. On Hono, `getClientIp` replaces all of this when you supply it
+(an edge runtime, `cf-connecting-ip`). On Express, an `app` you pass in keeps its
+own `trust proxy` setting unless you also pass `trustProxy`; an explicit
+`fastify: { trustProxy }` still wins on Fastify.
 
 ## How it works
 
@@ -579,6 +611,7 @@ native extras.
 | `routes` | `BasaltRoute[]` | `[]` | all | The neutral routes to mount. |
 | `allowUnguardedMeta` | `boolean \| string[]` | fail loud at boot | all | Waives the boot check that every route declaring a guarded security key (`meta.auth`/`can`/`teamRole`/`scopes`/`subscribed`/`feature`) has a registered guard enforcing it (`UnguardedRouteMetaError` otherwise). Only for deployments where protection genuinely happens at an outer edge. Never waives the route-meta validators (`InvalidRouteMetaError`). Including `'rateLimit'` (or `true`) also silences the boot warning for `meta.rateLimit` declared with no rate limiter registered. |
 | `notFound` | `boolean` | `true` (neutral 404 body) | all | Pass `false` to opt out of the shared `404 { error: { code: 'NOT_FOUND' } }` and keep the framework default. |
+| `trustProxy` | `boolean \| string \| string[] \| (address, hop) => boolean` | `'loopback'` | all | Which proxies may set the client IP through `X-Forwarded-For` — see [Client IP behind a proxy](#trust-proxy). On Hono, ignored when `getClientIp` is given. |
 | `fastify` | `FastifyServerOptions` | `{}` | fastify | Passed to the `Fastify()` constructor (logger, trustProxy, …). |
 | `app` | native instance | created for you | express, hono | Bring your own `express()` / `new Hono()` and Basalt mounts onto it. |
 | `bodyLimit` | `number` (bytes) | 1 MiB | express, hono | Rejects oversized bodies with 413 (`PAYLOAD_TOO_LARGE`) — the same default as Fastify's own. On Express it is the JSON/form parsers' limit (body-parser alone would stop at 100 KiB). On Hono — which has no default cap — it is enforced on the bytes actually read: a chunked/streamed body without `Content-Length` is counted while buffering and cut off at the limit. An `upload()` route is bounded by its own `maxBytes` instead (streamed, never buffered). |

@@ -81,6 +81,7 @@ export {
   AccountLinkConflictError,
   AccountEmailAmbiguousError,
   RegistrationClosedError,
+  AccountDisabledError,
   canonicalEmail,
   type AuthOptions,
   type RegisterPolicy,

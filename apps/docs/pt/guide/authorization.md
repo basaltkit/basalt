@@ -69,6 +69,31 @@ roles que o utilizador tem de facto, no scope atual ou globalmente. Um
 e o `gate.isSuperAdmin(user)` pergunta por ele explicitamente. Onde o `hasRole()`
 guardava uma ação, verifica antes a permissão.
 
+### Revogar e sincronizar as permissões de um role {#revoke-and-sync}
+
+Um catálogo de roles declarado no código afasta-se do que está na base de dados:
+uma permissão tirada do código continua concedida até alguém a remover. O
+`gate.revokeFromRole()` remove permissões de um role, e o `gate.syncRole()` faz o
+role guardado coincidir com uma lista declarada, concedendo o que falta e
+revogando o que não está declarado:
+
+```ts
+await gate.revokeFromRole('editor', ['projects:delete'])
+
+// no arranque ou num seed: o código é a fonte da verdade
+const { granted, revoked } = await gate.syncRole('editor', ['projects:read', 'projects:update'])
+```
+
+Ambos emitem hooks (`permission:granted`, `permission:revoked`), por isso a
+alteração fica no rasto de auditoria. O `revokeFromRole` é um método opcional do
+`AccessStore`: os stores em memória, SQLite e Prisma implementam-no. Um store
+próprio sem ele faz as duas chamadas lançar um `TypeError` que nomeia o método em
+falta.
+
+O store dado ao plugin fica registado no container como `ACCESS_STORE`, por isso
+um seed ou um comando chega a ele sem uma segunda instância:
+`container.resolve(ACCESS_STORE)`.
+
 ### Os wildcards correspondem segmento a segmento
 
 Um padrão concedido é comparado com a permissão pedida **um segmento separado
@@ -774,6 +799,7 @@ O Gate emite hooks `permission:*`, que o `auditPlugin` captura por omissão:
 | `permission:denied` | `{ userId, permission, scope }` | O `authorize()`, uma rota com `meta.can` ou uma audiência recusou o chamador |
 | `permission:role_assigned` / `permission:role_removed` | `{ userId, role, scope }` | `gate.assignRole()` / `gate.removeRole()` |
 | `permission:granted` | `{ role?, userId?, permissions, scope, expiresAt? }` | `gate.grantToRole()`, `gate.grantToUser()`, `gate.grantTemporarily()` |
+| `permission:revoked` | `{ role, permissions, scope }` | `gate.revokeFromRole()`, `gate.syncRole()` |
 | `permission:delegated` | `{ fromUserId, toUserId, permissions, scope, expiresAt? }` | `gate.delegate()` |
 
 Altera as concessões através do Gate (`gate.assignRole(userId, role, scope?)`, …)

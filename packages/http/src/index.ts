@@ -108,6 +108,7 @@ export {
 
 export { computeEtag, ifNoneMatchSatisfied } from './etag.js'
 export { DEFAULT_BODY_LIMIT, isJsonMediaType, mediaTypeOf } from './media-type.js'
+export { DEFAULT_TRUST_PROXY, type TrustProxy } from './trust-proxy.js'
 
 export {
   upload,

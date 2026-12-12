@@ -923,6 +923,25 @@ A missing hook is reported (`No migrate hook configured. …`) with exit code 1
 rather than silently doing nothing; a `TenantSource` that doesn't implement
 `list()` / `create()` is reported the same way.
 
+### Commands run in the central plane {#cli-central-context}
+
+`runCli` runs every command inside a context of its own, as a request runs in
+one, and `prismaPlugin` puts its central client there. So `db()` and the stores
+built over `tenantClient()` — auth, permissions, audit — work in
+`basalt tenant:create` exactly as in a central route, and the audit entry of a
+created tenant is written instead of lost to `DB_UNAVAILABLE`. `tenant:run`,
+`tenant:migrate` and `tenant:seed` then switch into each tenant on top of it. A
+context you open yourself around `runCli` (`runWithContext({ db }, …)`) is kept.
+
+Your own plugins fill the command context the same way, from the
+`'cli:enrichers'` metadata bucket — the CLI counterpart of `http:enrichers`:
+
+```ts
+ensureMetadata(container).add('cli:enrichers', (context) => {
+  context.locale = 'pt'
+})
+```
+
 ## Isolation modes
 
 `@basaltkit/prisma` implements three isolation strategies. Your query code stays

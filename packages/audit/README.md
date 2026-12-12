@@ -212,6 +212,8 @@ Event patterns support segments separated by `:` (hooks) or `.` (events): `*` ma
 auditPlugin({ store: sqliteAuditStore('./data/audit.db').store, integrity: 'hash-chain' })
 ```
 
+In production (`NODE_ENV=production`) an `auditPlugin` with no `integrity` option logs a boot warning, `[basalt:audit] integrity is not configured`; `integrity: 'none'` says the plain trail is deliberate and silences it.
+
 Every entry then carries `seq` (its position in the chain, from 1), `prevHash` (the previous entry's hash) and `hash` = SHA-256 (or HMAC-SHA256 under a key) over `prevHash` + a canonical serialization of the entry (stable key order, explicit fields: `v`, `alg`, `kid`, `id`, `seq`, `tenantId`, `at`, `source`, `event`, `actorId`, `requestId`, `ip`, `userAgent` and the payload as persisted). The stored hash is self-describing — `v2:sha256:<hex>` or `v2:hmac-sha256:<keyId>:<hex>` — and the algorithm and key id are part of what is digested, so an entry cannot be relabelled to another key. There is **one chain per tenant**, plus one for entries recorded without a tenant (the system chain), so tenants never contend with each other and each can be verified alone.
 
 ```ts

@@ -160,6 +160,15 @@ export interface PrismaMigratorOptions {
    * migrator always sets `DATABASE_URL` for the tenant).
    */
   configPath?: string
+  /**
+   * The variable the tenant config reads its URL from, when it is not
+   * `DATABASE_URL` — e.g. `MY_APP_DATABASE_URL` under an env prefix. The
+   * tenant's URL goes into it AND into `DATABASE_URL`, so a config that reads
+   * the prefixed name first (the rule that keeps another project's exported
+   * `DATABASE_URL` out) still gets the tenant, not the central database the
+   * process inherited.
+   */
+  envKey?: string
   /** Extra env for the child process. */
   env?: Record<string, string>
 }
@@ -172,8 +181,24 @@ export interface PrismaMigratorOptions {
 export function prismaMigrator(options: PrismaMigratorOptions = {}): MigrateFn {
   return async ({ url }) => {
     await execFileAsync('npx', localPrismaArgs(prismaMigrateArgs(options).slice(1)), {
-      env: { ...process.env, ...options.env, DATABASE_URL: url },
+      env: prismaMigrateEnv(options, url),
     })
+  }
+}
+
+/**
+ * The environment `prismaMigrator` runs Prisma with: the process env, `env`,
+ * and the tenant URL in `DATABASE_URL` and in `envKey` (BK-U05).
+ */
+export function prismaMigrateEnv(options: PrismaMigratorOptions, url: string, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  if (options.envKey !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(options.envKey)) {
+    throw new TypeError(`prismaMigrator: envKey "${options.envKey}" is not an environment variable name`)
+  }
+  return {
+    ...base,
+    ...options.env,
+    DATABASE_URL: url,
+    ...(options.envKey !== undefined ? { [options.envKey]: url } : {}),
   }
 }
 

@@ -160,6 +160,16 @@ export class SqliteAccessStore implements AccessStore {
     })
   }
 
+  async revokeFromRole(role: string, permissions: string[], scope: string): Promise<void> {
+    assertKey(role, 'role', 'revokeFromRole')
+    assertPermissionList(permissions, 'revokeFromRole')
+    assertKey(scope, 'scope', 'revokeFromRole')
+    const stmt = this.db.prepare('DELETE FROM perm_role_permissions WHERE scope = ? AND role = ? AND permission = ?')
+    this.atomically(() => {
+      for (const permission of permissions) stmt.run(scope, role, permission)
+    })
+  }
+
   async grantToUser(userId: string, permissions: string[], scope: string): Promise<void> {
     assertKey(userId, 'userId', 'grantToUser')
     assertPermissionList(permissions, 'grantToUser')

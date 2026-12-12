@@ -308,7 +308,7 @@ A bucket is a name (`'acme-documents'`) or an object with a policy, applied once
 
 | Option | What it does |
 |---|---|
-| `central` | `true`: `prisma migrate deploy` with the root Prisma config |
+| `central` | `true`: `prisma migrate deploy` with the root Prisma config. `{ config: 'prisma/prisma.config.ts' }`: with that config instead (`--config`), for two planes where `prisma:sync` leaves the root config to `prisma generate` |
 | `tenants` | `true`: `<pm> basalt tenant:migrate`. An array of strings: those package.json script arguments instead. |
 | `command` | The app's own migration command, run in the checkout **instead of** `central`/`tenants`, for example `['pnpm', 'db:deploy']` |
 | `env` | `(values) => ({ … })`: values that override the `.env` for the migration and the dump |
@@ -437,6 +437,7 @@ What sits in front of the app: `apache()`, `caddy()` or `none()` (the default).
 | `vhost` | `<app>.conf` | File name under `sites-available/`; `<app>.conf` or starting with `<app>-` |
 | `certName` | the domain | Let's Encrypt certificate name (`/etc/letsencrypt/live/<name>/`) |
 | `root` | `/etc/apache2` | Apache's configuration directory |
+| `headers` | the security headers below | Response headers for everything the site serves; `false` drops a default ([Security headers](#apache-headers)) |
 | `managed` | `true` | `false`: the vhosts are the app's own; see below |
 | `vhosts` | — | With `managed: false`: the `*.conf` files to check |
 
@@ -451,6 +452,40 @@ To start such a vhost, don't copy one from another app: it names that app's
 checkout and port. Run `basalt-deploy vhost > acme.conf` in the checkout. It
 prints the vhost `install` would write, for this checkout's path and the app's
 port (`--port=<n>` to choose another), and you edit it from there.
+
+#### Security headers {#apache-headers}
+
+The managed vhost sends these on every response of the site — the files of the
+web root included, which the API's own headers never reach:
+
+| Header | Value |
+|---|---|
+| `Strict-Transport-Security` | `max-age=31536000` |
+| `X-Content-Type-Options` | `nosniff` |
+| `X-Frame-Options` | `DENY` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` |
+
+Each is written as `Header setifempty`, so a response that already has the header
+(the API's) keeps its own. `headers` adds, changes or (`false`) drops them; there
+is no `Content-Security-Policy` by default, because it depends on your frontend:
+
+```ts
+proxy: apache({
+  headers: {
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' data:",
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Referrer-Policy': false,
+  },
+}),
+```
+
+The option is structured on purpose — there is no free-form "extra Apache
+lines": root writes the vhost, and an Apache directive such as
+`CustomLog "|command"` runs a command as root. A name must be a header token and
+a value printable ASCII without `"` or `\`, checked in the config and again by
+root. A vhost installed before these headers shows a diff on the next deploy;
+running `install-plan` and the root `basalt-deploy install` it prints again
+rewrites it.
 
 ### An API on its own host {#api-only-host}
 

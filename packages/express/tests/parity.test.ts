@@ -14,6 +14,7 @@ import {
   routeTableParitySuite,
   enricherReplyParitySuite,
   rateLimitKeyParitySuite,
+  trustProxyParitySuite,
   rateLimitBucketsParitySuite,
   openApiParitySuite,
   rateLimitWarningParitySuite,
@@ -36,7 +37,7 @@ let server: Server | undefined
 const driver: ParityDriver = {
   async boot(routes, plugins, options) {
     app = await createApp({
-      plugins: [expressPlugin({ routes, onError: options?.onError ?? (() => {}) }), ...plugins],
+      plugins: [expressPlugin({ routes, onError: options?.onError ?? (() => {}), ...(options?.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}) }), ...plugins],
     }).boot()
     server = app.container.get(EXPRESS).listen(0, '127.0.0.1')
     await new Promise<void>((resolve) => server!.once('listening', () => resolve()))
@@ -58,6 +59,7 @@ uploadParitySuite('express', driver)
 rawBodyParitySuite('express', driver)
 crossCopyParitySuite('express', driver)
 rateLimitKeyParitySuite('express', driver)
+trustProxyParitySuite('express', driver)
 rateLimitBucketsParitySuite('express', driver)
 openApiParitySuite('express', driver)
 rateLimitWarningParitySuite('express', driver)

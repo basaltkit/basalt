@@ -211,6 +211,9 @@ export function authPlugin(pluginOptions: AuthPluginOptions) {
           if (verifyClaims && (await verifyClaims(claims, context)) !== true) throw new TokenClaimsRejectedError()
           const user = await auth.users.findById(claims.sub)
           if (user) {
+            // A deactivated account's outstanding access tokens stop working
+            // now, not when they expire.
+            await auth.assertCanSignIn(user)
             context.user = publicUser(user)
             if (isAmr(claims.amr)) context.amr = claims.amr
           }

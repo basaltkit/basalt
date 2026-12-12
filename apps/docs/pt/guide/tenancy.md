@@ -943,6 +943,26 @@ Um hook em falta é reportado (`No migrate hook configured. …`) com código de
 em vez de não fazer nada em silêncio; um `TenantSource` que não implementa
 `list()` / `create()` é reportado da mesma forma.
 
+### Os comandos correm no plano central {#cli-central-context}
+
+O `runCli` corre cada comando num contexto próprio, como um pedido corre num, e o
+`prismaPlugin` põe lá o seu cliente central. Por isso o `db()` e os stores
+construídos sobre `tenantClient()` — auth, permissões, auditoria — funcionam no
+`basalt tenant:create` exatamente como numa rota central, e a entrada de
+auditoria de um tenant criado é escrita em vez de se perder com
+`DB_UNAVAILABLE`. O `tenant:run`, o `tenant:migrate` e o `tenant:seed` entram
+depois em cada tenant por cima dele. Um contexto que abras tu próprio à volta do
+`runCli` (`runWithContext({ db }, …)`) é mantido.
+
+Os teus plugins preenchem o contexto dos comandos da mesma forma, a partir do
+bucket de metadata `'cli:enrichers'` — o equivalente CLI do `http:enrichers`:
+
+```ts
+ensureMetadata(container).add('cli:enrichers', (context) => {
+  context.locale = 'pt'
+})
+```
+
 ## Modos de isolamento
 
 `@basaltkit/prisma` implementa três estratégias de isolamento. O teu código de query

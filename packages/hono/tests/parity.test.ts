@@ -14,6 +14,7 @@ import {
   routeTableParitySuite,
   enricherReplyParitySuite,
   rateLimitKeyParitySuite,
+  trustProxyParitySuite,
   rateLimitBucketsParitySuite,
   openApiParitySuite,
   rateLimitWarningParitySuite,
@@ -63,7 +64,7 @@ function toRequest(request: ParityRequest): Request {
 const driver: ParityDriver = {
   async boot(routes, plugins, options) {
     app = await createApp({
-      plugins: [honoPlugin({ routes, onError: options?.onError ?? (() => {}) }), ...plugins],
+      plugins: [honoPlugin({ routes, onError: options?.onError ?? (() => {}), ...(options?.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}) }), ...plugins],
     }).boot()
     const hono = app.container.get(HONO)
     return sendWith(async (request) => hono.fetch(toRequest(request), env))
@@ -78,6 +79,7 @@ uploadParitySuite('hono', driver)
 rawBodyParitySuite('hono', driver)
 crossCopyParitySuite('hono', driver)
 rateLimitKeyParitySuite('hono', driver)
+trustProxyParitySuite('hono', driver)
 rateLimitBucketsParitySuite('hono', driver)
 openApiParitySuite('hono', driver)
 rateLimitWarningParitySuite('hono', driver)

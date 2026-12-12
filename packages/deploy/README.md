@@ -572,7 +572,8 @@ checkout and the app's port.
 
 ## What runs by default
 
-- `prisma migrate deploy` — when `build.prisma` lists a config, or `migrate.central: true`; not with a `migrate.command` unless `central: true`.
+- `prisma migrate deploy` — when `build.prisma` lists a config, or `migrate.central: true`; not with a `migrate.command` unless `central` is set. `migrate.central: { config: 'prisma/prisma.config.ts' }` migrates with that config (`--config`), for two planes.
+- Security headers on the managed Apache vhost — HSTS, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy` — set only when the response has none; `apache({ headers })` adds (a CSP), changes or (`false`) drops them. Structured on purpose: free-form Apache configuration would be root's.
 - `tenant:migrate` — only with `migrate.tenants`.
 - The dump before migrating — when something is migrated and there is a
   Postgres to dump (dedicated, or a `postgres://` URL in the `.env`);

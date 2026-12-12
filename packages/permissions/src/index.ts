@@ -59,6 +59,8 @@ declare module '@basaltkit/core' {
       /** Set for time-boxed grants (`grantTemporarily()`). */
       expiresAt?: number
     }
+    /** Permissions were taken from a role (`gate.revokeFromRole()`, `gate.syncRole()`). */
+    'permission:revoked': { role: string; permissions: string[]; scope: string }
     /** `gate.delegate()` let one user act with a subset of another's authority. */
     'permission:delegated': { fromUserId: string; toUserId: string; permissions: string[]; scope: string; expiresAt?: number }
   }
@@ -166,12 +168,25 @@ export interface AccessStore {
   grantToRole(role: string, permissions: string[], scope: string): Promise<void>
   grantToUser(userId: string, permissions: string[], scope: string): Promise<void>
   /**
+   * Takes permissions away from a role in `scope` (the reverse of
+   * {@link grantToRole}); permissions the role does not have are ignored.
+   * Optional for custom stores: {@link Gate.revokeFromRole} and
+   * {@link Gate.syncRole} throw without it. The bundled stores implement it.
+   */
+  revokeFromRole?(role: string, permissions: string[], scope: string): Promise<void>
+  /**
    * Optional reverse lookup: the distinct users holding a role or a direct
    * permission in `scope` — with `role`, only the holders of that role. Needed
    * by {@link Gate.usersWithPermission} and {@link Gate.usersWithRole}; a
    * store without it still serves every other check.
    */
   listUsers?(scope: string, filter?: { role?: string }): Promise<string[]>
+}
+
+function revokeUnsupported(store: AccessStore): TypeError {
+  return new TypeError(
+    `revokeFromRole: the access store (${store.constructor.name}) cannot take permissions from a role — implement AccessStore.revokeFromRole`,
+  )
 }
 
 /**
@@ -274,6 +289,12 @@ export class MemoryAccessStore implements AccessStore {
     const set = this.rolePermissions.get(key) ?? new Set()
     for (const permission of permissions) set.add(permission)
     this.rolePermissions.set(key, set)
+  }
+
+  async revokeFromRole(role: string, permissions: string[], scope: string): Promise<void> {
+    assertRole(role, 'revokeFromRole')
+    const set = this.rolePermissions.get(this.key(role, scope))
+    for (const permission of permissions) set?.delete(permission)
   }
 
   async grantToUser(userId: string, permissions: string[], scope: string): Promise<void> {
@@ -544,6 +565,7 @@ type PermissionHook =
   | 'permission:role_assigned'
   | 'permission:role_removed'
   | 'permission:granted'
+  | 'permission:revoked'
   | 'permission:delegated'
 
 export class Gate {
@@ -917,6 +939,52 @@ export class Gate {
     scope = this.writeScope(scope, 'grantToRole')
     await this.options.store.grantToRole(role, permissions, scope)
     await this.emit('permission:granted', { role, permissions, scope })
+  }
+
+  /**
+   * Takes permissions away from a role and emits `permission:revoked`. Without
+   * this, removing a permission from a role in code leaves it in the database
+   * and every holder of the role keeps it.
+   */
+  async revokeFromRole(role: string, permissions: string[], scope?: string): Promise<void> {
+    assertRole(role, 'revokeFromRole')
+    assertPermissions(permissions, 'revokeFromRole')
+    scope = this.writeScope(scope, 'revokeFromRole')
+    await this.storeRevokeFromRole(role, permissions, scope)
+    await this.emit('permission:revoked', { role, permissions, scope })
+  }
+
+  /**
+   * Makes the role carry EXACTLY `permissions` in `scope`: grants the missing
+   * ones and revokes the rest, emitting `permission:granted` /
+   * `permission:revoked` for what changed. The call for seeding a role
+   * catalogue on every deploy. Reads and writes only the store's definition
+   * in `scope` (not the `roleCatalog`, not inherited global grants).
+   */
+  async syncRole(role: string, permissions: string[], scope?: string): Promise<{ granted: string[]; revoked: string[] }> {
+    assertRole(role, 'syncRole')
+    assertPermissions(permissions, 'syncRole')
+    scope = this.writeScope(scope, 'syncRole')
+    if (typeof this.options.store.revokeFromRole !== 'function') throw revokeUnsupported(this.options.store)
+    const wanted = new Set(permissions)
+    const current = new Set(await this.options.store.getRolePermissions(role, scope))
+    const granted = [...wanted].filter((permission) => !current.has(permission))
+    const revoked = [...current].filter((permission) => !wanted.has(permission))
+    if (granted.length > 0) {
+      await this.options.store.grantToRole(role, granted, scope)
+      await this.emit('permission:granted', { role, permissions: granted, scope })
+    }
+    if (revoked.length > 0) {
+      await this.storeRevokeFromRole(role, revoked, scope)
+      await this.emit('permission:revoked', { role, permissions: revoked, scope })
+    }
+    return { granted, revoked }
+  }
+
+  private async storeRevokeFromRole(role: string, permissions: string[], scope: string): Promise<void> {
+    const store = this.options.store
+    if (typeof store.revokeFromRole !== 'function') throw revokeUnsupported(store)
+    await store.revokeFromRole(role, permissions, scope)
   }
 
   /** Grants permissions directly to a user and emits `permission:granted`. */
@@ -1334,6 +1402,13 @@ export function accessRoutes(
 
 export const GATE = createToken<Gate>('gate')
 
+/**
+ * The `AccessStore` the plugin was given — for a CLI command, a seed or a test
+ * that needs the same store the Gate reads, without exporting an instance
+ * from the app.
+ */
+export const ACCESS_STORE = createToken<AccessStore>('access-store')
+
 export type PermissionsPluginOptions = GateOptions & {
   /**
    * Surfaces, keyed by name. Omit it and nothing changes.
@@ -1555,6 +1630,7 @@ export function permissionsPlugin(options: PermissionsPluginOptions) {
       // Read lazily, so it is seen whichever plugin registers first.
       const tenancyActive = options.tenancyActive ?? (() => ensureMetadata(container).get('tenancy:active').length > 0)
       container.singleton(GATE, () => new Gate({ ...options, hooks: options.hooks ?? hooks, tenancyActive }))
+      container.singleton(ACCESS_STORE, () => options.store)
       const missingPolicy = options.onMissingPolicy ?? 'error'
       const defaultNotFound: CanResourceNotFound = options.resourceNotFound ?? 'not-found'
 

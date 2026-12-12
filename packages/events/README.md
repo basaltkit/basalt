@@ -258,6 +258,8 @@ store-level (`onFlushError`).
 | `tenantConcurrency` | `number` | `ceil(concurrency / 2)` | Most dispatches **one tenant** may have in flight at once, across flushes and including detached ones. Tenant-less entries share one budget. A tenant whose downstream hangs can never hold every worker. |
 | `dispatchTimeoutMs` | `number \| false` | `10_000` | How long a flush waits on one dispatch before moving on. The dispatch is **not** cancelled or failed: it keeps running *detached*, its outcome is recorded when it settles, and the entry is not re-dispatched meanwhile (no duplicate, no lost result). `false` waits indefinitely. |
 | `claimLeaseMs` | `number` | `300_000` (5 min) | Stores implementing `claim` (multi-replica relays): how long a relay's claim on an entry lasts. While claimed, no other relay dispatches it; if the relay dies mid-dispatch the claim expires and another relay takes over (at-least-once). Must exceed your slowest dispatch. |
+| `dispatch` | `OutboxDispatch` | — | The delivery used when `flush()` / `relay()` get none. `outboxPlugin` passes its own, so `OUTBOX.relay()` drains with it. |
+| `batchSize` | `number` | `50` | Default batch of `flush()` / `relay()`. |
 | `now` | `() => number` | `Date.now` | Injectable clock; tests drive the backoff windows with it. |
 
 `OutboxBackoff`:
@@ -285,7 +287,8 @@ Delivery stays at-least-once either way.
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
 | `enqueue(event, payload, tenantId?, options?)` / `enqueue(event, payload, { tenantId?, tx? })` | `string`, `unknown`, `string \| OutboxEnqueueOptions`, `OutboxStoreEnqueueOptions?` | `Promise<OutboxEntry>` | Writes an entry with `createdAt = now()`. `tx` makes the write join your transaction (store-specific handle — see *Writing the entry in your transaction*). |
-| `flush(dispatch, batchSize?)` | `OutboxDispatch`, `number` (default `50`) | `Promise<FlushResult>` | Delivers up to `batchSize` pending entries (FIFO per tenant, tenants interleaved); marks success/failure per entry. **Overlap-safe** — see below. |
+| `flush(dispatch?, batchSize?)` | `OutboxDispatch` (default: the configured one), `number` (default `batchSize`) | `Promise<FlushResult>` | Delivers up to `batchSize` pending entries (FIFO per tenant, tenants interleaved); marks success/failure per entry. **Overlap-safe** — see below. With no dispatch given or configured it rejects with a `TypeError`. |
+| `relay(batchSize?)` | `number` | `Promise<FlushResult>` | One batch with the configured dispatch — for a command, a test or a shutdown hook that needs the outbox delivered now: `app.container.get(OUTBOX).relay()`. |
 
 **Overlapping-tick coalescing.** `flush()` keeps the in-flight promise: while one flush is
 running, every further call returns *that* promise instead of selecting a batch of its own. This

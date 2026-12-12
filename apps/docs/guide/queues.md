@@ -10,7 +10,7 @@ your jobs never change.
 
 ```bash
 # the core, plus the backend you picked and its client
-pnpm add @basaltkit/queue @basaltkit/queue-bullmq bullmq
+pnpm add @basaltkit/queue @basaltkit/queue-bullmq bullmq ioredis
 ```
 
 **`@basaltkit/queue` is always required.** It is not one of the backends — it is
@@ -600,6 +600,7 @@ await bus.emit(OrderCreated, { orderId: 'o-1' })
 | --- | --- | --- |
 | Boot warning `[basalt:queue] No 'connection' (Redis) configured…` in production | The plugin silently fell back to the inline sync driver: at-most-once, no background retries, handler errors fail the dispatching request | Configure a Redis `connection`, or pass `driver: new SyncQueueDriver()` to opt in deliberately |
 | `dispatch()` rejects with your handler's error | Sync-driver semantics: errors propagate to the dispatcher by design (a broker driver would return immediately and retry in background) | Expected in dev/test; use a broker driver where you need background retries |
+| `BullMQ could not load the optional 'ioredis' package` | BullMQ 6 made `ioredis` an optional peer (it also speaks other backends); `@basaltkit/queue-bullmq` talks to Redis, so it needs it | `pnpm add ioredis` |
 | A job is enqueued but never runs | No worker declared for the job's `queue`, or the worker `queue` name doesn't match the job's | Align `defineJob({ queue })` with `workers: [{ queue }]` |
 | `UnknownJobError` in worker logs | The job reached a worker that hasn't registered it — producer and worker `jobs` lists differ | Register the same `jobs` array in both processes |
 | `JobSignatureError` in worker logs | The worker has a `signingKey` and the job was unsigned (queued before the rollout, or by a producer without the key) or altered on the broker | Give every producer the same key (or add the old key to the rotation list); investigate unexpected writers to the broker |

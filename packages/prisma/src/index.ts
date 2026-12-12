@@ -106,6 +106,7 @@ export {
 export {
   migrateTenants,
   prismaMigrateArgs,
+  prismaMigrateEnv,
   prismaMigrator,
   type MigrateTarget,
   type MigrateFn,
@@ -460,6 +461,15 @@ export function prismaPlugin<TClient = unknown>(options: PrismaPluginOptions<TCl
           return undefined
         },
       )
+
+      // CLI commands (`runCli`, @basaltkit/cli): the central/shared client, so
+      // stores built over tenantClient() — auth, permissions, audit — work in
+      // `basalt tenant:create` and friends as they do in a request (BK-U01).
+      // An enclosing context that already has a client keeps it. Structural:
+      // the bucket name, not an import of @basaltkit/cli.
+      ensureMetadata(container).add('cli:enrichers', (context: { db?: unknown }) => {
+        if (context.db === undefined && options.client !== undefined) context.db = options.client
+      })
 
       // tenancy.run() / workers / the tenancy request enricher: attach when
       // execution enters a tenant.

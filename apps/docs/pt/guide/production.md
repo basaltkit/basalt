@@ -71,7 +71,7 @@ export function buildApp() {
       healthPlugin({ checks: { db: () => ({ ok: pool.isHealthy() }) } }),
       metricsPlugin(),
       openapiPlugin({ info: { title: 'My API', version: '1.0.0' } }),
-      fastifyPlugin({ routes, fastify: { bodyLimit: 1_048_576, trustProxy: true } }),
+      fastifyPlugin({ routes, fastify: { bodyLimit: 1_048_576 } }), // trustProxy: 'loopback' por omissão
     ],
   })
 }
@@ -79,8 +79,10 @@ export function buildApp() {
 
 ::: tip Limites de pedido
 Passa opções do servidor Fastify através de `fastifyPlugin({ fastify })`: `bodyLimit`
-(tamanho máximo do pedido), `requestTimeout`, e `trustProxy` (para que o rate
-limiting e o logging vejam o IP real do cliente por detrás de um load balancer).
+(tamanho máximo do pedido) e `requestTimeout`. O IP do cliente atrás de um proxy
+é a opção `trustProxy` do próprio adaptador, igual nos três: `'loopback'` por
+omissão (um proxy nesta máquina), uma lista de endereços para um load balancer
+noutro sítio — ver [IP do cliente atrás de um proxy](/pt/guide/adapters#trust-proxy).
 :::
 
 ## O que falha ruidosamente no boot

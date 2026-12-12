@@ -37,6 +37,7 @@ import {
   type RouteGuard,
   type RouteMetaValidator,
   type RouteTableEntry,
+  type TrustProxy,
 } from '@basaltkit/http'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
@@ -72,6 +73,8 @@ export interface Send {
 /** Options every adapter plugin honours, so a suite can observe what was reported. */
 export interface ParityOptions {
   onError?: HttpErrorReporter
+  /** Forwarded as the adapter's `trustProxy` (BK-U18). */
+  trustProxy?: TrustProxy
 }
 
 export interface ParityDriver {
@@ -427,6 +430,54 @@ export function rawBodyParitySuite(adapter: string, driver: ParityDriver): void 
       // a raw one: the handler saw an object, not bytes.
       const again = await post('/hook', Buffer.from('{"a":1}'), { 'content-type': 'application/json' })
       expect((again.json as { hex: string }).hex).toBe(Buffer.from('{"a":1}').toString('hex'))
+    })
+  })
+}
+
+/**
+ * BK-U18: behind the reverse proxy `@basaltkit/deploy` installs, every request
+ * reaches the app from 127.0.0.1. The adapters believe `X-Forwarded-For` from
+ * a loopback proxy by default — and give the same answer for every setting.
+ * The parity client connects from 127.0.0.1, so it plays the local proxy.
+ */
+export function trustProxyParitySuite(adapter: string, driver: ParityDriver): void {
+  describe(`${adapter}: trustProxy parity (BK-U18)`, () => {
+    const routes = [route({ method: 'GET', url: '/ip', handler: ({ request }) => ({ ip: request.ip ?? null }) })]
+    afterEach(() => driver.close())
+    const ipOf = async (send: Send, forwarded?: string) =>
+      ((await send({ method: 'GET', url: '/ip', headers: forwarded ? { 'x-forwarded-for': forwarded } : {} })).json as { ip: string | null }).ip
+
+    const isLoopback = (ip: string | null) => ip !== null && /^(::ffff:)?127\.|^::1$/.test(ip)
+
+    it("default 'loopback': believes a local proxy only — the right-most untrusted hop", async () => {
+      const send = await driver.boot(routes, [])
+      const socket = await ipOf(send)
+      if (isLoopback(socket)) {
+        expect(await ipOf(send, '203.0.113.7')).toBe('203.0.113.7')
+        // a client-supplied entry before the proxy's own is not believed
+        expect(await ipOf(send, '198.51.100.1, 203.0.113.7')).toBe('203.0.113.7')
+      } else {
+        // a direct client: its header is ignored
+        expect(await ipOf(send, '203.0.113.7')).toBe(socket)
+      }
+    })
+
+    it('false: the socket address, whatever the header says', async () => {
+      const send = await driver.boot(routes, [], { trustProxy: false })
+      const socket = await ipOf(send)
+      expect(await ipOf(send, '203.0.113.7')).toBe(socket)
+    })
+
+    it('a list and a function behave the same everywhere', async () => {
+      let send = await driver.boot(routes, [], { trustProxy: false })
+      const socket = (await ipOf(send)) as string
+      await driver.close()
+      const bare = socket.replace(/^::ffff:/, '')
+      send = await driver.boot(routes, [], { trustProxy: [bare, '203.0.113.7'] })
+      expect(await ipOf(send, '198.51.100.1, 203.0.113.7')).toBe('198.51.100.1')
+      await driver.close()
+      send = await driver.boot(routes, [], { trustProxy: (address) => address.replace(/^::ffff:/, '') === bare })
+      expect(await ipOf(send, '198.51.100.1, 203.0.113.7')).toBe('203.0.113.7')
     })
   })
 }

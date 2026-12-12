@@ -206,6 +206,19 @@ export const canonicalEmail = (email: string): string => email.trim().toLowerCas
  * register route never surfaces this — that route answers the same 202 as a
  * success, so it cannot reveal who was invited.)
  */
+/**
+ * The account exists and the credentials were right, but `canSignIn` refuses
+ * it (deactivated, suspended). Raised only after the password (or the session,
+ * token, provider) checked out, so it reveals the account state to its owner
+ * and to nobody else.
+ */
+export class AccountDisabledError extends BasaltError {
+  readonly status = 403
+  constructor() {
+    super('AUTH_ACCOUNT_DISABLED', 'This account is disabled.')
+  }
+}
+
 export class RegistrationClosedError extends BasaltError {
   readonly status = 404
   constructor() {
@@ -461,6 +474,15 @@ export interface AuthOptions {
    * Default: open.
    */
   registerPolicy?: RegisterPolicy
+  /**
+   * Whether an EXISTING account may be used right now — return `false` for a
+   * deactivated or suspended account. Consulted on login (after the password),
+   * social login, refresh, `createSession`, every session lookup and every
+   * request carrying a bearer token, so a disabled account is refused
+   * everywhere with `403 AUTH_ACCOUNT_DISABLED`, not just at the door.
+   * Default: every account may sign in.
+   */
+  canSignIn?: (user: PublicUser) => boolean | Promise<boolean>
   /** Store for verification/reset tokens. Default: in-memory. */
   tokens?: AuthTokenStore
   /** Email-verification link lifetime. Default 24h. */
@@ -548,6 +570,7 @@ export class Auth {
   private readonly tokenVersions: TokenVersionStore | undefined
   private readonly enumerationSafeRegister: boolean
   private readonly registerPolicy: RegisterPolicy | undefined
+  private readonly canSignInPolicy: ((user: PublicUser) => boolean | Promise<boolean>) | undefined
   private readonly tokenClaims: TokenClaimsFn | undefined
 
   constructor(options: AuthOptions) {
@@ -602,6 +625,7 @@ export class Auth {
     this.tokenVersions = options.tokenVersions
     this.enumerationSafeRegister = options.enumerationSafeRegister ?? true
     this.registerPolicy = options.registerPolicy
+    this.canSignInPolicy = options.canSignIn
     this.tokenClaims = options.tokenClaims
   }
 
@@ -803,6 +827,7 @@ export class Auth {
     created: boolean,
     amr: string[],
   ): Promise<{ user: PublicUser; tokens: TokenPair; created: boolean; amr: string[] }> {
+    await this.assertCanSignIn(user)
     const claims = await this.customClaims(user, 'social', amr)
     const tokens = await this.issueTokens(user.id, undefined, amr, claims)
     await this.hooks?.emit('auth:login', { user: publicUser(user) })
@@ -946,6 +971,8 @@ export class Auth {
       await this.hooks?.emit('auth:login_failed', { email: key })
       throw new InvalidCredentialsError()
     }
+    // After the password, so only the account's owner learns it is disabled.
+    await this.assertCanSignIn(user)
 
     const amr = ['pwd']
     if (await this.isMfaEnabled(user.id)) {
@@ -989,6 +1016,11 @@ export class Auth {
     if (!user) {
       await this.refreshTokens.revokeFamily(record.familyId)
       throw new RefreshInvalidError()
+    }
+    if (!(await this.canSignIn(user))) {
+      // A disabled account's refresh token is dead for good, not just for now.
+      await this.refreshTokens.revokeFamily(record.familyId)
+      throw new AccountDisabledError()
     }
     const amr = amrOfFamily(record.familyId)
     // Re-derived before the token is consumed: a throwing tokenClaims leaves
@@ -1069,6 +1101,10 @@ export class Auth {
    * ever see the random part.
    */
   async createSession(userId: string, options: { amr?: readonly string[] } = {}): Promise<SessionRecord> {
+    if (this.canSignInPolicy) {
+      const user = await this.users.findById(userId)
+      if (user) await this.assertCanSignIn(user)
+    }
     const record = await this.sessions.create(userId, parseDuration(this.sessionTtl))
     const amr = options.amr ? [...options.amr] : undefined
     if (!amr || !isAmr(amr)) return record
@@ -1141,7 +1177,22 @@ export class Auth {
     if (session && !(await this.sessionStillActive(rawId, session))) return null
     const user = session ? await this.users.findById(session.userId) : null
     if (!user) return null
+    await this.assertCanSignIn(user)
     return amr ? { user, amr } : { user }
+  }
+
+  /**
+   * Whether `user` may sign in now, per the `canSignIn` option (always `true`
+   * without one). The auth plugin also checks it for bearer tokens.
+   */
+  async canSignIn(user: AuthUser | PublicUser): Promise<boolean> {
+    if (!this.canSignInPolicy) return true
+    return (await this.canSignInPolicy(publicUser(user as AuthUser))) === true
+  }
+
+  /** Throws {@link AccountDisabledError} when `canSignIn` refuses `user`. */
+  async assertCanSignIn(user: AuthUser | PublicUser): Promise<void> {
+    if (!(await this.canSignIn(user))) throw new AccountDisabledError()
   }
 
   /**

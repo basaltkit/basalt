@@ -619,6 +619,14 @@ Generate that first migration from the tenant schema with
 So the config must read its URL from the environment, as above. `prismaMigrator`
 always sets `DATABASE_URL` to the tenant's scoped URL, so `env('DATABASE_URL')`
 resolves to the right tenant on every run.
+
+A config that reads another name — `env('MY_APP_DATABASE_URL')`, under an env
+prefix — would still get the central URL the process inherited. Name it with
+`envKey`, and the migrator sets the tenant's URL there too:
+
+```ts
+prismaMigrator({ configPath: './prisma/tenants/prisma.config.ts', envKey: 'MY_APP_DATABASE_URL' })
+```
 :::
 
 ### A clean exit is not proof anything happened

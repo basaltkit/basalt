@@ -24,7 +24,8 @@
   },
   "dependencies": {
     "@basaltkit/core": "workspace:^",
-    "@basaltkit/http": "workspace:^"
+    "@basaltkit/http": "workspace:^",
+    "proxy-addr": "^2.0.8"
   },
   "peerDependencies": {
     "hono": "^4.13.5"

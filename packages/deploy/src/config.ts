@@ -9,7 +9,7 @@
 import { notifyProblems, type NotifyTarget } from './notify.js'
 import { policyProblems, type PolicyConfig } from './policy.js'
 import { systemPackageProblems } from './system.js'
-import { ASK_PATH, isApiPrefix, caddyExtraProblem, CERT_NAME, envLocationProblem, isConfigRoot, isWebRoot, vhostFileProblem } from './trust.js'
+import { apacheHeadersProblem, ASK_PATH, isApiPrefix, caddyExtraProblem, CERT_NAME, envLocationProblem, isConfigRoot, isWebRoot, vhostFileProblem } from './trust.js'
 
 /**
  * The app's environment, as `defineEnv` returns it: `defineDeploy<typeof env>`
@@ -363,8 +363,14 @@ export interface BuildConfig {
 }
 
 export interface MigrateConfig<E extends object = EnvShape> {
-  /** `prisma migrate deploy` with the root Prisma config. */
-  central?: boolean
+  /**
+   * `prisma migrate deploy` with the root Prisma config — or, with
+   * `{ config }`, with that plane's own `prisma.config.ts` (relative to the
+   * checkout). With two planes, `prisma:sync` leaves the root config for
+   * `prisma generate` only, so the central plane migrates through its own.
+   * @example { config: 'prisma/prisma.config.ts' }
+   */
+  central?: boolean | { config: string }
   /** `<pm> basalt tenant:migrate` (or the given package.json script arguments). */
   tenants?: boolean | string[]
   /**
@@ -578,7 +584,25 @@ export interface ApacheProxy {
   certName?: string
   /** Default `/etc/apache2`. */
   root?: string
+  /**
+   * Response headers for everything the site serves — the web root included,
+   * which the API's own security headers never reach. Merged over the
+   * defaults ({@link APACHE_SECURITY_HEADERS}: HSTS, `nosniff`,
+   * `X-Frame-Options: DENY`, `Referrer-Policy`); `false` drops one. Each is
+   * set only when the response has none, so an API answer keeps its own.
+   * No `Content-Security-Policy` by default — it depends on the frontend; add
+   * yours here. Structured, not free-form: Apache configuration is root's.
+   */
+  headers?: Record<string, string | false>
 }
+
+/** Security headers every managed Apache site sends unless `proxy.headers` changes them. */
+export const APACHE_SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  'Strict-Transport-Security': 'max-age=31536000',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+})
 
 export interface NoProxy {
   kind: 'none'
@@ -656,7 +680,7 @@ export const caddy = (options: { webRoot?: string; apiPrefix?: string; onDemandT
   ...(options.root === undefined ? {} : { root: options.root }),
 })
 
-export const apache = (options: { vhost?: string; webRoot?: string; apiPrefix?: string; certName?: string; root?: string; managed?: boolean; vhosts?: string[] } = {}): ApacheProxy => ({
+export const apache = (options: { vhost?: string; webRoot?: string; apiPrefix?: string; certName?: string; root?: string; managed?: boolean; vhosts?: string[]; headers?: Record<string, string | false> } = {}): ApacheProxy => ({
   kind: 'apache',
   ...(options.managed === undefined ? {} : { managed: options.managed }),
   ...(options.vhosts === undefined ? {} : { vhosts: options.vhosts }),
@@ -665,6 +689,7 @@ export const apache = (options: { vhost?: string; webRoot?: string; apiPrefix?: 
   apiPrefix: options.apiPrefix ?? '/api',
   ...(options.certName === undefined ? {} : { certName: options.certName }),
   ...(options.root === undefined ? {} : { root: options.root }),
+  ...(options.headers === undefined ? {} : { headers: options.headers }),
 })
 
 export const compose = (options: {
@@ -827,6 +852,10 @@ export function validateConfig<E extends object = EnvShape>(typed: DeployConfig<
     if (!Array.isArray(hook) || hook.length === 0 || hook.some((part) => typeof part !== 'string')) problems.push('hooks: each hook is a non-empty array of strings (a command and its arguments)')
   }
   if (config.migrate?.command && config.migrate.command.length === 0) problems.push('migrate.command must not be empty')
+  const central = config.migrate?.central
+  if (typeof central === 'object' && (central === null || !isPrismaConfigPath(central.config))) {
+    problems.push('migrate.central.config must be a prisma config file inside the checkout, such as prisma/prisma.config.ts')
+  }
   const vhost = vhostName(config)
   const vhostProblem = vhost !== undefined && config.proxy?.kind === 'apache' && config.proxy.managed !== false ? vhostFileProblem(config.app, vhost) : undefined
   if (vhostProblem) problems.push(`proxy.vhost "${vhost}" ${vhostProblem}`)
@@ -886,6 +915,8 @@ export function validateConfig<E extends object = EnvShape>(typed: DeployConfig<
     if (managed && proxy.apiPrefix === '' && config.build?.web !== undefined) problems.push(`proxy.apiPrefix '' makes ${config.domain} API only (no web root), but build.web builds "${config.build.web}" for it: remove build.web, or serve the web under the API with apiPrefix '/api'`)
     if (proxy.root !== undefined && !isConfigRoot(proxy.root)) problems.push(`proxy.root "${String(proxy.root)}" must be an absolute directory such as ${proxy.kind === 'apache' ? '/etc/apache2' : '/etc/caddy'}`)
     if (proxy.kind === 'apache' && proxy.certName !== undefined && !CERT_NAME.test(proxy.certName)) problems.push(`proxy.certName "${proxy.certName}" is not a certificate name`)
+    const headers = proxy.kind === 'apache' && proxy.headers !== undefined ? apacheHeadersProblem(proxy.headers) : undefined
+    if (headers) problems.push(`proxy.headers ${headers}`)
     if (proxy.kind === 'caddy' && proxy.onDemandTls && !ASK_PATH.test(proxy.onDemandTls.ask)) problems.push(`proxy.onDemandTls.ask "${proxy.onDemandTls.ask}" must be a URL path such as /tls/allowed`)
     const extra = proxy.kind === 'caddy' && proxy.extra !== undefined ? caddyExtraProblem(proxy.extra) : undefined
     if (extra) problems.push(`proxy.extra ${extra}`)
@@ -967,4 +998,12 @@ export function parseOverrides(text: string, path: string): ServerOverrides {
   const unknown = Object.keys(value).filter((key) => !known.has(key))
   if (unknown.length > 0) throw new DeployConfigError([`${path}: unknown keys ${unknown.join(', ')} (known: ${[...known].join(', ')})`])
   return value as ServerOverrides
+}
+
+/** A Prisma config file inside the checkout: relative, no dot segments, `*.ts` / `*.js` / `*.mjs` / `*.cjs` / `*.mts` / `*.cts`. */
+export function isPrismaConfigPath(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 200 || value.startsWith('/')) return false
+  const segments = value.split('/')
+  if (!segments.every((segment) => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(segment) && segment !== '..')) return false
+  return /\.(c|m)?(t|j)s$/.test(value)
 }

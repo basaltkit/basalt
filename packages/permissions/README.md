@@ -428,9 +428,17 @@ Implement this on top of your database. `scope` is the tenant id or `GLOBAL_SCOP
 | `assignRole(userId, role, scope)` / `removeRole(...)` | Assign/remove a role. |
 | `grantToRole(role, permissions, scope)` | Grant permissions to a role. |
 | `grantToUser(userId, permissions, scope)` | Grant direct permissions. |
+| `revokeFromRole?(role, permissions, scope)` | *Optional.* Remove permissions from a role. Needed by `gate.revokeFromRole()` and `gate.syncRole()` (a `TypeError` names it when missing); the memory, SQLite and Prisma stores implement it. |
 | `listUsers?(scope, { role? })` | *Optional.* The distinct users holding a role or a direct permission in the scope (with `role`, that role's holders). Only `usersWithPermission` / `usersWithRole` need it; a store without it serves every other check. |
 
-`MemoryAccessStore` is the in-memory implementation (dev/tests).
+`MemoryAccessStore` is the in-memory implementation (dev/tests). The store given to
+`permissionsPlugin` is registered as `ACCESS_STORE` (`container.resolve(ACCESS_STORE)`),
+so a seed or a command reaches the same instance.
+
+To keep a role catalogue declared in code in step with the database, use
+`gate.syncRole(role, permissions, scope?)`: it grants what is missing, revokes what
+is not declared and returns `{ granted, revoked }`. `gate.revokeFromRole(role,
+permissions, scope?)` removes permissions alone. Both emit hooks.
 
 ### Other exports
 
@@ -657,6 +665,7 @@ emits — and `auditPlugin` captures by default (`permission:**`):
 | `permission:denied` | `{ userId, permission, scope }` | `authorize()` refused, a `meta.can` route refused, or an audience refused (`permission` is `audience` / `audience:<name>`). |
 | `permission:role_assigned` / `permission:role_removed` | `{ userId, role, scope }` | `gate.assignRole()` / `gate.removeRole()`. |
 | `permission:granted` | `{ role? , userId?, permissions, scope, expiresAt? }` | `gate.grantToRole()`, `gate.grantToUser()`, `gate.grantTemporarily()`. |
+| `permission:revoked` | `{ role, permissions, scope }` | `gate.revokeFromRole()`, `gate.syncRole()`. |
 | `permission:delegated` | `{ fromUserId, toUserId, permissions, scope, expiresAt? }` | `gate.delegate()`. |
 
 Writes made straight on the `AccessStore` bypass these hooks. Membership-driven

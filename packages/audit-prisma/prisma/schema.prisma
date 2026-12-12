@@ -38,6 +38,10 @@ model AuditEntry {
   nonce      String?
 
   @@index([tenantId, at])
+  // Reads by period and by person (`trail({ since })`, `trail({ actorId })`) in an
+  // app without tenants, where `tenantId` is always NULL.
+  @@index([at])
+  @@index([actorId, at])
   // One writer per (chain, seq): concurrent replicas cannot fork a chain.
   @@unique([chain, seq])
   @@map("audit_entries")

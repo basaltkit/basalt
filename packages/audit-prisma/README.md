@@ -98,6 +98,20 @@ On MySQL, `schema.mysql.prisma` makes them `TEXT`, `VARCHAR(191)` and
 throws if the `nonce` did not round-trip, rather than writing v3 entries that
 could never verify.
 
+### Upgrading: indexes for period and actor reads (3.x)
+
+The reference model now carries `@@index([at])` and `@@index([actorId, at])`.
+Without them, `trail({ since })` and `trail({ actorId })` in an app without
+tenants (where `tenantId` is always NULL) read the whole table — 0.4 s for a
+month of activity at 200 000 rows, and a university writes about a million a
+year. `prisma:sync` does not touch an existing model: add the two lines to yours
+and run `prisma migrate dev`. On PostgreSQL the migration is:
+
+```sql
+CREATE INDEX "audit_entries_at_idx" ON "audit_entries"("at");
+CREATE INDEX "audit_entries_actorId_at_idx" ON "audit_entries"("actorId", "at");
+```
+
 ### Harden the table
 
 The `@@unique([chain, seq])` constraint is what stops two replicas from forking

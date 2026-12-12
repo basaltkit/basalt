@@ -17,10 +17,10 @@ It is the most capable of the bundled drivers: alone among them it supports **de
 ## Installation
 
 ```bash
-pnpm add @basaltkit/queue @basaltkit/queue-bullmq bullmq
+pnpm add @basaltkit/queue @basaltkit/queue-bullmq bullmq ioredis
 ```
 
-`bullmq` is a **peer dependency**: you install it explicitly, which is what keeps it out of the trees of apps running RabbitMQ, SQS, Kafka or the sync driver. You also need an accessible **Redis** server — that is where the queues live.
+`bullmq` and `ioredis` are **peer dependencies**: you install them explicitly, which is what keeps them out of the trees of apps running RabbitMQ, SQS, Kafka or the sync driver. BullMQ 6 made `ioredis` optional (it also speaks other backends), and without it the first queue fails with "BullMQ could not load the optional 'ioredis' package": this driver talks to Redis, so it needs it. You also need an accessible **Redis** server — that is where the queues live.
 
 ## Get started in 5 minutes
 
