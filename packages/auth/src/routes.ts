@@ -43,7 +43,9 @@ export interface AuthRoutesOptions {
    */
   register?: RegisterOption
   /**
-   * A minimum length, or the schema itself. Default: `min(8)`. Whatever the
+   * A minimum length, or the schema itself, for CHOOSING a password: register
+   * and reset. Login never applies it (an older, shorter password still signs
+   * in). Default: `min(8)`. Whatever the
    * policy, passwords are capped at {@link MAX_PASSWORD_LENGTH} characters
    * before it runs, so an oversized body never reaches the password hasher.
    */
@@ -139,7 +141,15 @@ export function authRoutes(options: AuthRoutesOptions = {}): BasaltRoute[] {
       method: 'POST',
       url: '/auth/login',
       meta: { ...account, ...limit },
-      body: credentials.extend({ mfaCode: z.string().max(64).optional() }),
+      // The password policy is for choosing a password (register, reset), never
+      // for presenting one (BK-U17): an account whose password predates a
+      // stricter policy must still sign in, and a refusal here would tell a
+      // stranger what the policy is. Only the length cap stays (hasher DoS).
+      body: z.object({
+        email: email(),
+        password: z.string().min(1).max(MAX_PASSWORD_LENGTH),
+        mfaCode: z.string().max(64).optional(),
+      }),
       async handler({ body, request, reply }) {
         const { user, tokens, amr } = await auth().login(
           body.email,

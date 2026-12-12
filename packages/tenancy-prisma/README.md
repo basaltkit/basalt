@@ -21,7 +21,7 @@ pnpm add @basaltkit/tenancy @basaltkit/tenancy-prisma
 The source touches two models. Don't hand-copy them — run **`basalt prisma:sync`** (from [`@basaltkit/prisma`](https://github.com/basaltkit/basalt/tree/main/packages/prisma)), which discovers every installed `@basaltkit/*-prisma` package and merges its models into your `prisma/schema.prisma`:
 
 ```bash
-pnpm basalt prisma:sync --push        # add missing models + create the tables
+pnpm basalt prisma:sync --migrate     # add missing models + their migration
 ```
 
 Or copy the reference models from [`prisma/schema.prisma`](./prisma/schema.prisma):

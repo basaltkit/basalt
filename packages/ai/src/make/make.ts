@@ -30,7 +30,7 @@ import {
   extractModelBlock,
   mergeModelsIntoSchema,
   readSchema,
-  runPrismaPush,
+  runPrismaMigrate,
   writeSchema,
   type ModelBlock,
 } from './schema.js'
@@ -132,7 +132,7 @@ export async function runMake(
   }
 
   // Merge the generated models into prisma/schema.prisma (idempotent), and
-  // optionally run `prisma db push` — removing the biggest manual step.
+  // optionally run `prisma migrate dev` — removing the biggest manual step.
   const { schema, migration } = await mergeSchema(resources, baseDir, options)
 
   const followUps = buildFollowUps(plan, resources, schema, migration)
@@ -189,8 +189,9 @@ async function mergeSchema(
   }
 
   if (options.migrate && (schema.written || outcome.skipped.length > 0)) {
-    const push = await runPrismaPush(baseDir)
-    return { schema, migration: { ok: push.ok, output: push.output } }
+    const names = [...outcome.merged, ...outcome.skipped]
+    const result = await runPrismaMigrate(baseDir, `add_${names.join('_')}`)
+    return { schema, migration: { ok: result.ok, output: result.output } }
   }
   return { schema, migration: undefined }
 }
@@ -313,17 +314,17 @@ function buildFollowUps(
     if (!schema?.found) {
       const list = prismaResources.map((r) => `src/modules/${kebab(r.name)}/${kebab(r.name)}.prisma`).join(', ')
       followUps.push(
-        `Add the generated model(s) (${list}) to prisma/schema.prisma, then run \`npx prisma db push\` and restart the server.`,
+        `Add the generated model(s) (${list}) to prisma/schema.prisma, then run \`npx prisma migrate dev\` and restart the server.`,
       )
     } else if (migration) {
       followUps.push(
         migration.ok
           ? 'Restart the server so it loads the regenerated Prisma client.'
-          : '`prisma db push` failed — check the output, fix it, and re-run `npx prisma db push`.',
+          : '`prisma migrate dev` failed — check the output, fix it, and re-run `npx prisma migrate dev`.',
       )
     } else {
       followUps.push(
-        'Run `npx prisma db push` (or re-run `ai:make --migrate`) to create the table(s) + regenerate the client, then restart the server.',
+        'Run `npx prisma migrate dev` and `npx prisma generate` (or re-run `ai:make --migrate`) to create the table(s) + regenerate the client, then restart the server.',
       )
     }
   }
@@ -428,16 +429,16 @@ function reviewBuild(
     )
   }
 
-  // Migration — auto-merged into schema.prisma; `--migrate` runs prisma db push.
+  // Migration — auto-merged into schema.prisma; `--migrate` runs prisma migrate dev.
   if (resources.some((r) => r.prisma)) {
     if (migration?.ok) {
-      items.push({ label: 'Migration', status: 'pass', detail: 'model merged into schema.prisma + prisma db push ran' })
+      items.push({ label: 'Migration', status: 'pass', detail: 'model merged into schema.prisma + prisma migrate dev ran' })
     } else if (migration) {
-      items.push({ label: 'Migration', status: 'fail', detail: 'prisma db push failed — see output' })
+      items.push({ label: 'Migration', status: 'fail', detail: 'prisma migrate dev failed — see output' })
     } else if (schema?.found) {
-      items.push({ label: 'Migration', status: 'warn', detail: 'model merged into schema.prisma — run npx prisma db push' })
+      items.push({ label: 'Migration', status: 'warn', detail: 'model merged into schema.prisma — run npx prisma migrate dev' })
     } else {
-      items.push({ label: 'Migration', status: 'warn', detail: 'add the model to schema.prisma + run npx prisma db push' })
+      items.push({ label: 'Migration', status: 'warn', detail: 'add the model to schema.prisma + run npx prisma migrate dev' })
     }
   }
 

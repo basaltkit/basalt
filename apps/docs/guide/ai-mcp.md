@@ -200,7 +200,7 @@ next section. Input:
   "workspaceRoot": ".",                 // optional, confined to the launch dir
   "mode": "preview",                    // "preview" (default) | "apply"
   "force": false,                       // overwrite existing files (apply only)
-  "migrate": false                      // run `prisma db push` (apply only)
+  "migrate": false                      // run `prisma migrate dev` (apply only)
 }
 ```
 
@@ -225,7 +225,7 @@ the whole point.
 - **Apply is explicit.** `mode:"apply"` is required to write.
 - **Overwrites need `force`.** An `apply` refuses to clobber existing files unless
   `force:true`.
-- **`migrate` is double-gated.** `prisma db push` runs only when `migrate:true`,
+- **`migrate` is double-gated.** `prisma migrate dev` runs only when `migrate:true`,
   and never as a default.
 - **Writes are confined to the workspace.** A `workspaceRoot` (or any target path)
   that escapes the launch directory — via `..` traversal, an absolute path, or a
@@ -447,7 +447,7 @@ listener.
 | `basalt_make` | `workspaceRoot` | `string` | server `cwd` | Must stay inside the launch directory — enforced, not advisory |
 | `basalt_make` | `mode` | `'preview' \| 'apply'` | `'preview'` | `apply` is the only value that writes |
 | `basalt_make` | `force` | `boolean` | `false` | Allow overwriting the paths reported in `preview.clashes` |
-| `basalt_make` | `migrate` | `boolean` | `false` | Run `prisma db push` after writing (apply only) |
+| `basalt_make` | `migrate` | `boolean` | `false` | Run `prisma migrate dev` after writing (apply only) |
 
 ## Failure modes & troubleshooting
 
@@ -485,7 +485,7 @@ produces a protocol error code.
   have auto-fixers; the rest are deliberate manual decisions.
 - **Routes 500 after `mode:"apply"`** — a Prisma model was added but the client
   wasn't regenerated. Re-run `apply` with `migrate:true`, or run
-  `npx prisma db push` yourself, then restart the dev server.
+  `npx prisma migrate dev` yourself, then restart the dev server.
 - **Progress never arrives** — you're on the HTTP transport. It's request/response
   only; server→client notifications need stdio.
 - **The server starts but the client shows nothing** — on stdio, stdout *is* the

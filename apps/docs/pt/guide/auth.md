@@ -286,9 +286,12 @@ fastifyPlugin({ routes: [...appRoutes, ...authRoutes(), ...mfaRoutes(), ...apiKe
 | `POST /auth/verify/request` · `POST /auth/verify` | `{ email }` · `{ token }` | verificação de email |
 | `POST /auth/password/forgot` · `POST /auth/password/reset` | `{ email }` · `{ token, password }` | reposição de password |
 
-A `password` é validada com `min(8)` e o `email` como endereço de email em todas as
-rotas que os recebem — uma password mais curta é um erro de validação `400`, não uma
-conta fraca. Os inputs também têm limite de tamanho antes de qualquer trabalho: emails
+Uma `password` nova (registo, reposição) é validada com `min(8)`, ou com a política
+de `authRoutes({ password })`, e o `email` como endereço de email em todas as rotas que
+os recebem — uma password mais curta é um erro de validação `400`, não uma conta fraca.
+**O login nunca aplica a política**: uma conta cuja password é anterior a uma política
+mais exigente continua a entrar, e um estranho não fica a saber nada da política por
+um login falhado. Os inputs também têm limite de tamanho antes de qualquer trabalho: emails
 até 254 caracteres, passwords até 1024 (seja qual for a política de `password` que
 passes), tokens até 512 — um corpo sobredimensionado é um `400`, nunca um hash.
 
@@ -463,7 +466,9 @@ verificação e reposição. Um refresh token cujo utilizador já não existe é
 
 O `auth.revokeAllTokens(userId)` é um "terminar sessão em todo o lado" completo:
 revoga todos os refresh tokens e sessões de servidor do utilizador e, com um store
-`tokenVersions`, todos os access tokens em circulação.
+`tokenVersions`, todos os access tokens em circulação. Um access token revogado recebe
+a mesma resposta que qualquer outra credencial morta: `401 AUTH_TOKEN_INVALID`, nunca
+o `400` de um link de email expirado.
 
 ::: tip Escrever o teu próprio store
 `AuthTokenStore.markUsed` e `RefreshTokenStore.markUsed` devolvem

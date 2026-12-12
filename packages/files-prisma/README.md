@@ -40,7 +40,7 @@ which discovers every installed `@basaltkit/*-prisma` package and merges its
 models into your schema:
 
 ```bash
-pnpm basalt prisma:sync --push
+pnpm basalt prisma:sync --migrate
 ```
 
 Or copy the model from the bundled reference schema

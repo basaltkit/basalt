@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   Auth,
-  AuthTokenInvalidError,
+  TokenInvalidError,
   MemoryMfaStore,
   MemoryTokenVersionStore,
   MemoryUserSource,
@@ -63,7 +63,7 @@ describe('access-token revocation (M-5)', () => {
 
     await auth.revokeAllTokens(user.id) // e.g. what resetPassword does
 
-    await expect(auth.verifyAccessToken(tokens.accessToken)).rejects.toBeInstanceOf(AuthTokenInvalidError)
+    await expect(auth.verifyAccessToken(tokens.accessToken)).rejects.toBeInstanceOf(TokenInvalidError)
 
     const fresh = await auth.login('a@b.c', 'password123')
     expect((await auth.verifyAccessToken(fresh.tokens.accessToken)).sub).toBe(user.id)

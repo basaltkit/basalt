@@ -34,7 +34,13 @@ describe('revokeAllTokens is a full logout-everywhere (F22)', () => {
 
     await expect(auth.refresh(tokens.refreshToken)).rejects.toBeInstanceOf(RefreshInvalidError)
     expect(await auth.sessionUser(session.id)).toBeNull()
-    await expect(auth.verifyAccessToken(tokens.accessToken)).rejects.toThrow()
+    // A revoked access token is a 401 credential error, not the 400 of an
+    // expired e-mail link (BK-U14).
+    await expect(auth.verifyAccessToken(tokens.accessToken)).rejects.toMatchObject({
+      status: 401,
+      code: 'AUTH_TOKEN_INVALID',
+      message: 'The token is invalid.',
+    })
   })
 
   it('refresh() refuses a token whose user no longer exists', async () => {

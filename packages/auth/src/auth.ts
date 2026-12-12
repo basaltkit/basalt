@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { BasaltError, isProductionEnvironment, parseDuration, tryCtx, type DurationInput, type HookBus } from '@basaltkit/core'
 import { ScryptPasswordHasher, type PasswordHasher } from './hashing.js'
 import { LoginThrottle, type ThrottleStore } from './throttle.js'
-import { signJwt, verifyJwt, type JwtClaims } from './jwt.js'
+import { signJwt, TokenInvalidError, verifyJwt, type JwtClaims } from './jwt.js'
 import { checkCustomClaims, type TokenClaimsFn, type TokenClaimsReason } from './token-claims.js'
 import { generateTotpSecret, matchTotpStep, otpauthUri } from './totp.js'
 import { SecretBox, SecretBoxKeyError, type SecretBoxKey, type SecretBoxLegacyOptions } from './secret-box.js'
@@ -1040,7 +1040,10 @@ export class Auth {
     const claims = this.verifyAccess(accessToken)
     if (this.tokenVersions) {
       const current = await this.tokenVersions.get(claims.sub)
-      if ((claims.tv ?? 0) < current) throw new AuthTokenInvalidError()
+      // A revoked access token is a dead credential: the same 401 as any other
+      // invalid bearer, never the 400 "link is invalid" of the e-mail tokens
+      // (BK-U14), so clients treat it as a signed-out session.
+      if ((claims.tv ?? 0) < current) throw new TokenInvalidError()
     }
     return claims
   }

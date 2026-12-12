@@ -453,26 +453,39 @@ export class Tenancy {
    * DIFFERENT tenants throw `TenantResolutionConflictError` (400).
    */
   async resolve(request: ResolutionRequest): Promise<Tenant | null> {
+    return (await this.resolveClaim(request)).tenant
+  }
+
+  /**
+   * Like {@link resolve}, and also says whether an authoritative resolver
+   * NAMED a tenant by id (`nosuch.example.com`, `/t/nosuch/...`) that does not
+   * exist. That is not the same as "no tenant was named" (the apex): the
+   * tenancy plugin answers the first with 404 on every route, so an unknown
+   * subdomain never falls through to the central plane.
+   */
+  async resolveClaim(request: ResolutionRequest): Promise<{ tenant: Tenant | null; unknownTenant: boolean }> {
     const primary = this.resolvers.filter((r) => r.authoritative === true)
     const fallback = this.resolvers.filter((r) => r.authoritative !== true)
     if (this.resolution.onConflict === 'error') return this.resolveStrict(request, primary, fallback)
 
     let claimed = false
+    let unknownTenant = false
     for (const resolver of primary) {
       const ref = await resolver(request)
       if (!ref) continue
       claimed = true
       const tenant = await this.load(ref)
-      if (tenant) return tenant
+      if (tenant) return { tenant, unknownTenant: false }
+      if ('id' in ref) unknownTenant = true
     }
-    if (claimed) return null
+    if (claimed) return { tenant: null, unknownTenant }
     for (const resolver of fallback) {
       const ref = await resolver(request)
       if (!ref) continue
       const tenant = await this.load(ref)
-      if (tenant) return tenant
+      if (tenant) return { tenant, unknownTenant: false }
     }
-    return null
+    return { tenant: null, unknownTenant: false }
   }
 
   /** `onConflict: 'error'` — same precedence, but every resolver must agree. */
@@ -480,8 +493,9 @@ export class Tenancy {
     request: ResolutionRequest,
     primary: TenantResolver[],
     fallback: TenantResolver[],
-  ): Promise<Tenant | null> {
+  ): Promise<{ tenant: Tenant | null; unknownTenant: boolean }> {
     let claimed = false
+    let unknownTenant = false
     let chosen: Tenant | null = null
     const ids = new Set<string>()
     for (const [resolvers, authoritative] of [[primary, true], [fallback, false]] as const) {
@@ -490,13 +504,16 @@ export class Tenancy {
         if (!ref) continue
         const tenant = await this.load(ref)
         if (authoritative) claimed = true
-        if (!tenant) continue
+        if (!tenant) {
+          if (authoritative && 'id' in ref) unknownTenant = true
+          continue
+        }
         ids.add(tenant.id)
         if (!chosen && (authoritative || !claimed)) chosen = tenant
       }
     }
     if (ids.size > 1) throw new TenantResolutionConflictError([...ids])
-    return chosen
+    return { tenant: chosen, unknownTenant: chosen === null && unknownTenant }
   }
 
   /**
@@ -722,6 +739,24 @@ export interface TenancyPluginOptions {
    */
   required?: boolean | { except: (string | RegExp)[] }
   /**
+   * What a request gets when an authoritative resolver names a tenant by id
+   * that does not exist (`nosuch.example.com` with `subdomainResolver`,
+   * `/t/nosuch/...` with `routeResolver`).
+   *
+   * - `'not-found'` (default) — 404 `TENANCY_NOT_RESOLVED` on every route,
+   *   `meta.tenant: false` and `'never'` included. A host that claims to be a
+   *   tenant's never serves the central plane.
+   * - `'central'` — the request continues without a tenant, as on the apex
+   *   (the behaviour before tenancy 4.5). Only routes that require a tenant
+   *   answer 404.
+   *
+   * A subdomain the platform uses for itself (`admin.example.com`) is not a
+   * tenant: exclude it in the resolver, `subdomainResolver({ base, exclude: ['admin'] })`.
+   * A custom domain (`domainResolver`) that matches no tenant is not affected:
+   * that resolver cannot tell your apex from an unknown host.
+   */
+  unknownTenant?: 'not-found' | 'central'
+  /**
    * Per-tenant migration hook for `basalt tenant:migrate`. The framework iterates
    * tenants and runs this inside each one's context; you provide the DB-specific
    * work (e.g. `prisma migrate deploy` against the tenant's schema).
@@ -916,7 +951,7 @@ export function tenancyPlugin(options: TenancyPluginOptions) {
           const declared = route?.meta?.['tenant']
           if (tenantMetaProblem(declared) !== undefined) throw new InvalidTenantMetaError(declared)
           const tenancy = container.get(TENANCY)
-          const tenant = await tenancy.resolve({
+          const { tenant, unknownTenant } = await tenancy.resolveClaim({
             headers: request.headers ?? {},
             params: (request.params ?? {}) as Record<string, string>,
             ...(request.url !== undefined ? { url: request.url } : {}),
@@ -928,6 +963,12 @@ export function tenancyPlugin(options: TenancyPluginOptions) {
           // attached nor announced (`tenancy:switched`), so nothing downstream
           // — a tenant-scoped db client, the audit chain — ever sees it.
           if (tenant && route?.meta?.['tenant'] === 'never') throw new CentralOnlyRouteError()
+          // The platform's own address named a tenant (`nosuch.example.com`)
+          // that does not exist. Answer 404 on EVERY route — `tenant: false`
+          // and `'never'` included — rather than serve the central plane on a
+          // host that claims to be a tenant's: otherwise POST /auth/login on
+          // `nosuch.example.com` signs platform staff in.
+          if (!tenant && unknownTenant && options.unknownTenant !== 'central') throw new TenancyNotResolvedError()
           if (!tenant) {
             if (isTenantRequired(options.required, request.url, route?.meta)) {
               throw new TenancyNotResolvedError()

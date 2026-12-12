@@ -87,8 +87,9 @@ import {
   subdomainResolver, domainResolver, headerResolver, routeResolver,
 } from '@basaltkit/tenancy'
 
-// acme.myapp.com → tenant "acme" (ignores www, the base domain, and nested subdomains)
-subdomainResolver({ base: 'myapp.com' })
+// acme.myapp.com → tenant "acme" (ignores www, the base domain, nested subdomains,
+// and the platform's own hosts listed in `exclude`)
+subdomainResolver({ base: 'myapp.com', exclude: ['admin', 'api'] })
 
 // Customer's own domain: app.acme.com → source.findByDomain('app.acme.com')
 domainResolver()
@@ -102,7 +103,7 @@ routeResolver({ param: 'tenant' })
 
 You can pass several in `resolvers: [...]`. They come in two kinds:
 
-- **Authoritative** — `subdomainResolver`, `domainResolver`, `routeResolver`, and any custom resolver wrapped in `authoritative(fn)`. They read something the platform controls, so they are always consulted **first** (in list order; the first reference that loads a tenant wins). If one of them names a tenant that does **not** exist, the request resolves to **no tenant** — it does not fall through. `nosuch.myapp.com` + `x-tenant-id: globex` is not `globex`, and a header can never override a real subdomain, whatever the list order.
+- **Authoritative** — `subdomainResolver`, `domainResolver`, `routeResolver`, and any custom resolver wrapped in `authoritative(fn)`. They read something the platform controls, so they are always consulted **first** (in list order; the first reference that loads a tenant wins). If one of them names a tenant that does **not** exist, the request resolves to **no tenant** — it does not fall through. `nosuch.myapp.com` + `x-tenant-id: globex` is not `globex`, and a header can never override a real subdomain, whatever the list order. When the unknown tenant was named **by id** (a subdomain, a route param), the plugin answers **404 `TENANCY_NOT_RESOLVED` on every route**, `meta.tenant: false` and `'never'` included, so `nosuch.myapp.com` never serves the central plane (sign-in included). Opt out with `unknownTenant: 'central'`.
 - **Fallback** — `headerResolver` and unmarked custom resolvers. Consulted, in list order, only when no authoritative resolver named anything (the bare apex, `localhost`, `www`); the first that loads an existing tenant wins.
 
 A reference whose id fails the tenant-id grammar (`validateTenantId`, default `isValidTenantId`) or whose domain is not a hostname counts as not found and never reaches the source. Want disagreement to be an error rather than a precedence rule? Pass `onConflict: 'error'`: every resolver runs, and two that load different tenants answer `400 TENANCY_CONFLICT`.
@@ -254,6 +255,7 @@ it inside `<id>`'s context — e.g. `basalt tenant:run acme queue:retry`.
 | `resolvers` | `TenantResolver[]` | Yes | — | Authoritative resolvers (subdomain, domain, route, `authoritative(fn)`) first — an unknown tenant they name resolves to none; fallbacks (header) only when no authoritative resolver named anything. Within each group, the first that loads a tenant wins. |
 | `onConflict` | `'precedence' \| 'error'` | No | `'precedence'` | `'error'` runs every resolver and answers `400 TENANCY_CONFLICT` when two load different tenants. |
 | `servingByDefault` | `boolean` | No | `true` (since 4.4) | Every `tenancy.run()` and the `'tenancy:run'` signal refuse a tenant that is not serving unless the caller passes `{ serving: false }`. Lifecycle paths stay open. `false` brings back the unchecked `run()` of 4.3. |
+| `unknownTenant` | `'not-found' \| 'central'` | No | `'not-found'` (since 4.5) | An authoritative resolver named a tenant **by id** that does not exist (`nosuch.myapp.com`, `/t/nosuch/...`): `'not-found'` answers 404 `TENANCY_NOT_RESOLVED` on every route, `tenant: false` and `'never'` included; `'central'` lets the request continue without a tenant, as on the apex (4.4 behaviour). An unknown custom domain is not affected. |
 | `required` | `boolean \| { except: (string \| RegExp)[] }` | No | `false` | `true` → a request with no tenant gets a 404 `TENANCY_NOT_RESOLVED`. `{ except: ['/health'] }` exempts those paths (matched without the query string) and guards everything else. |
 | `onMigrate` | `(tenant: Tenant) => void \| Promise<void>` | No | — | Per-tenant migration work for `basalt tenant:migrate`. The framework iterates tenants and enters each context; you do the DB-specific part. Without it the command errors. |
 | `onSeed` | `(tenant: Tenant) => void \| Promise<void>` | No | — | Per-tenant seeding for `basalt tenant:seed`, same contract. |
@@ -361,6 +363,7 @@ misalign — prefer the object.
 | `provision(tenantOrId)` | `Promise<Tenant>` | Runs `onProvision` for a tenant left `provisioning` by `provision: 'deferred'`, then flips it to `ready`. |
 | `destroy(id, { force? })` | `Promise<void>` | Marks the tenant `deleting`, runs `onDeprovision` in its context and removes the record. `force` removes it even if the teardown threw. |
 | `resolve(request)` | `Promise<Tenant \| null>` | Runs the resolvers over `{ headers?, params?, url? }` — authoritative first, fallbacks only if none named a tenant. Throws `TenantResolutionConflictError` under `onConflict: 'error'`. |
+| `resolveClaim(request)` | `Promise<{ tenant, unknownTenant }>` | Like `resolve`, and says whether an authoritative resolver named a tenant by id that does not exist (`nosuch.myapp.com`) — as opposed to naming none (the apex). The plugin answers the first with 404 on every route. |
 | `run(tenantOrId, fn, { serving? })` | `Promise<T>` | Refuses a tenant that cannot serve (`assertTenantServing`) unless `serving: false`; omitted, it follows `servingByDefault` (`true`). Runs `fn` with `ctx().tenant` set; emits `tenancy:switched` (`via: 'run'`) on entry and `tenancy:exited` when `fn` settles (also on throw). Throws `InvalidTenantIdError` for an id outside the grammar. |
 | `forEach(fn, { concurrency? })` | `Promise<void>` | Runs `fn` for each tenant (requires `source.list`); default concurrency 5. |
 
@@ -368,7 +371,7 @@ misalign — prefer the object.
 
 | Function | Options | Returns |
 |---|---|---|
-| `subdomainResolver(options)` | `base: string` (required) | `{ id: subdomain }`; ignores `www`, the base domain, nested subdomains, and the port. Authoritative. |
+| `subdomainResolver(options)` | `base: string` (required), `exclude?: string[]` | `{ id: subdomain }`; ignores `www`, the base domain, nested subdomains, the port, and every subdomain in `exclude` (the platform's own hosts). Authoritative. |
 | `domainResolver()` | — | `{ domain: host }`; requires `source.findByDomain`. Authoritative. |
 | `headerResolver(options?)` | `header?: string` (default `'x-tenant-id'`) | `{ id: headerValue }`. Fallback (client-controlled). |
 | `routeResolver(options?)` | `param?: string` (default `'tenant'`) | `{ id: params[param] }`. Authoritative. |

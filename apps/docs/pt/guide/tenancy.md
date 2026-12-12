@@ -85,6 +85,14 @@ e há dois tipos de resolver:
   primeira referência que carrega um tenant existente. Se um resolver autoritativo nomeia
   um tenant que **não** existe, o pedido resolve para **nenhum tenant** — nunca cai para
   um resolver controlado pelo cliente.
+  Quando o nomeou **pelo id** (`nosuch.basalt.app`, `/t/nosuch/...`), o plugin responde
+  **404 `TENANCY_NOT_RESOLVED` em todas as rotas** — `meta.tenant: false` e `'never'`
+  incluídas — para que um host que diz ser de um tenant nunca sirva o plano central
+  (login incluído). Os subdomínios da própria plataforma não são tenants: lista-os em
+  `subdomainResolver({ base, exclude: ['admin', 'api'] })`. Para continuar a servir as
+  rotas `tenant: false` nesse caso, passa `tenancyPlugin({ unknownTenant: 'central' })`.
+  Um domínio próprio desconhecido (`domainResolver`) não é afectado: esse resolver não
+  distingue o teu apex de um host desconhecido.
 - **De recurso** — `headerResolver` e resolvers personalizados não marcados. Correm, pela
   ordem da lista, só quando nenhum resolver autoritativo nomeou nada (o apex nu, `www`,
   `localhost`).
@@ -360,7 +368,7 @@ outro tenant é rejeitado (o routing tem de ser inequívoco). Ver [Persistência
 ::: tip Dica
 Registo com backend Prisma. `prismaTenantSource(prisma)` guarda o registo na base de
 dados Postgres/MySQL que já corres — ideal para múltiplas instâncias a partilhar uma
-lista de tenants. Adiciona os seus dois modelos com `basalt prisma:sync --push`, depois
+lista de tenants. Adiciona os seus dois modelos com `basalt prisma:sync --migrate`, depois
 passa o teu `PrismaClient` gerado. A mesma superfície `create`/`save`/`find`/`findByDomain`/`list`/`remove`.
 :::
 

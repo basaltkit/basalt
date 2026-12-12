@@ -129,7 +129,9 @@ export { injectAuditPlugin, injectAuditService, injectPermissionGuards } from '.
 export {
   extractModelBlock,
   mergeModelsIntoSchema,
+  runPrismaMigrate,
   runPrismaPush,
+  migrationName,
   type ModelBlock,
 } from './make/schema.js'
 export type {

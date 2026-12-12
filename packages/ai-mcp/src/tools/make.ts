@@ -25,7 +25,7 @@ const inputSchema: Record<string, unknown> = {
       description: 'preview (default) writes nothing and returns per-file diffs + clash flags; apply writes.',
     },
     force: { type: 'boolean', default: false, description: 'Overwrite files that already exist (apply only).' },
-    migrate: { type: 'boolean', default: false, description: 'Run `prisma db push` after writing (apply only).' },
+    migrate: { type: 'boolean', default: false, description: 'Run `prisma migrate dev` + `prisma generate` after writing (apply only).' },
   },
   oneOf: [{ required: ['plan'] }, { required: ['request'] }],
 }
@@ -33,7 +33,7 @@ const inputSchema: Record<string, unknown> = {
 /**
  * `basalt_make` — implement a plan: scaffold the resource vertical and wire it
  * in. Safe by construction: **preview is the default and writes nothing**;
- * `apply` is explicit; overwrites need `force`; `prisma db push` needs `migrate`;
+ * `apply` is explicit; overwrites need `force`; `prisma migrate dev` needs `migrate`;
  * all writes are confined to the workspace; an `apply` must be confirmed via
  * elicitation — when the client cannot be asked, it is REFUSED (fail closed)
  * unless the server was started with `allowUnconfirmedApply`.
@@ -42,7 +42,7 @@ export function makeTool(session: Session): McpToolDef {
   return {
     name: 'basalt_make',
     description:
-      'Implement a plan: scaffold a resource vertical (schema, repository, service, routes, tests) and wire it into the app. PREVIEW by default — writes nothing and returns per-file diffs + clash flags. Set mode:"apply" to write; overwriting existing files needs force:true; running prisma db push needs migrate:true. All writes are confined to the workspace.',
+      'Implement a plan: scaffold a resource vertical (schema, repository, service, routes, tests) and wire it into the app. PREVIEW by default — writes nothing and returns per-file diffs + clash flags. Set mode:"apply" to write; overwriting existing files needs force:true; running prisma migrate dev needs migrate:true. All writes are confined to the workspace.',
     inputSchema,
     outputSchema: toJsonSchema(MakeResultSchema),
     async invoke(args, ctx) {
@@ -130,7 +130,7 @@ export function makeTool(session: Session): McpToolDef {
       const fileCount = preview.preview?.perFile.length ?? 0
       const summary =
         `Apply "${plan.request}": write ${fileCount} file(s) under ${root}` +
-        `${clashes.length ? ` (overwriting ${clashes.length})` : ''}${migrate ? ' and run prisma db push' : ''}. Proceed?`
+        `${clashes.length ? ` (overwriting ${clashes.length})` : ''}${migrate ? ' and run prisma migrate dev' : ''}. Proceed?`
       if (ctx.elicit) {
         const confirmed = await ctx.elicit(summary)
         if (!confirmed) return toolError('Apply cancelled — not confirmed.')

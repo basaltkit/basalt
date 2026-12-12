@@ -81,9 +81,9 @@ describe('runMake schema merge (real dir)', () => {
     expect(schema).toContain('model Client {')
     expect(schema).toContain('model Tenant {') // preserved
 
-    // review says the model is in the schema, follow-up says run db push
-    expect(result.review.items.find((i) => i.label === 'Migration')?.detail).toMatch(/run npx prisma db push/)
-    expect(result.followUps.join('\n')).toMatch(/prisma db push/)
+    // review says the model is in the schema, follow-up says run migrate dev
+    expect(result.review.items.find((i) => i.label === 'Migration')?.detail).toMatch(/run npx prisma migrate dev/)
+    expect(result.followUps.join('\n')).toMatch(/prisma migrate dev/)
   })
 
   it('dry-run reports the merge but writes nothing', async () => {
@@ -93,5 +93,14 @@ describe('runMake schema merge (real dir)', () => {
     expect(result.schema?.written).toBe(false)
     const schema = await readFile(join(root, 'prisma/schema.prisma'), 'utf8')
     expect(schema).not.toContain('model Client {')
+  })
+})
+
+describe('migrationName (BK-U04)', () => {
+  it('turns model names into a migration name Prisma accepts', async () => {
+    const { migrationName } = await import('../src/make/schema.js')
+    expect(migrationName('add_InvoiceLine_Customer')).toBe('add_invoice_line_customer')
+    expect(migrationName('  ??  ')).toBe('ai_make')
+    expect(migrationName('add_' + 'X'.repeat(100)).length).toBeLessThanOrEqual(60)
   })
 })

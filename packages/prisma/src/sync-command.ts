@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -169,6 +169,17 @@ export default defineConfig({
  * warns about a root config that declares migrations or a datasource. Never
  * overwrites an existing file.
  */
+/**
+ * How `prisma migrate dev` should name one schema: through the plane's own
+ * `prisma.config.ts` when one sits next to it (that config owns the plane's
+ * migration history), otherwise `--schema`.
+ */
+function migrateTarget(schemaPath: string): string[] {
+  const config = join(dirname(schemaPath), 'prisma.config.ts')
+  if (config !== resolve('prisma.config.ts') && existsSync(config)) return ['--config', relative(process.cwd(), config)]
+  return ['--schema', relative(process.cwd(), schemaPath) || schemaPath]
+}
+
 function checkPlaneConfigs(
   targets: Record<string, PrismaSyncTarget>,
   io: { log(m: string): void },
@@ -240,23 +251,35 @@ function checkPlaneConfigs(
  * Interactive by default (asks per package). Flags:
  * - `--yes` / `--all` — non-interactive; add every installed package's models.
  * - `--only=auth,teams` — restrict to these domains.
- * - `--push` — run `prisma db push` after; `--migrate` runs `prisma migrate dev`.
+ * - `--migrate` — run `prisma migrate dev` after, once per schema that changed
+ *   (with the plane's own `--config` when it has one).
+ * - `--push` — refused: `db push` leaves no migration history, and an app that
+ *   boots with `assertMigrated` refuses a database made that way.
  * - `--schema=<path>` — override the schema path.
  */
 export function prismaSyncCommand(options: PrismaSyncCommandOptions = {}): CommandDefinition {
   return {
     name: 'prisma:sync',
     description: 'Merge @basaltkit/*-prisma models into your prisma/schema.prisma',
-    usage: '[--only=<domains>] [--schema=<path>] [--yes | --all] [--migrate | --push]',
+    usage: '[--only=<domains>] [--schema=<path>] [--yes | --all] [--migrate]',
     flags: {
       '--only=<domains>': 'Only these domains, comma-separated',
       '--schema=<path>': 'Schema to merge into (default: prisma/schema.prisma)',
       '--yes, --all': 'Add every missing model without asking',
       '--migrate': 'Then run prisma migrate dev',
-      '--push': 'Then run prisma db push',
+      '--push': 'Refused: use --migrate (db push leaves no migration history)',
     },
     async handle({ io, flags }) {
       const targets = options.targets
+
+      if (flags['push'] === true) {
+        // `db push` writes tables with no migration history: `assertMigrated`
+        // refuses that database at boot, and `migrate deploy` in production
+        // has nothing to replay. Refuse before touching the schema (BK-U04).
+        io.error('--push is refused: `prisma db push` leaves no migration history, and the app (assertMigrated) refuses a database made that way.')
+        io.error('Use --migrate, which runs `prisma migrate dev` for each schema that changed.')
+        return 1
+      }
 
       if (targets && typeof flags['schema'] === 'string') {
         // `--schema` names one file; with several declared it cannot mean
@@ -379,21 +402,26 @@ export function prismaSyncCommand(options: PrismaSyncCommandOptions = {}): Comma
         return 0
       }
 
-      if (flags['migrate'] === true || flags['push'] === true) {
-        const args = flags['migrate'] === true ? ['migrate', 'dev', '--name', 'basalt-sync'] : ['db', 'push']
+      if (flags['migrate'] === true) {
+        const args = ['migrate', 'dev', '--name', 'basalt-sync']
         // Once per schema that actually changed. Running it against a schema
         // nothing was added to is a migration with no diff — noise in the
         // history at best, a surprise at worst.
         for (const path of escritos) {
-          io.log(`Running: prisma ${args.join(' ')} --schema ${path}`)
-          const result = spawnSync('npx', localPrismaArgs([...args, '--schema', path]), { stdio: 'inherit' })
+          const target = migrateTarget(path)
+          io.log(`Running: prisma ${[...args, ...target].join(' ')}`)
+          const result = spawnSync('npx', localPrismaArgs([...args, ...target]), { stdio: 'inherit' })
           if (result.status !== 0) {
             io.error('prisma command failed.')
             return result.status ?? 1
           }
         }
       } else {
-        io.log('Next: `npx prisma db push` (or `migrate dev`) to apply, and `prisma generate`.')
+        // Never `db push`: the app boots with `assertMigrated`, which refuses a
+        // database without migration history (BK-U04).
+        for (const path of escritos) {
+          io.log(`Next: \`npx prisma migrate dev ${migrateTarget(path).join(' ')}\` to create and apply the migration.`)
+        }
       }
       return 0
     },

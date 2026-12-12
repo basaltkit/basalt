@@ -85,6 +85,15 @@ and resolvers come in two kinds:
   first reference that loads an existing tenant wins. If an authoritative
   resolver names a tenant that does **not** exist, the request resolves to **no
   tenant** — it never falls through to a client-controlled resolver.
+  When it named the tenant **by id** (`nosuch.basalt.app`, `/t/nosuch/...`),
+  the plugin answers **404 `TENANCY_NOT_RESOLVED` on every route** —
+  `meta.tenant: false` and `'never'` included — so a host that claims to be a
+  tenant's never serves the central plane (sign-in included). The platform's own
+  subdomains are not tenants: list them in
+  `subdomainResolver({ base, exclude: ['admin', 'api'] })`. To keep serving
+  `tenant: false` routes there instead, pass `tenancyPlugin({ unknownTenant: 'central' })`.
+  An unknown custom domain (`domainResolver`) is not affected: that resolver
+  cannot tell your apex from an unknown host.
 - **Fallback** — `headerResolver` and unmarked custom resolvers. They run, in
   list order, only when no authoritative resolver named anything (the bare apex,
   `www`, `localhost`).
@@ -356,7 +365,7 @@ another tenant is rejected (routing must be unambiguous). See [Persistence](/gui
 ::: tip Prisma-backed registry
 `prismaTenantSource(prisma)` stores the registry in the Postgres/MySQL database
 you already run — ideal for multiple instances sharing one tenant list. Add its
-two models with `basalt prisma:sync --push`, then pass your generated
+two models with `basalt prisma:sync --migrate`, then pass your generated
 `PrismaClient`. Same `create`/`save`/`find`/`findByDomain`/`list`/`remove` surface.
 :::
 

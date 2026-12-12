@@ -36,7 +36,7 @@ Dentro do próprio `@basaltkit/ai` há duas metades. A metade **offline**
 (`ai:analyze`, `ai:doctor`, `ai:fix`) é um motor de regras determinístico sobre os
 teus ficheiros-fonte — sem rede, sem chave, seguro em CI. A metade **com modelo**
 (`ai:plan`, `ai:make`, `--review`) chama um LLM através de um provider à tua
-escolha. Nenhuma das metades toca na base de dados, exceto o `prisma db push`
+escolha. Nenhuma das metades toca na base de dados, exceto o `prisma migrate dev`
 explicitamente autorizado.
 
 ## Instalação (só dev)
@@ -116,7 +116,7 @@ instalares o [lançador global](/pt/guide/installation#launcher)
 | `basalt ai:doctor` | Só diagnósticos (não aplica correções) | não | não | `1` se houver alguma ocorrência de severidade **error** |
 | `basalt ai:fix [id]` | Aplica um diagnóstico auto-corrigível | não | **ficheiros-fonte** | `1` só se o `id` pedido não tiver auto-correção |
 | `basalt ai:plan "…"` | Linguagem natural → plano de arquitetura | **sim** | não | `1` com pedido vazio, sem provider, ou resposta inválida do modelo |
-| `basalt ai:make "…"` | Planeia **e** implementa uma funcionalidade | **sim** | **ficheiros-fonte** (+ push de BD opcional) | `1` se o portão de revisão falhar ou algum passo falhar |
+| `basalt ai:make "…"` | Planeia **e** implementa uma funcionalidade | **sim** | **ficheiros-fonte** (+ migração opcional) | `1` se o portão de revisão falhar ou algum passo falhar |
 
 ### `basalt ai` — a visão geral
 
@@ -233,17 +233,17 @@ basalt ai:make "um módulo de faturas por tenant: número, valor, data de emiss�
 | Flag | Efeito |
 | --- | --- |
 | `--dry-run` | Gera em memória, não escreve nada; salta ambos os prompts (ótimo com `--review`) |
-| `--yes` | Salta a confirmação — **e consente previamente o `prisma db push`** |
+| `--yes` | Salta a confirmação — **e consente previamente o `prisma migrate dev`** |
 | `--force` | Sobrescreve ficheiros já existentes em vez de recusar |
-| `--migrate` | Corre `prisma db push` depois de gerar |
-| `--no-migrate` | Suprime por completo o prompt "correr `prisma db push` agora?" |
+| `--migrate` | Corre `prisma migrate dev` depois de gerar |
+| `--no-migrate` | Suprime por completo o prompt "correr `prisma migrate dev` agora?" |
 | `--review` | Um **Review agent** LLM critica o código gerado |
 | `--verify` | Corre o typecheck do projeto (`pnpm -s typecheck`) depois de gerar |
 
 ::: warning O `--yes` implica `--migrate`
 O prompt de confirmação e o prompt de migração são o mesmo consentimento no modelo
-do CLI: passar `--yes` aprova previamente a escrita *e* corre o `prisma db push`.
-Se queres os ficheiros mas não o push do schema, usa `--no-migrate` em conjunto, ou
+do CLI: passar `--yes` aprova previamente a escrita *e* corre o `prisma migrate dev`.
+Se queres os ficheiros mas não a migração, usa `--no-migrate` em conjunto, ou
 responde aos prompts de forma interativa.
 :::
 
@@ -266,7 +266,7 @@ Um vertical de backend completo por entidade — tudo pelas APIs oficiais:
 
 O model é fundido no `prisma/schema.prisma` (models já presentes ficam intactos) e o
 recurso é ligado automaticamente no `src/app.ts`. O passo que as pessoas esquecem é
-o push do schema: sem ele o cliente Prisma regenerado não tem delegate para o novo
+a migração: sem ele o cliente Prisma regenerado não tem delegate para o novo
 model e todas as rotas dão 500 — que é exatamente por isso que o comando se oferece
 para o correr por ti.
 
@@ -282,7 +282,7 @@ export AI_PROVIDER=openai AI_BASE_URL=… AI_API_KEY=… AI_MODEL=…
 
 pnpm basalt ai:make "um módulo de faturas por tenant: número, valor, data de emissão e estado (pago/pendente), ligado a um cliente"
 # 1. revê o plano → confirma
-# 2. responde 'y' para correr o `prisma db push`
+# 2. responde 'y' para correr o `prisma migrate dev`
 # 3. reinicia o dev server para carregar o cliente Prisma regenerado
 ```
 
@@ -347,9 +347,9 @@ Lê as *mesmas* variáveis de ambiente `AI_*` documentadas abaixo.
 | Flag | Tipo | Predefinição | Objetivo |
 | --- | --- | --- | --- |
 | `--dry-run` | boolean | `false` | Build em memória: sem escritas, sem prompts. A forma de inspecionar um build antes de confiar nele |
-| `--yes` | boolean | `false` | Salta a confirmação de escrita **e** consente previamente o `prisma db push` |
+| `--yes` | boolean | `false` | Salta a confirmação de escrita **e** consente previamente o `prisma migrate dev` |
 | `--force` | boolean | `false` | Sobrescreve ficheiros existentes; sem ele um conflito aborta com `FileExistsError` |
-| `--migrate` | boolean | `false` | Corre `prisma db push` logo após fundir o model |
+| `--migrate` | boolean | `false` | Corre `prisma migrate dev` logo após fundir o model |
 | `--no-migrate` | boolean | `false` | Nunca oferece o prompt de migração — para quem gere as migrações à mão |
 | `--review` | boolean | `false` | Corre o Review agent LLM sobre o código gerado; uma issue de severidade error sai com `1` |
 | `--verify` | boolean | `false` | Corre `pnpm -s typecheck` no projeto (timeout de 180 s); uma falha sai com `1` |
@@ -388,13 +388,13 @@ exatamente o mesmo conjunto.
 | `ai:make — the plan has no entity to generate.` | `runMake` | `1` | O plano voltou com um array `entities` vazio — reformula o pedido |
 | `ai:make — nothing to generate: the plan reuses ecosystem packages. …` | `runMake` | `1` | Só programático/MCP (a CLI pára antes, com exit `0`): todas as capacidades são cobertas por pacotes — corre os passos `package` listados |
 | `Refusing to overwrite existing files (use force to replace): …` | `FileExistsError` (`@basaltkit/generator`) | `1` | Um caminho gerado já existe — corre outra vez com `--force` |
-| `✗ prisma db push failed: …` | `runPrismaPush` | `1` | `DATABASE_URL` inacessível, ou o model fundido não valida |
+| `✗ prisma migrate dev failed: …` | `runPrismaMigrate` | `1` | `DATABASE_URL` inacessível, ou o model fundido não valida |
 | `Usage: basalt ai:plan "<what you want to build>"` | `commands.ts` | `1` | O argumento do pedido estava vazio |
 | ``no auto-fix — apply manually (see `basalt ai:doctor`)`` | `planFix` | `1` (só quando foi dado um `id`) | A regra não tem auto-corretor — só duas regras têm |
 | `target file not found` | `planFix` | `1` (só quando foi dado um `id`) | O alvo da correção (`src/app.ts`, `src/env.ts`) não foi detetado — o resultado é `unfixable` |
 
 - **Todas as rotas dão 500 logo a seguir ao `ai:make`** — o cliente Prisma não foi
-  regenerado. Corre `npx prisma db push` e **reinicia o dev server**; o processo em
+  regenerado. Corre `npx prisma migrate dev` e `npx prisma generate`, e depois **reinicia o dev server**; o processo em
   execução mantém o cliente antigo.
 - **O `ai:doctor` está verde em dev e vermelho em CI (ou o contrário)** — as regras
   leem ficheiros, não o ambiente. Um layout de checkout diferente (sem `src/app.ts`,
@@ -408,7 +408,7 @@ exatamente o mesmo conjunto.
   streaming ligado, ou baixa o `maxTokens` via `ai:plan` por MCP; o `AI_STREAM=false`
   torna isto *mais* provável, não menos.
 - **O `ai:make --yes` migrou quando não querias** — o `--yes` consente previamente o
-  `prisma db push`. Acrescenta `--no-migrate`.
+  `prisma migrate dev`. Acrescenta `--no-migrate`.
 - **Um model tenant-scoped saiu sem `tenantId`** — o portão de revisão determinístico
   reporta-o como falha de `Tenant isolation` e sai com `1`. Corrige o plano (diz "por
   tenant" explicitamente) em vez de remendar o model gerado.

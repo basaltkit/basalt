@@ -802,7 +802,7 @@ reference model.
 
 ```bash
 pnpm add @basaltkit/webhooks @basaltkit/webhooks-prisma
-pnpm basalt prisma:sync --push   # add the WebhookEndpoint model + create the table
+pnpm basalt prisma:sync --migrate   # add the WebhookEndpoint model + its migration
 ```
 
 ```ts

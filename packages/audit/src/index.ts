@@ -286,6 +286,21 @@ export interface AuditStore {
    * {@link AuditChainConflictError}). On any error, nothing is written.
    */
   redact?(write: AuditRedactionWrite): Promise<void>
+  /**
+   * The same store, reading and writing through the caller's open transaction
+   * (`tx`: the driver's transaction handle, e.g. the client Prisma passes to
+   * `$transaction(async (tx) => ...)`). What `record(event, payload, { tx })`
+   * writes through, so the entry commits or rolls back with the caller's own
+   * writes. Optional: without it `record({ tx })` throws.
+   */
+  inTransaction?(tx: unknown): AuditStore
+  /**
+   * Called inside the caller's transaction before a chained entry reads the
+   * chain head: blocks other transactions extending the same chain until this
+   * one ends (PostgreSQL: a transaction-scoped advisory lock). Optional — the
+   * `(chain, seq)` unique constraint still refuses a duplicate link without it.
+   */
+  lockChain?(tenantId: string | undefined): Promise<void>
 }
 
 /**
@@ -1060,6 +1075,17 @@ export interface AuditRecordScope {
   tenantId?: string
   /** Actor of the entry. Must equal the context user when there is one. */
   actorId?: string
+  /**
+   * The caller's open transaction (e.g. the `tx` of Prisma's
+   * `$transaction(async (tx) => ...)`): the entry is written inside it, so it
+   * commits with the change it describes and disappears if that rolls back.
+   * The store must implement `inTransaction` (`@basaltkit/audit-prisma` and
+   * `@basaltkit/audit-sqlite` do). With integrity on, a concurrent writer on
+   * the same chain can make the insert fail with `AuditChainConflictError`
+   * (409): the caller's transaction is then aborted and is retried like any
+   * serialization failure.
+   */
+  tx?: unknown
 }
 
 /** A non-empty, bounded string without control characters. */
@@ -1083,7 +1109,10 @@ function resolveRecordScope(
   if (scope === null || typeof scope !== 'object' || Array.isArray(scope)) {
     throw new TypeError('audit.record: scope must be an object { tenantId?, actorId? }')
   }
-  const { tenantId, actorId } = scope
+  const { tenantId, actorId, tx } = scope
+  if (tx !== undefined && (tx === null || typeof tx !== 'object')) {
+    throw new TypeError('audit.record: scope.tx must be the transaction handle of the store\'s database')
+  }
   if (tenantId !== undefined && !isScopeId(tenantId)) {
     throw new TypeError(`audit.record: scope.tenantId must be a non-empty string of at most ${MAX_SCOPE_ID} printable characters`)
   }
@@ -1342,7 +1371,9 @@ export class Audit {
     if (event === AUDIT_REDACTED_EVENT) {
       throw new TypeError(`audit.record: "${AUDIT_REDACTED_EVENT}" is reserved — only Audit.redact() writes it`)
     }
-    return this.append(this.build('manual', event, payload, scope))
+    const draft = this.build('manual', event, payload, scope)
+    if (scope?.tx !== undefined) return this.appendInTransaction(draft, scope.tx)
+    return this.append(draft)
   }
 
   /** @internal used by the plugin's hook/event taps. */
@@ -1936,6 +1967,33 @@ export class Audit {
     return this.store
   }
 
+  /**
+   * `record(..., { tx })`: the write goes through the caller's transaction.
+   * No in-process chain lock and no retry: the lock would be released before
+   * the caller commits (and a writer waiting on this transaction's row while
+   * holding it would deadlock with a second record in the same transaction),
+   * and a failed statement aborts the caller's transaction anyway. The store's
+   * `lockChain` serializes chain writers in the database instead; a conflict
+   * that still happens surfaces to the caller, who retries the transaction.
+   */
+  private async appendInTransaction(draft: AuditEntry, tx: unknown): Promise<AuditEntry> {
+    if (typeof this.store.inTransaction !== 'function') {
+      throw new TypeError(
+        `audit.record: { tx } needs a store that writes inside a transaction (inTransaction) — ${this.store.constructor.name} does not`,
+      )
+    }
+    const store = this.store.inTransaction(tx)
+    if (!this.chainEnabled) {
+      await store.append(draft)
+      return draft
+    }
+    await store.lockChain?.(draft.tenantId)
+    const entry = await this.chainLink(draft, store as ChainStore)
+    await store.append(entry)
+    await this.assertNonceRoundTrip(entry, store)
+    return entry
+  }
+
   private async append(draft: AuditEntry): Promise<AuditEntry> {
     if (!this.chainEnabled) {
       await this.store.append(draft)
@@ -1963,10 +2021,10 @@ export class Audit {
    * Links `draft` after the current head of its chain and hashes it — or
    * returns it as is when integrity is off. Callers hold the chain lock.
    */
-  private async chainLink(draft: AuditEntry): Promise<AuditEntry> {
+  private async chainLink(draft: AuditEntry, store: ChainStore = this.store as ChainStore): Promise<AuditEntry> {
     if (!this.chainEnabled) return Object.freeze(draft)
     if (this.erasable && this.nonceRoundTrip === false) throw this.nonceLost()
-    const head = await (this.store as ChainStore).chainHead(draft.tenantId)
+    const head = await store.chainHead(draft.tenantId)
     const linked = {
       ...draft,
       ...(this.erasable ? { nonce: randomBytes(32).toString('hex') } : {}),
@@ -1983,10 +2041,10 @@ export class Audit {
    * write of this instance (read back with `get()`); a store found dropping
    * the nonce makes every later write throw too.
    */
-  private async assertNonceRoundTrip(entry: AuditEntry): Promise<void> {
+  private async assertNonceRoundTrip(entry: AuditEntry, store: AuditStore = this.store): Promise<void> {
     if (entry.nonce === undefined || this.nonceRoundTrip === true) return
     if (this.nonceRoundTrip === undefined) {
-      const stored = await this.store.get!(entry.id)
+      const stored = await store.get!(entry.id)
       this.nonceRoundTrip = stored?.nonce === entry.nonce
     }
     if (!this.nonceRoundTrip) throw this.nonceLost()

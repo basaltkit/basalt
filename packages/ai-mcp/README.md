@@ -71,7 +71,7 @@ Tool arguments:
 | `basalt_make` | `request` | `string` | — | Alternative to `plan`: plan and make in one call (needs a provider). |
 | `basalt_make` | `mode` | `'preview' \| 'apply'` | `'preview'` | `preview` writes nothing and returns per-file diffs + clash flags. |
 | `basalt_make` | `force` | `boolean` | `false` | Overwrite files that already exist. `apply` only. |
-| `basalt_make` | `migrate` | `boolean` | `false` | Run `prisma db push` after writing. `apply` only. |
+| `basalt_make` | `migrate` | `boolean` | `false` | Run `prisma migrate dev` + `prisma generate` after writing. `apply` only. |
 | `basalt_review` | `plan` | `ArchitecturePlan` (required) | — | The plan from `basalt_plan`. |
 | `basalt_review` | `makeResult` | `MakeResult` (required) | — | The result from `basalt_make`. |
 
@@ -88,7 +88,7 @@ The only tool that can touch your disk is safe by construction, in this order:
 4. **A dry run always happens first**, even for `apply` — its per-file diffs and clash list
    are what the later gates are checked against.
 5. **Overwrites need `force: true`.** Clashes are refused with the file list.
-6. **`prisma db push` needs `migrate: true`.**
+6. **`prisma migrate dev` needs `migrate: true`.**
 7. **Confirmation, fail closed.** An `apply` is confirmed through MCP elicitation with a
    one-line summary of what will be written before anything happens (over stdio, when the
    client announces the `elicitation` capability). When the client cannot be asked — no

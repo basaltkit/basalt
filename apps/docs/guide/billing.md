@@ -784,7 +784,7 @@ complaining — a permanent 402 `BILLING_SUBSCRIPTION_REQUIRED` — while the re
 failure happened earlier, in Prisma. If subscriptions never activate, check this
 model first.
 
-Add the two columns and `npx prisma db push` (or generate a migration).
+Add the two columns and create a migration with `npx prisma migrate dev`.
 :::
 
 ```ts
