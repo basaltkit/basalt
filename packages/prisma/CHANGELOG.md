@@ -1,5 +1,16 @@
 # @basaltkit/prisma
 
+## 4.4.0
+
+### Minor Changes
+
+- 12e1a6b: Commands run in the central plane (BK-U01), and `prismaMigrator` takes an `envKey` (BK-U05).
+  
+  - `runCli` runs each command inside a context of its own, filled by the plugins' `'cli:enrichers'` (new `CliEnricher` type) — the CLI counterpart of `http:enrichers`. An enclosing context is kept.
+  - `prismaPlugin` registers a CLI enricher that puts its central `client` in `ctx().db`, so `db()` and stores over `tenantClient()` (auth, permissions, audit) work in `basalt tenant:create` and friends; the audit entry of a created tenant is no longer lost to `DB_UNAVAILABLE`.
+  - `prismaMigrator({ envKey })` also sets the tenant's URL in that variable, for a tenant config that reads a prefixed name instead of `DATABASE_URL`. `prismaMigrateEnv()` is exported for testing.
+- b0ad646: Never `prisma db push` (BK-U04): an app that boots with `assertMigrated` refuses a database without migration history. `basalt prisma:sync` now suggests `prisma migrate dev` (with each plane's `--config` when it has one), `--migrate` uses that config too, and `--push` is refused. `basalt ai:make --migrate` / `--yes` and the MCP `basalt_make { migrate: true }` run `prisma migrate dev --name add_<models>` + `prisma generate` instead of `db push`. New export `runPrismaMigrate(baseDir, name)`; `runPrismaPush` is deprecated and now does the same.
+
 ## 4.3.1
 
 ### Patch Changes
