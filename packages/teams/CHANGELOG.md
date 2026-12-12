@@ -1,5 +1,16 @@
 # @basaltkit/teams
 
+## 4.2.0
+
+### Minor Changes
+
+- a062950: `mirrorRoles` (BK-U08): choose which permission role each team role is mirrored as when `access` is set. `{ admin: 'institution_admin', member: false }` renames and skips; unlisted roles keep their name (the default, unchanged); `false` mirrors nothing.
+
+### Patch Changes
+
+- Updated dependencies [12e1a6b]
+  - @basaltkit/http@3.1.0
+
 ## 4.1.1
 
 ### Patch Changes
