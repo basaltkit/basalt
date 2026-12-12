@@ -423,7 +423,9 @@ const results = await migrateTenants({
 const failed = results.filter((r) => !r.ok)
 ```
 
-By default each tenant is migrated with `prismaMigrator()`, which runs `npx prisma migrate deploy` with the tenant's URL as `DATABASE_URL` (requires the Prisma CLI to be installed).
+By default each tenant is migrated with `prismaMigrator()`, which runs `npx prisma migrate deploy` with the tenant's URL as `DATABASE_URL` (requires the Prisma CLI to be installed). A tenant config that reads another variable (`env('MY_APP_DATABASE_URL')`) needs `prismaMigrator({ configPath, envKey: 'MY_APP_DATABASE_URL' })`: the tenant's URL goes there too, instead of the central URL the process inherited.
+
+In a command (`runCli`), `prismaPlugin` puts its central `client` in `ctx().db`, so `db()` and `tenantClient()` resolve outside a request too.
 
 ### `tenant:migrate` CLI command
 

@@ -30,6 +30,8 @@ import {
   toNodeStream,
   destroyStreamSource,
   type StreamPayload,
+  DEFAULT_TRUST_PROXY,
+  type TrustProxy,
 } from '@basaltkit/http'
 import Fastify, {
   type FastifyError,
@@ -115,8 +117,14 @@ export interface FastifyPluginOptions {
    * `meta.teamRole`) — those also run at boot and fail it.
    */
   allowUnguardedMeta?: boolean | string[]
-  /** Options forwarded to the Fastify constructor (logger, trustProxy…). */
+  /** Options forwarded to the Fastify constructor (logger…). A `trustProxy` here wins over the option below. */
   fastify?: FastifyServerOptions
+  /**
+   * Which proxies to believe about the client address (`request.ip`): see
+   * `TrustProxy` in @basaltkit/http — the same values on every adapter.
+   * Default `'loopback'`. `false` restores Fastify's own default (the socket).
+   */
+  trustProxy?: TrustProxy
   /**
    * Serve the neutral JSON body (`NOT_FOUND_RESPONSE` from @basaltkit/http)
    * for unmatched routes, identical across all adapters. Default: true.
@@ -149,7 +157,12 @@ export function fastifyPlugin(options: FastifyPluginOptions = {}) {
       container.singleton(FASTIFY, () => {
         // Anti-slowloris default: cap how long the whole request may take to arrive.
         // Fastify's default is 0 (disabled); a caller-supplied value always wins.
-        const instance = Fastify({ requestTimeout: 30_000, ...(options.fastify ?? {}) })
+        const serverOptions: FastifyServerOptions = {
+          requestTimeout: 30_000,
+          trustProxy: (options.trustProxy ?? DEFAULT_TRUST_PROXY) as NonNullable<FastifyServerOptions['trustProxy']>,
+          ...(options.fastify ?? {}),
+        }
+        const instance = Fastify(serverOptions)
         instance.setErrorHandler(makeErrorHandler(options.onError))
         // Fastify's default JSON parser throws on an empty body — but a POST to a
         // bodiless route (e.g. an @basaltkit/sdk call with no payload) still sends

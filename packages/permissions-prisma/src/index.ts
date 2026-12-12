@@ -44,6 +44,8 @@ export interface PrismaPermissionsClient {
   permRolePermission: {
     findMany(a: any): Promise<{ permission: string }[]>
     createMany(a: any): Promise<{ count: number }>
+    /** Used by `revokeFromRole()` (every generated client has it). */
+    deleteMany?(a: any): Promise<{ count: number }>
   }
   /**
    * Optional: only {@link PrismaTemporaryGrantStore} needs it, so a client
@@ -192,6 +194,18 @@ export class PrismaAccessStore implements AccessStore {
       data: permissions.map((permission) => ({ scope, role, permission })),
       skipDuplicates: true,
     })
+  }
+
+  async revokeFromRole(role: string, permissions: string[], scope: string): Promise<void> {
+    assertKey(role, 'role', 'revokeFromRole')
+    assertPermissionList(permissions, 'revokeFromRole')
+    assertKey(scope, 'scope', 'revokeFromRole')
+    const delegate = this.client.permRolePermission
+    if (typeof delegate.deleteMany !== 'function') {
+      throw new TypeError(`${PKG}: revokeFromRole needs permRolePermission.deleteMany (every generated PrismaClient has it)`)
+    }
+    if (permissions.length === 0) return
+    await delegate.deleteMany({ where: { scope, role, permission: { in: permissions } } })
   }
 
   async grantToUser(userId: string, permissions: string[], scope: string): Promise<void> {

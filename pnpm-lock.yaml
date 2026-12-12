@@ -1745,6 +1745,9 @@ importers:
       '@basaltkit/http':
         specifier: workspace:^
         version: link:../http
+      proxy-addr:
+        specifier: ^2.0.8
+        version: 2.0.8
     devDependencies:
       '@basaltkit/tsconfig':
         specifier: workspace:^
@@ -2255,6 +2258,9 @@ importers:
       bullmq:
         specifier: ^6.2.1
         version: 6.3.12(ioredis@6.0.0)(pg@8.23.1)
+      ioredis:
+        specifier: ^6.0.0
+        version: 6.0.0
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
@@ -12219,7 +12225,7 @@ snapshots:
 
   estree-walker@3.0.3:
     dependencies:
-      '@types/estree': 1.0.9
+      '@types/estree': 1.0.10
 
   esutils@2.0.3: {}
 

@@ -267,6 +267,14 @@ export interface OutboxOptions {
    * Must exceed your slowest dispatch. Default 300_000 (5 minutes).
    */
   claimLeaseMs?: number
+  /**
+   * The default delivery for {@link Outbox.relay} and for `flush()` called
+   * without one. `outboxPlugin` sets it from its own `dispatch`, so a command or
+   * a test can drain the outbox at a known moment with `OUTBOX.relay()`.
+   */
+  dispatch?: OutboxDispatch
+  /** Default batch size of {@link Outbox.relay}. Default 50. */
+  batchSize?: number
   now?: () => number
 }
 
@@ -314,12 +322,16 @@ export class Outbox {
   private readonly tenantInFlight = new Map<TenantKey, number>()
   /** In-flight flush — concurrent calls coalesce onto it instead of re-reading the batch. */
   private flushing: Promise<FlushResult> | undefined
+  private readonly dispatch: OutboxDispatch | undefined
+  private readonly batchSize: number
 
   constructor(
     private readonly store: OutboxStore,
     options: OutboxOptions = {},
   ) {
     this.maxAttempts = options.maxAttempts ?? 10
+    this.dispatch = options.dispatch
+    this.batchSize = options.batchSize ?? 50
     this.now = options.now ?? (() => Date.now())
     this.concurrency = Math.max(1, Math.floor(options.concurrency ?? 8))
     this.tenantConcurrency = Math.max(1, Math.floor(options.tenantConcurrency ?? Math.ceil(this.concurrency / 2)))
@@ -379,12 +391,27 @@ export class Outbox {
    * Overlap-safe: while a flush is in flight, further calls await and return that
    * flush's result instead of re-selecting (and double-delivering) the same batch.
    */
-  flush(dispatch: OutboxDispatch, batchSize = 50): Promise<FlushResult> {
+  flush(dispatch?: OutboxDispatch, batchSize = this.batchSize): Promise<FlushResult> {
     if (this.flushing) return this.flushing
-    this.flushing = this.doFlush(dispatch, batchSize).finally(() => {
+    const deliver = dispatch ?? this.dispatch
+    if (deliver === undefined) {
+      return Promise.reject(
+        new TypeError('Outbox.flush: no dispatch — pass one, or build the Outbox with `dispatch` (outboxPlugin does)'),
+      )
+    }
+    this.flushing = this.doFlush(deliver, batchSize).finally(() => {
       this.flushing = undefined
     })
     return this.flushing
+  }
+
+  /**
+   * Delivers pending entries with the configured `dispatch` — the same relay
+   * the plugin's timer runs. For a command or a test that must drain the
+   * outbox at a known moment: `await container.get(OUTBOX).relay()`.
+   */
+  relay(batchSize?: number): Promise<FlushResult> {
+    return this.flush(undefined, batchSize)
   }
 
   private async doFlush(dispatch: OutboxDispatch, batchSize: number): Promise<FlushResult> {

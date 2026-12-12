@@ -62,6 +62,25 @@ const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b
  * `import` — a file the app user can change later would be configuration
  * root loads without anyone seeing it again.
  */
+/**
+ * `proxy.headers` of an Apache site: response headers root writes into the
+ * vhost. Structured on purpose — free-form Apache configuration is
+ * root-equivalent (`CustomLog "|cmd"` runs a command as root) — so a name is a
+ * header token and a value cannot leave its quotes.
+ */
+export function apacheHeadersProblem(headers: unknown): string | undefined {
+  if (typeof headers !== 'object' || headers === null || Array.isArray(headers)) return 'must be an object of header name → value (or false)'
+  const entries = Object.entries(headers as Record<string, unknown>)
+  if (entries.length > 32) return 'may name at most 32 headers'
+  for (const [name, value] of entries) {
+    if (!/^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(name)) return `name "${name}" is not a header name (letters, digits, -)`
+    if (value === false) continue
+    if (typeof value !== 'string' || value.length === 0 || value.length > 4096) return `"${name}" must be a non-empty string (at most 4 KiB) or false`
+    if (!/^[\x20-\x7e]+$/.test(value) || /["\\]/.test(value)) return `"${name}" may hold printable ASCII only, without " or \\`
+  }
+  return undefined
+}
+
 export function caddyExtraProblem(extra: unknown): string | undefined {
   if (typeof extra !== 'string' || extra.length > 16_384) return 'must be a string (at most 16 KiB)'
   const hidden = HIDDEN.exec(extra)

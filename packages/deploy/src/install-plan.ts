@@ -10,7 +10,7 @@ import type { InstallPlan, PlanProxy } from './protocol.js'
 import { acquireLock } from './lock.js'
 import { covers } from './checks.js'
 import { aptInstall, fixCommand, packageStatus, systemPackageProblems } from './system.js'
-import { ASK_PATH, isApiPrefix, assertRootOwnedDir, caddyExtraProblem, CERT_NAME, CHECKOUT_PATH, envLocationProblem, isConfigRoot, isWebRoot, untrustedAncestor, USER_NAME, vhostFileProblem } from './trust.js'
+import { apacheHeadersProblem, ASK_PATH, isApiPrefix, assertRootOwnedDir, caddyExtraProblem, CERT_NAME, CHECKOUT_PATH, envLocationProblem, isConfigRoot, isWebRoot, untrustedAncestor, USER_NAME, vhostFileProblem } from './trust.js'
 
 /**
  * `install` in two halves (RFC 0006 §11.4), so that root never runs code the
@@ -70,6 +70,7 @@ function planProxy(config: DeployConfig): PlanProxy {
       kind: 'apache', managed: proxy.managed !== false, vhost: vhostName(config) as string, webRoot: proxy.webRoot, apiPrefix: proxy.apiPrefix,
       ...(proxy.certName === undefined ? {} : { certName: proxy.certName }),
       ...(proxy.root === undefined ? {} : { root: proxy.root }),
+      ...(proxy.headers === undefined ? {} : { headers: { ...proxy.headers } }),
     }
   }
   if (proxy?.kind === 'caddy') {
@@ -151,7 +152,7 @@ export function parseInstallPlan(text: string, source: string): InstallPlan {
   if (kind === 'none') known(proxy, ['kind'], 'proxy')
   else if (kind === 'apache' || kind === 'caddy') {
     known(proxy, kind === 'apache'
-      ? ['kind', 'managed', 'vhost', 'webRoot', 'apiPrefix', 'certName', 'root']
+      ? ['kind', 'managed', 'vhost', 'webRoot', 'apiPrefix', 'certName', 'root', 'headers']
       : ['kind', 'managed', 'webRoot', 'apiPrefix', 'onDemandTls', 'extra', 'root'], 'proxy')
     if (typeof proxy['managed'] !== 'boolean') problems.push('proxy.managed must be true or false')
     // Unmanaged, root writes no site: the two fields go nowhere, but they stay strings.
@@ -163,6 +164,8 @@ export function parseInstallPlan(text: string, source: string): InstallPlan {
       const vhost = vhostFileProblem(app ?? '', proxy['vhost'])
       if (vhost) problems.push(`proxy.vhost ${vhost}`)
       if (proxy['certName'] !== undefined && (typeof proxy['certName'] !== 'string' || !CERT_NAME.test(proxy['certName']))) problems.push('proxy.certName is not a certificate name')
+      const headers = proxy['headers'] === undefined ? undefined : apacheHeadersProblem(proxy['headers'])
+      if (headers) problems.push(`proxy.headers ${headers}`)
     } else {
       const ask = proxy['onDemandTls']
       if (ask !== undefined && (typeof ask !== 'object' || ask === null || typeof (ask as { ask?: unknown }).ask !== 'string' || !ASK_PATH.test((ask as { ask: string }).ask) || Object.keys(ask).length !== 1)) {

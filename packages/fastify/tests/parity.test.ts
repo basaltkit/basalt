@@ -17,6 +17,7 @@ import {
   routeTableParitySuite,
   enricherReplyParitySuite,
   rateLimitKeyParitySuite,
+  trustProxyParitySuite,
   rateLimitBucketsParitySuite,
   openApiParitySuite,
   rateLimitWarningParitySuite,
@@ -34,7 +35,7 @@ let app: BasaltApp | undefined
 const driver: ParityDriver = {
   async boot(routes, plugins, options) {
     app = await createApp({
-      plugins: [fastifyPlugin({ routes, onError: options?.onError ?? (() => {}) }), ...plugins],
+      plugins: [fastifyPlugin({ routes, onError: options?.onError ?? (() => {}), ...(options?.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}) }), ...plugins],
     }).boot()
     const instance = app.container.get(FASTIFY)
     await instance.listen({ port: 0, host: '127.0.0.1' })
@@ -54,6 +55,7 @@ uploadParitySuite('fastify', driver)
 rawBodyParitySuite('fastify', driver)
 crossCopyParitySuite('fastify', driver)
 rateLimitKeyParitySuite('fastify', driver)
+trustProxyParitySuite('fastify', driver)
 rateLimitBucketsParitySuite('fastify', driver)
 openApiParitySuite('fastify', driver)
 rateLimitWarningParitySuite('fastify', driver)

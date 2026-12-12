@@ -380,6 +380,18 @@ entrada assinada por um id de chave que o verificador não tem falha como
 onde quer que caia — incluindo a fronteira de página, para um store próprio sem a
 restrição única.
 
+**A falta de integridade em produção é avisada.** Com `NODE_ENV=production` e sem a
+opção `integrity`, o `auditPlugin` regista um aviso no arranque
+(`[basalt:audit] integrity is not configured`): o trilho continua a gravar, mas
+uma linha editada ou apagada não pode ser detetada. Define `integrity`, ou
+`integrity: 'none'` para dizer que o trilho simples é intencional e calar o aviso.
+
+**Índices para leituras por período e por ator.** Os dois stores indexam `at` e
+`(actorId, at)`, para que uma leitura do trilho por período, ou por ator, não
+percorra a tabela inteira. Uma instalação nova recebe-os; uma instalação Prisma
+existente acrescenta-os na próxima migração (`basalt prisma:sync`, depois
+`prisma migrate dev`); o SQLite acrescenta-os no `migrate()`.
+
 `requestContext: true` adiciona um enricher HTTP (igual em fastify, express e hono)
 e guarda o `ip` e o `userAgent` do cliente. O IP é dado pessoal: com
 `createPiiMinimizingRedactor({ key })` é guardado como pseudónimo.
@@ -677,6 +689,22 @@ db.exec('COMMIT')
 O `captureEvents` é conveniente mas **não** é transacional: regista o evento
 quando o `emit()` corre, fora da tua transação. Usa um `enqueue(…, { tx })`
 explícito para eventos que nunca podem divergir dos dados.
+
+### Descarregar num momento conhecido: `relay()` {#outbox-relay}
+
+O relay do plugin corre no seu intervalo. Um comando, um teste ou um hook de
+encerramento que precise da outbox entregue *agora* chama `relay()` no `OUTBOX`
+registado: corre um lote com o `dispatch` dado ao plugin, para que a lógica de
+entrega não se repita onde é chamada.
+
+```ts
+const outbox = app.container.get(OUTBOX)
+const { published, failed } = await outbox.relay()   // ou relay(500) para um lote maior
+```
+
+O `flush(dispatch?)` continua a aceitar um dispatch explícito; sem ele, usa o
+configurado, e um `Outbox` construído sem dispatch recusa as duas chamadas com
+um `TypeError`.
 
 ### Vários relays (réplicas)
 

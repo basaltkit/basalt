@@ -556,6 +556,30 @@ tokens já em circulação (não têm `tid`); os clientes recuperam no refresh
 seguinte, que já sai ligado. Tokens emitidos fora de um pedido (um script, um
 job) ficam com o tenant do `tenancy.run` à volta.
 
+### Contas desactivadas: `canSignIn` {#can-sign-in}
+
+Uma conta suspensa, de um aluno já formado ou bloqueada deve deixar de
+funcionar logo, não quando os tokens expirarem. Dá ao `createAuth` uma política
+`canSignIn`:
+
+```ts
+const auth = createAuth({
+  store,
+  jwtSecret: env.JWT_SECRET,
+  canSignIn: (user) => user.status === 'active',
+})
+```
+
+É perguntada em todas as entradas: login com password, login social e SSO,
+refresh, `createSession()`, e em cada pedido que traga um bearer token ou uma
+sessão. Uma conta recusada recebe `403 AUTH_ACCOUNT_DISABLED`
+(`AccountDisabledError`); um refresh recusado também revoga a família do token,
+para que o refresh token antigo não possa ser reutilizado mais tarde. A política
+lê o `PublicUser` que o teu store devolve: guarda no store o campo que ela
+verifica, para que uma alteração se veja no pedido seguinte. O
+`auth.canSignIn(user)` e o `auth.assertCanSignIn(user)` correm a mesma
+verificação a partir do teu código.
+
 ## Proteger rotas e ler o utilizador
 
 `authPlugin` regista um **enricher** (lê `Authorization: Bearer <jwt>`, o cookie
@@ -1479,9 +1503,9 @@ await apiKeys.update(id, { allowedIps: null }) // levanta a restrição
   definido em `ctx()` e o `lastUsedAt` não é tocado.
 - **Falha fechada:** uma chave com allowlist é recusada num pedido sem IP
   resolúvel. A allowlist vê o IP que o teu adapter resolveu. Atrás de um proxy,
-  configura o [proxy de confiança](/pt/guide/adapters) (Fastify `trustProxy`,
-  Express `trust proxy`, Hono `getClientIp`), ou todos os pedidos parecem vir do
-  proxy. Num runtime Hono que não expõe o endereço do socket e não tem
+  configura o [proxy de confiança](/pt/guide/adapters#trust-proxy) (o
+  `trustProxy` dos adaptadores, `'loopback'` por omissão; o `getClientIp` do Hono
+  num runtime edge), ou todos os pedidos parecem vir do proxy. Num runtime Hono que não expõe o endereço do socket e não tem
   `getClientIp` (alguns runtimes edge), as chaves com allowlist são recusadas,
   embora funcionem em Node.
 

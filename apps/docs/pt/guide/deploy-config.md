@@ -314,7 +314,7 @@ uma vez:
 
 | Opção | O que faz |
 |---|---|
-| `central` | `true`: `prisma migrate deploy` com o config Prisma da raiz |
+| `central` | `true`: `prisma migrate deploy` com o config Prisma da raiz. `{ config: 'prisma/prisma.config.ts' }`: com esse config (`--config`), para dois planos onde o `prisma:sync` deixa o config da raiz ao `prisma generate` |
 | `tenants` | `true`: `<pm> basalt tenant:migrate`. Um array de strings: esses argumentos de script do package.json. |
 | `command` | O comando de migração da própria aplicação, corrido no checkout **em vez de** `central`/`tenants`, por exemplo `['pnpm', 'db:deploy']` |
 | `env` | `(values) => ({ … })`: valores que substituem os do `.env` na migração e no dump |
@@ -447,6 +447,7 @@ O que fica à frente da aplicação: `apache()`, `caddy()` ou `none()` (por omis
 | `vhost` | `<app>.conf` | Nome do ficheiro em `sites-available/`; `<app>.conf` ou a começar por `<app>-` |
 | `certName` | o domínio | Nome do certificado Let's Encrypt (`/etc/letsencrypt/live/<nome>/`) |
 | `root` | `/etc/apache2` | A pasta de configuração do Apache |
+| `headers` | os cabeçalhos de segurança abaixo | Cabeçalhos de resposta para tudo o que o site serve; `false` retira um da omissão ([Cabeçalhos de segurança](#apache-headers)) |
 | `managed` | `true` | `false`: os vhosts são da própria aplicação; vê abaixo |
 | `vhosts` | — | Com `managed: false`: os ficheiros `*.conf` a verificar |
 
@@ -461,6 +462,41 @@ Para começar um vhost destes, não copies o de outra aplicação: indica o chec
 e a porta dela. Corre `basalt-deploy vhost > acme.conf` no checkout. Mostra o
 vhost que o `install` escreveria, com o caminho deste checkout e a porta da
 aplicação (`--port=<n>` para escolher outra), e editas a partir daí.
+
+#### Cabeçalhos de segurança {#apache-headers}
+
+O vhost gerido envia estes cabeçalhos em todas as respostas do site — incluindo
+os ficheiros da raiz web, a que os cabeçalhos da própria API nunca chegam:
+
+| Cabeçalho | Valor |
+|---|---|
+| `Strict-Transport-Security` | `max-age=31536000` |
+| `X-Content-Type-Options` | `nosniff` |
+| `X-Frame-Options` | `DENY` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` |
+
+Cada um é escrito como `Header setifempty`, por isso uma resposta que já tem o
+cabeçalho (a da API) mantém o seu. O `headers` acrescenta, altera ou (`false`)
+retira-os; não há `Content-Security-Policy` por omissão, porque depende do teu
+frontend:
+
+```ts
+proxy: apache({
+  headers: {
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' data:",
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Referrer-Policy': false,
+  },
+}),
+```
+
+A opção é estruturada de propósito — não há "linhas Apache extra" livres: é o
+root que escreve o vhost, e uma diretiva Apache como `CustomLog "|comando"` corre
+um comando como root. Um nome tem de ser um token de cabeçalho e um valor ASCII
+imprimível sem `"` nem `\`, verificado no config e outra vez pelo root. Um vhost
+instalado antes destes cabeçalhos mostra uma diferença no deploy seguinte; correr
+de novo o `install-plan` e o `basalt-deploy install` de root que ele mostra
+reescreve-o.
 
 ### Uma API num host só dela {#api-only-host}
 

@@ -136,7 +136,7 @@ export type Commits = { ok: true; range: CommitRange } | { ok: false; reason: Co
 
 export type PlanProxy =
   | { kind: 'none' }
-  | { kind: 'apache'; managed: boolean; vhost: string; webRoot: string; apiPrefix: string; certName?: string; root?: string }
+  | { kind: 'apache'; managed: boolean; vhost: string; webRoot: string; apiPrefix: string; certName?: string; root?: string; headers?: Record<string, string | false> }
   | { kind: 'caddy'; managed: boolean; webRoot: string; apiPrefix: string; onDemandTls?: { ask: string }; extra?: string; root?: string }
 
 /** What `install` needs, written by `install-plan` as plain JSON (RFC 0006 §11.4): data only, validated again by root. */

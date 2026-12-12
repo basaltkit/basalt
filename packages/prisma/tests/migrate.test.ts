@@ -291,3 +291,17 @@ describe('countTenantTables', () => {
     )
   })
 })
+
+describe('prismaMigrateEnv (BK-U05)', () => {
+  it('puts the tenant URL in DATABASE_URL and in envKey, over the inherited central URL', async () => {
+    const { prismaMigrateEnv } = await import('../src/index.js')
+    const inherited = { UNIVERSITY_DATABASE_URL: 'postgresql://central', DATABASE_URL: 'postgresql://central', PATH: '/bin' }
+    const env = prismaMigrateEnv({ envKey: 'UNIVERSITY_DATABASE_URL' }, 'postgresql://tenant', inherited)
+    expect(env['UNIVERSITY_DATABASE_URL']).toBe('postgresql://tenant')
+    expect(env['DATABASE_URL']).toBe('postgresql://tenant')
+    expect(env['PATH']).toBe('/bin')
+    // without envKey only DATABASE_URL changes, as before
+    expect(prismaMigrateEnv({}, 'postgresql://tenant', inherited)['UNIVERSITY_DATABASE_URL']).toBe('postgresql://central')
+    expect(() => prismaMigrateEnv({ envKey: 'BAD-NAME' }, 'x', inherited)).toThrow(TypeError)
+  })
+})

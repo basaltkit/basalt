@@ -69,7 +69,7 @@ export function buildApp() {
       healthPlugin({ checks: { db: () => ({ ok: pool.isHealthy() }) } }),
       metricsPlugin(),
       openapiPlugin({ info: { title: 'My API', version: '1.0.0' } }),
-      fastifyPlugin({ routes, fastify: { bodyLimit: 1_048_576, trustProxy: true } }),
+      fastifyPlugin({ routes, fastify: { bodyLimit: 1_048_576 } }), // trustProxy: 'loopback' by default
     ],
   })
 }
@@ -77,8 +77,10 @@ export function buildApp() {
 
 ::: tip Request limits
 Pass Fastify server options through `fastifyPlugin({ fastify })`: `bodyLimit`
-(max request size), `requestTimeout`, and `trustProxy` (so rate limiting and
-logging see the real client IP behind a load balancer).
+(max request size) and `requestTimeout`. The client IP behind a proxy is the
+adapter's own `trustProxy` option, the same on all three: `'loopback'` by default
+(a proxy on this machine), a list of addresses for a load balancer elsewhere —
+see [Client IP behind a proxy](/guide/adapters#trust-proxy).
 :::
 
 ## What fails loud at boot

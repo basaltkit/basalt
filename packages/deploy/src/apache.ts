@@ -1,5 +1,5 @@
 import { dirname, join } from 'node:path'
-import { vhostName, type ApacheProxy } from './config.js'
+import { APACHE_SECURITY_HEADERS, vhostName, type ApacheProxy } from './config.js'
 import { DeployError, INSTALL_COMMAND, type DeployContext, type Finding } from './context.js'
 import { lineDiff } from './diff.js'
 import { APT } from './system.js'
@@ -49,6 +49,13 @@ export function renderVhost(ctx: DeployContext, port: number, upstream: Upstream
     Options -FollowSymLinks +SymLinksIfOwnerMatch
   </Directory>
 `).join('')
+  // Every response of the site — the web root's files included, which the
+  // API's own headers never reach. `setifempty`: an API answer keeps its own.
+  const headers = Object.entries({ ...APACHE_SECURITY_HEADERS, ...(proxy.headers ?? {}) })
+    .filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+    .map(([name, value]) => `  Header setifempty ${name} "${value}"\n`)
+    .join('')
+  const headerBlock = headers ? `\n  # Security headers (proxy.headers in deploy.config.ts changes them).\n${headers}` : ''
   return `# Written by basalt-deploy install for "${app}". Deploys compare this file with
 # what install would write and print the difference; they never rewrite it.
 # To change it: edit deploy.config.ts, run ${INSTALL_COMMAND}
@@ -93,7 +100,7 @@ ${parents}  <Directory ${ctx.dir}>
   RequestHeader set X-Forwarded-Proto "https"
   ProxyPass ${prefix}/ ${target} ${options}
   ProxyPassReverse ${prefix}/ ${reverse}
-`}
+`}${headerBlock}
   SSLEngine on
   SSLCertificateFile ${cert}/fullchain.pem
   SSLCertificateKeyFile ${cert}/privkey.pem

@@ -1,9 +1,17 @@
-import { ensureMetadata, type BasaltApp } from '@basaltkit/core'
+import { ensureMetadata, runWithContext, tryCtx, type BasaltApp, type RequestContext } from '@basaltkit/core'
 import { builtinCommands } from './builtins.js'
 import type { CommandDefinition, CommandIo } from './command.js'
 import { consoleIo } from './io.js'
 import { commandGroups, renderCommandHelp, renderCommandList, suggestCommands } from './list.js'
 import { parseArgv } from './parse.js'
+
+/**
+ * Fills the context a command runs in — the CLI counterpart of
+ * `http:enrichers`. Plugins register one in the `'cli:enrichers'` metadata
+ * bucket: `prismaPlugin` puts its central client in `ctx().db`, so stores built
+ * over `tenantClient()` work in a command as they do in a request.
+ */
+export type CliEnricher = (context: RequestContext) => void | Promise<void>
 
 /** Commands create-basalt serves (bin/basalt.ts forwards them before booting the app). */
 const PROJECT_COMMANDS = ['update', 'add', 'doctor', 'info']
@@ -90,7 +98,12 @@ export async function runCli(options: RunCliOptions): Promise<number> {
 
     if (shadowed.some((candidate) => candidate.name === command)) warnShadowed(io, commands, command)
 
-    const code = await found.handle({ app, container: app.container, io, args, flags })
+    // Commands run in a context of their own, like a request (BK-U01): an
+    // enclosing one (a caller's runWithContext) is kept, and the plugins'
+    // CLI enrichers fill what is missing — the central database client.
+    const context: RequestContext = { ...(tryCtx() ?? {}) }
+    for (const enrich of ensureMetadata(app.container).get<CliEnricher>('cli:enrichers')) await enrich(context)
+    const code = await runWithContext(context, () => found.handle({ app, container: app.container, io, args, flags }))
     return code ?? 0
   } finally {
     await app.shutdown()

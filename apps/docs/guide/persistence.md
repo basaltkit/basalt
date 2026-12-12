@@ -371,6 +371,18 @@ as `unknown-key`, and a second row at one `seq` fails as `sequence-duplicate`
 wherever it falls — page boundaries included, for a custom store without the
 unique constraint.
 
+**No integrity in production is reported.** With `NODE_ENV=production` and no
+`integrity` option, `auditPlugin` logs a warning at boot
+(`[basalt:audit] integrity is not configured`): the trail still records, but an
+edited or deleted row cannot be detected. Set `integrity`, or
+`integrity: 'none'` to say the plain trail is deliberate and silence it.
+
+**Indexes for period and actor reads.** Both stores index `at` and
+`(actorId, at)`, so a trail read by period, or by actor, does not scan the table.
+A new install gets them; an existing Prisma install adds them with its next
+migration (`basalt prisma:sync`, then `prisma migrate dev`); SQLite adds them in
+`migrate()`.
+
 `requestContext: true` adds an HTTP enricher (fastify, express and hono alike) and
 stores the client `ip` and `userAgent`. The IP is PII: with
 `createPiiMinimizingRedactor({ key })` it is stored as a pseudonym.
@@ -656,6 +668,22 @@ db.exec('COMMIT')
 `captureEvents` is convenient but **not** transactional: it records the event
 when `emit()` runs, outside your transaction. Use an explicit
 `enqueue(…, { tx })` for events that must never diverge from the data.
+
+### Draining at a known moment: `relay()` {#outbox-relay}
+
+The plugin's relay runs on its interval. A command, a test or a shutdown hook
+that needs the outbox delivered *now* calls `relay()` on the registered
+`OUTBOX`: it runs one batch with the `dispatch` the plugin was given, so the
+delivery logic is not repeated at the call site.
+
+```ts
+const outbox = app.container.get(OUTBOX)
+const { published, failed } = await outbox.relay()   // or relay(500) for a larger batch
+```
+
+`flush(dispatch?)` still takes an explicit dispatch; with none, it uses the
+configured one, and an `Outbox` built without a dispatch rejects both calls with
+a `TypeError`.
 
 ### Several relays (replicas)
 

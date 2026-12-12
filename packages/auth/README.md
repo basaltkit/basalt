@@ -709,6 +709,7 @@ If you implement your own store, do the same. Returning `void` keeps the older r
 | `AuthRequiredError` | `AUTH_REQUIRED` | 401 |
 | `TokenInvalidError` / `TokenExpiredError` | `AUTH_TOKEN_INVALID` / `AUTH_TOKEN_EXPIRED` | 401 |
 | `AuthTokenInvalidError` (verification/reset links) | `AUTH_TOKEN_INVALID` | 400 |
+| `AccountDisabledError` | `AUTH_ACCOUNT_DISABLED` | 403 (the `canSignIn` policy refused the account — on login, refresh, sessions and every authenticated request; see [Disabled accounts](https://basaltkit-docs.pages.dev/guide/auth#can-sign-in)) |
 | `UserUpdateUnsupportedError` | `AUTH_UPDATE_UNSUPPORTED` | 500 |
 | `MfaRequiredError` / `MfaInvalidCodeError` / `MfaNotEnrolledError` | `AUTH_MFA_*` | 401/401/400 |
 | `MfaStepUpRequiredError` / `MfaEnrollmentRequiredError` | `AUTH_MFA_REQUIRED` / `AUTH_MFA_ENROLLMENT_REQUIRED` | 403/403 |

@@ -321,3 +321,31 @@ describe('hash chain — edge cases', () => {
     await expect(command.handle({ flags: { from: 'abc' }, io })).rejects.toThrow(/--from/)
   })
 })
+
+describe('auditPlugin warns about an unchained trail in production (BK-U10)', () => {
+  const boot = async (options: Parameters<typeof auditPlugin>[0], env: string) => {
+    const previous = process.env['NODE_ENV']
+    process.env['NODE_ENV'] = env
+    const warnings: string[] = []
+    const original = console.warn
+    console.warn = (message: unknown) => void warnings.push(String(message))
+    try {
+      const app = await createApp({ plugins: [auditPlugin(options)] }).boot()
+      await app.shutdown()
+    } finally {
+      console.warn = original
+      process.env['NODE_ENV'] = previous
+    }
+    return warnings.filter((w) => w.includes('integrity is not configured'))
+  }
+
+  it('warns when integrity was never chosen, in production only', async () => {
+    expect(await boot({}, 'production')).toHaveLength(1)
+    expect(await boot({}, 'development')).toHaveLength(0)
+  })
+
+  it("stays quiet for an explicit choice, 'none' included", async () => {
+    expect(await boot({ integrity: 'none' }, 'production')).toHaveLength(0)
+    expect(await boot({ integrity: 'hash-chain' }, 'production')).toHaveLength(0)
+  })
+})

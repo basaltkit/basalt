@@ -33,6 +33,8 @@ import {
   DEFAULT_BODY_LIMIT,
   isJsonMediaType,
   mediaTypeOf,
+  DEFAULT_TRUST_PROXY,
+  type TrustProxy,
 } from '@basaltkit/http'
 import express, { type Express, type NextFunction, type Request, type Response } from 'express'
 
@@ -451,6 +453,13 @@ export interface ExpressPluginOptions {
   /** Bring your own Express app; otherwise one is created with `express.json()`. */
   app?: Express
   /**
+   * Which proxies to believe about the client address (`req.ip`): see
+   * `TrustProxy` in @basaltkit/http — the same values on every adapter. Set as
+   * Express's `trust proxy`. Default `'loopback'` on the app this plugin
+   * creates; an app you bring keeps its own setting unless you pass this.
+   */
+  trustProxy?: TrustProxy
+  /**
    * Maximum size, in bytes, of a JSON or form body the adapter parses; a
    * larger one is answered 413. Default: 1 MiB (`DEFAULT_BODY_LIMIT`), the
    * same as Fastify and Hono — body-parser's own default is 100 KiB.
@@ -498,6 +507,7 @@ export function expressPlugin(options: ExpressPluginOptions = {}) {
         // defaults to `qs` (nested objects), so it is pinned on the app this
         // plugin creates. An app you bring keeps its own setting.
         if (created) app.set('query parser', 'simple')
+        if (options.trustProxy !== undefined || created) app.set('trust proxy', options.trustProxy ?? DEFAULT_TRUST_PROXY)
         // Routing matches Fastify and Hono: `/Admin` and `/admin/` are not
         // `/admin`. Express defaults to both being the same route — which a
         // path-based pre-hook (`url.startsWith('/admin')`) would not see.

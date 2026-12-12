@@ -60,6 +60,8 @@ export function migrate(db: DatabaseSync): void {
       at         INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit_entries (tenant_id, at);
+    CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_entries (at);
+    CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_entries (actor_id, at);
   `)
   // Hash-chain and request columns, added to databases created before them.
   // (ADD COLUMN throws when the column already exists — ignore that.) Old rows

@@ -368,8 +368,16 @@ function missingAnswers(missing: string[], protocol: boolean): DeployError {
 /** `prisma migrate deploy` runs when asked to, or — unsaid — when the app generates a Prisma client. */
 export function migratesCentral(config: DeployContext['config']): boolean {
   // An app migrating by its own command does not also get `prisma migrate deploy` unasked.
-  if (config.migrate?.command) return config.migrate.central === true
-  return config.migrate?.central ?? (config.build?.prisma?.length ?? 0) > 0
+  if (config.migrate?.command) return config.migrate.central === true || typeof config.migrate.central === 'object'
+  const central = config.migrate?.central
+  if (central !== undefined) return central !== false
+  return (config.build?.prisma?.length ?? 0) > 0
+}
+
+/** `--config <file>` when the central plane migrates through its own Prisma config. */
+function centralConfigArgs(config: DeployContext['config']): string[] {
+  const central = config.migrate?.central
+  return typeof central === 'object' && central !== null ? ['--config', central.config] : []
 }
 
 const migratesAnything = (config: DeployContext['config']) =>
@@ -484,8 +492,9 @@ async function migrate(ctx: DeployContext, raw: Map<string, string>): Promise<vo
     if (result.code !== 0) throw new DeployError(`${command.join(' ')} failed (exit ${result.code})`)
   }
   if (migratesCentral(ctx.config)) {
-    host.out.info(`${pm} exec prisma migrate deploy`)
-    const central = await host.exec(pm, ['exec', 'prisma', 'migrate', 'deploy'], env)
+    const args = ['exec', 'prisma', 'migrate', 'deploy', ...centralConfigArgs(ctx.config)]
+    host.out.info(`${pm} ${args.join(' ')}`)
+    const central = await host.exec(pm, args, env)
     if (central.code !== 0) throw new DeployError('prisma migrate deploy failed')
   }
   const tenants = ctx.config.migrate?.tenants

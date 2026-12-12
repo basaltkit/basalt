@@ -18,7 +18,7 @@ entrar. Esta tabela é o mapa; o guia de cada linha tem os detalhes e o opt-out.
 | URLs assinados de storage servem `Content-Disposition: attachment` | stored XSS via uploads de utilizadores numa origem CDN | [Storage](/pt/guide/storage) |
 | Corpos de mail construídos com `` html`…` `` com interpolações auto-escapadas; o log driver redige corpos em produção | injeção de markup no mail da app · links de reset em agregadores de logs | [Notificações](/pt/guide/notifications) |
 | Páginas admin/UI transportam uma CSP route-scoped com hash | injeção de script inline — sem enfraquecer a CSP da app | [Páginas admin](/pt/guide/admin-pages) |
-| As chaves de rate-limit ignoram `X-Forwarded-For`; o CORS nunca reflete origens arbitrárias com credenciais; HSTS/nosniff/frame-deny ligados | limites forjados por header · leituras cross-origin com credenciais · clickjacking | nesta página, abaixo |
+| As chaves de rate-limit só leem `X-Forwarded-For` de um [proxy de confiança](/pt/guide/adapters#trust-proxy) (`'loopback'` por omissão); o CORS nunca reflete origens arbitrárias com credenciais; HSTS/nosniff/frame-deny ligados | limites forjados por header · leituras cross-origin com credenciais · clickjacking | nesta página, abaixo |
 | Os segredos falham fechados em produção (`secret()`, `AUTH_WEAK_SECRET`) | arrancar com uma chave de assinatura adivinhável | nesta página, abaixo |
 
 ## Proteção de borda — `securityPlugin`

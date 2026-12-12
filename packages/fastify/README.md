@@ -298,14 +298,19 @@ await instance.listen({ port: 3000 })
 
 Note: without the plugin there's no standardized error handling (`setErrorHandler` is installed by `fastifyPlugin`), no edge plugins, and routes aren't registered for OpenAPI/CLI.
 
-### Fastify options (logger, trustProxy, …)
+### Fastify options (logger, …) and `trustProxy`
 
 ```ts
 fastifyPlugin({
   routes,
-  fastify: { logger: true, trustProxy: true }, // passed as-is to the Fastify() constructor
+  trustProxy: ['loopback', '10.0.0.0/8'], // default 'loopback': a proxy on this machine
+  fastify: { logger: true },             // passed as-is to the Fastify() constructor
 })
 ```
+
+`trustProxy` decides who may set the client IP through `X-Forwarded-For`, with the same
+rule on the three adapters — see [Client IP behind a proxy](https://basaltkit-docs.pages.dev/guide/adapters#trust-proxy). It defaults to `'loopback'`; an explicit
+`fastify: { trustProxy }` still wins. A hop count is not accepted (Fastify ignores it).
 
 ## API reference
 

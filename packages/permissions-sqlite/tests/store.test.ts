@@ -97,3 +97,15 @@ describe('SqliteAccessStore.listUsers', () => {
     expect(await store.listUsers('s', { role: 'ghost' })).toEqual([])
   })
 })
+
+describe('SqliteAccessStore.revokeFromRole (BK-U15)', () => {
+  it('takes only the named permissions from the role, in that scope', async () => {
+    const store = new SqliteAccessStore(openPermissionsDatabase())
+    await store.grantToRole('editor', ['a:read', 'a:write', 'a:delete'], 't1')
+    await store.grantToRole('editor', ['a:write'], 't2')
+    await store.revokeFromRole('editor', ['a:write', 'a:delete', 'a:ghost'], 't1')
+    expect(await store.getRolePermissions('editor', 't1')).toEqual(['a:read'])
+    expect(await store.getRolePermissions('editor', 't2')).toEqual(['a:write'])
+  })
+})
+

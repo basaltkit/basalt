@@ -550,6 +550,28 @@ already in circulation (they have no `tid`); clients recover with their next
 refresh, which is bound. Tokens minted outside a request (a script, a job) take
 the tenant of the surrounding `tenancy.run`.
 
+### Disabled accounts: `canSignIn` {#can-sign-in}
+
+An account that is suspended, graduated or blocked should stop working at
+once, not when its tokens expire. Give `createAuth` a `canSignIn` policy:
+
+```ts
+const auth = createAuth({
+  store,
+  jwtSecret: env.JWT_SECRET,
+  canSignIn: (user) => user.status === 'active',
+})
+```
+
+It is asked on every way in: password login, social login and SSO, refresh,
+`createSession()`, and on every request that carries a bearer token or a
+session. A refused account gets `403 AUTH_ACCOUNT_DISABLED`
+(`AccountDisabledError`); a refused refresh also revokes the token family, so
+the old refresh token cannot be replayed later. The policy reads the
+`PublicUser` your store returns: keep the field it checks in the store, so a
+change is seen on the next request. `auth.canSignIn(user)` and
+`auth.assertCanSignIn(user)` run the same check from your own code.
+
 ## Guarding routes and reading the user
 
 `authPlugin` registers an **enricher** (reads `Authorization: Bearer <jwt>`, the
@@ -1465,9 +1487,9 @@ await apiKeys.update(id, { allowedIps: null }) // lift the restriction
   on `ctx()` and `lastUsedAt` is not touched.
 - **Fail closed:** a key with an allowlist is refused on a request without a
   resolvable IP. The allowlist sees the IP your adapter resolved. Behind a
-  proxy, configure the [trusted proxy](/guide/adapters) (Fastify `trustProxy`,
-  Express `trust proxy`, Hono `getClientIp`), or every request appears to come
-  from the proxy. On a Hono runtime that exposes no socket address and has no
+  proxy, configure the [trusted proxy](/guide/adapters#trust-proxy) (the adapters'
+  `trustProxy`, `'loopback'` by default; Hono `getClientIp` on an edge runtime),
+  or every request appears to come from the proxy. On a Hono runtime that exposes no socket address and has no
   `getClientIp` (some edge runtimes), allowlisted keys are refused even though
   they work on Node.
 

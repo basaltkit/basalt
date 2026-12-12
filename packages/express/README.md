@@ -314,6 +314,10 @@ expressPlugin({ app: myApp, routes: [] })
 // but leaves this app's routing and query-parser settings alone.
 ```
 
+`trust proxy` is set to `'loopback'` on an app the plugin creates (the same default as
+Fastify and Hono). An app you pass in keeps its own setting unless you also pass
+`trustProxy` — see [Client IP behind a proxy](https://basaltkit-docs.pages.dev/guide/adapters#trust-proxy).
+
 ### Advanced: `registerRoutes()` without the plugin
 
 Mount Basalt routes on an Express app directly, without the Basalt lifecycle:

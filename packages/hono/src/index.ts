@@ -1,3 +1,4 @@
+import proxyaddr from 'proxy-addr'
 import { Container, createToken, definePlugin, ensureMetadata } from '@basaltkit/core'
 import {
   NOT_FOUND_RESPONSE,
@@ -33,6 +34,8 @@ import {
   HttpError,
   isJsonMediaType,
   mediaTypeOf,
+  DEFAULT_TRUST_PROXY,
+  type TrustProxy,
 } from '@basaltkit/http'
 import { Hono, type Context, type Next } from 'hono'
 
@@ -112,6 +115,33 @@ function queryOf(context: Context): Record<string, string | string[]> {
 function pathAndQuery(context: Context): string {
   const url = new URL(context.req.url)
   return `${url.pathname}${url.search}`
+}
+
+/** A `TrustProxy` value as the `(address, hop) => boolean` test proxy-addr walks with, or `null` for "trust nothing". */
+function compileTrust(value: TrustProxy): ((address: string, hop: number) => boolean) | null {
+  if (value === false) return null
+  if (value === true) return () => true
+  if (typeof value === 'function') return value
+  const list = typeof value === 'string' ? value.split(',').map((part) => part.trim()).filter(Boolean) : [...value]
+  return proxyaddr.compile(list)
+}
+
+/**
+ * The socket address, or — when the socket is a trusted proxy — the first
+ * untrusted hop of `X-Forwarded-For`, read from the right: what Fastify and
+ * Express report for the same `trustProxy`.
+ */
+function forwardedClientIp(
+  base: ClientIpResolver,
+  trust: ((address: string, hop: number) => boolean) | null,
+): ClientIpResolver {
+  return (context) => {
+    const socketIp = base(context)
+    if (socketIp === undefined || trust === null) return socketIp
+    const forwarded = context.req.header('x-forwarded-for')
+    if (!forwarded) return socketIp
+    return proxyaddr({ headers: { 'x-forwarded-for': forwarded }, socket: { remoteAddress: socketIp }, connection: { remoteAddress: socketIp } }, trust)
+  }
 }
 
 /** Resolves the client address for a request, or `undefined` when unknown. */
@@ -555,6 +585,13 @@ export interface HonoPluginOptions {
    */
   getClientIp?: ClientIpResolver
   /**
+   * Which proxies to believe about the client address when the default
+   * resolver reads the socket: see `TrustProxy` in @basaltkit/http — the same
+   * values (and the same answer) as on Fastify and Express. Default
+   * `'loopback'`. Ignored when you pass `getClientIp`, which decides alone.
+   */
+  trustProxy?: TrustProxy
+  /**
    * Install an `app.onError` that turns errors raised outside a route (a
    * failing pre-hook or edge route, an unreadable body) into the neutral JSON
    * envelope and reports them through `onError`, instead of Hono's plain-text
@@ -591,9 +628,10 @@ export function honoPlugin(options: HonoPluginOptions = {}) {
       // Mount once edge plugins have registered their hooks/routes.
       const bodyLimit = options.bodyLimit ?? DEFAULT_BODY_LIMIT
       const customIp = options.getClientIp
+      const defaultWithTrust = forwardedClientIp(defaultClientIp, compileTrust(options.trustProxy ?? DEFAULT_TRUST_PROXY))
       let warnedNoIp = false
       const getClientIp: ClientIpResolver = (context) => {
-        const ip = (customIp ?? defaultClientIp)(context)
+        const ip = (customIp ?? defaultWithTrust)(context)
         if (ip === undefined && !warnedNoIp) {
           warnedNoIp = true
           console.warn(

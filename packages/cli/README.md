@@ -239,6 +239,8 @@ Boots the application (if it's still in the `created` phase), resolves the comma
 
 Behavior: no command (or `list`) shows the command table and returns `0`; an unknown command prints an error and returns `1`; otherwise it returns the command's own code (`?? 0`).
 
+The command runs inside a context of its own (`ctx()`), filled by the plugins' `'cli:enrichers'` (type `CliEnricher`) — the CLI counterpart of `http:enrichers`. `prismaPlugin` puts its central client there, so `db()` and stores built over `tenantClient()` work in a command as in a request. An enclosing context (`runWithContext(…, () => runCli(…))`) is kept.
+
 ### `commandsPlugin(commands: CommandDefinition[])`
 
 A Basalt plugin that registers the commands in the `'commands'` metadata bucket, where `runCli` fetches them from. Pass it in the `plugins` list of `createApp`.
