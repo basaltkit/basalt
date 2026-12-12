@@ -113,6 +113,14 @@ export interface TeamsOptions {
   users?: MemberUserSource
   /** Wired to @basaltkit/permissions to mirror memberships into role grants. */
   access?: RoleAssigner
+  /**
+   * Which permission role each team role becomes when `access` is set.
+   * Default (`true`): the same name — team `admin` holds permission role
+   * `admin` in the tenant. A map renames (`{ admin: 'institution_admin' }`) or,
+   * with `false`, skips a role; roles it does not list keep their name.
+   * `false` mirrors nothing (then `access` is not needed at all).
+   */
+  mirrorRoles?: boolean | Readonly<Record<string, string | false>>
   hooks?: HookBus
   /** Invitation link lifetime. Default 7d. */
   inviteTtl?: DurationInput
@@ -159,17 +167,44 @@ export class Teams {
   private readonly invitations: InvitationStore
   private readonly users: MemberUserSource | undefined
   private readonly access: RoleAssigner | undefined
+  private readonly mirrorRoles: boolean | Readonly<Record<string, string | false>>
   private readonly hooks: HookBus | undefined
   private readonly inviteTtl: DurationInput
   private readonly roleRank: Record<string, number>
   private readonly grantableRoles: ReadonlySet<TeamRole>
   private readonly now: () => number
 
+  /** The permission role a team role is mirrored as, or undefined when it is not mirrored. */
+  private permissionRole(role: TeamRole): string | undefined {
+    if (this.access === undefined || this.mirrorRoles === false) return undefined
+    if (this.mirrorRoles === true) return role
+    const target = Object.hasOwn(this.mirrorRoles, role) ? this.mirrorRoles[role] : role
+    return target === false ? undefined : target
+  }
+
+  private async mirror(userId: string, role: TeamRole, tenantId: string): Promise<void> {
+    const target = this.permissionRole(role)
+    if (target !== undefined) await this.access?.assignRole(userId, target, tenantId)
+  }
+
+  private async unmirror(userId: string, role: TeamRole, tenantId: string): Promise<void> {
+    const target = this.permissionRole(role)
+    if (target !== undefined) await this.access?.removeRole(userId, target, tenantId)
+  }
+
   constructor(options: TeamsOptions = {}) {
     this.memberships = options.memberships ?? new MemoryMembershipStore()
     this.invitations = options.invitations ?? new MemoryInvitationStore()
     this.users = options.users
     this.access = options.access
+    this.mirrorRoles = options.mirrorRoles ?? true
+    if (typeof this.mirrorRoles === 'object') {
+      for (const [teamRole, target] of Object.entries(this.mirrorRoles)) {
+        if (target !== false && (typeof target !== 'string' || target.length === 0)) {
+          throw new TypeError(`Teams: mirrorRoles.${teamRole} must be a permission role name or false`)
+        }
+      }
+    }
     this.hooks = options.hooks
     this.inviteTtl = options.inviteTtl ?? '7d'
     this.roleRank = options.roleRank ?? { ...DEFAULT_ROLE_RANK }
@@ -247,10 +282,10 @@ export class Teams {
       throw new LastOwnerError()
     }
     if (previous !== null && previous.role !== role) {
-      await this.access?.removeRole(userId, previous.role, tenantId)
+      await this.unmirror(userId, previous.role, tenantId)
       await this.revokeInvitesBeyond(tenantId, userId, role)
     }
-    await this.access?.assignRole(userId, role, tenantId)
+    await this.mirror(userId, role, tenantId)
     await this.hooks?.emit('team:joined', { membership })
     return membership
   }
@@ -537,9 +572,9 @@ export class Teams {
       await this.memberships.setRole(tenantId, userId, previousRole)
       throw new LastOwnerError()
     }
-    if (this.access && previousRole !== role) {
-      await this.access.removeRole(userId, previousRole, tenantId)
-      await this.access.assignRole(userId, role, tenantId)
+    if (previousRole !== role) {
+      await this.unmirror(userId, previousRole, tenantId)
+      await this.mirror(userId, role, tenantId)
     }
     if (previousRole !== role) await this.revokeInvitesBeyond(tenantId, userId, role)
     await this.hooks?.emit('team:role_changed', { membership })
@@ -572,7 +607,7 @@ export class Teams {
       await this.memberships.add(snapshot)
       throw new LastOwnerError()
     }
-    await this.access?.removeRole(userId, snapshot.role, tenantId)
+    await this.unmirror(userId, snapshot.role, tenantId)
     await this.revokeInvitesBeyond(tenantId, userId, null)
     await this.hooks?.emit('team:member_removed', { tenantId, userId })
   }

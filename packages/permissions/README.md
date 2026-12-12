@@ -113,6 +113,12 @@ await store.removeRole('user-bob', 'editor', 'acme')
 
 You can also grant permissions directly to a user with `grantToUser(userId, permissions, scope)`.
 
+### Hierarchical scopes
+
+`scopeParents: (scope) => ancestors` (nearest first) makes a grant held on a scope hold on every scope below it — a coordinator of a faculty on its departments. `can()` walks the ancestors of the request scope; `gate.canIn(user, permission, scope)` / `authorizeIn` check in an explicit scope (taken from the resource, never from the client); `describeAccess(user, { scope })` reports the same. Asked once per scope per request; writes are never widened. See [Hierarchical scopes](https://basaltkit-docs.pages.dev/guide/authorization#scope-parents).
+
+Policy actions may contain `:` — `curriculum:plan:approve` reaches the `'plan:approve'` check of `definePolicy('curriculum', …)`.
+
 ### Per-tenant scope
 
 When the Gate checks, it looks for grants in **two** scopes: the current scope and `GLOBAL_SCOPE` (`'@global'`). The current scope, by default, is `ctx().tenant.id` set by `@basaltkit/tenancy` — or `GLOBAL_SCOPE` if there's no tenant. You can override it with the `scope` option:

@@ -629,6 +629,31 @@ prismaMigrator({ configPath: './prisma/tenants/prisma.config.ts', envKey: 'MY_AP
 ```
 :::
 
+### Writing a tenant migration {#tenant-migration-new}
+
+`prisma migrate dev` writes migrations by migrating one database, and the tenant
+plane is one schema per tenant. `tenantMigrationNewCommand()` writes them
+instead: it replays the tenant history into a throw-away schema, diffs it
+against the tenant schema file, writes the SQL as the next migration and drops
+the scratch schema — whatever happens. No tenant's schema is touched.
+
+```ts
+import { tenantMigrationNewCommand } from '@basaltkit/prisma'
+
+commandsPlugin([tenantMigrationNewCommand()]) // prisma/tenants/{prisma.config.ts,schema.prisma,migrations}
+```
+
+```bash
+pnpm basalt tenant:migration:new add_credits
+# Wrote prisma/tenants/migrations/20261212093000_add_credits/migration.sql — review it, then `basalt tenant:migrate`.
+```
+
+It needs a PostgreSQL URL to create the scratch schema in (`DATABASE_URL`, or
+the `envKey` / `url` option) and a client to run `CREATE SCHEMA` with — the
+command context's central client, which `prismaPlugin` provides, or `admin`.
+`configPath`, `schemaPath` and `migrationsDir` override the paths. A schema that
+already matches the history writes nothing.
+
 ### A clean exit is not proof anything happened
 
 `prisma migrate deploy` exits 0 when it finds **no** migrations to apply. If the
