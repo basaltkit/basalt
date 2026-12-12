@@ -118,7 +118,13 @@ export function tenantMigrationNewCommand(config: TenantMigrationNewCommandConfi
         mkdirSync(folder, { recursive: true })
         writeFileSync(join(folder, 'migration.sql'), `${sql.trim()}\n`)
         const lock = join(migrationsDir, 'migration_lock.toml')
-        if (!existsSync(lock)) writeFileSync(lock, 'provider = "postgresql"\n')
+        // Created only when absent, in one step: 'wx' fails on an existing file
+        // instead of checking first and writing after (a race).
+        try {
+          writeFileSync(lock, 'provider = "postgresql"\n', { flag: 'wx' })
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        }
         io.log(`Wrote ${join(folder, 'migration.sql')} — review it, then \`basalt tenant:migrate\`.`)
         return 0
       } catch (error) {

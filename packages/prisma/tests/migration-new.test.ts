@@ -82,6 +82,14 @@ describe('tenant:migration:new', () => {
     expect(sql[1]).toMatch(/^DROP SCHEMA IF EXISTS/)
   })
 
+  it('keeps an existing migration_lock.toml', async () => {
+    mkdirSync('prisma/tenants/migrations', { recursive: true })
+    writeFileSync('prisma/tenants/migrations/migration_lock.toml', '# mine\nprovider = "postgresql"\n')
+    const { command } = harness('CREATE TABLE "X" ("id" TEXT);\n')
+    expect(await command.handle({ io: memoryIo(), args: ['x'], flags: {} } as never)).toBe(0)
+    expect(readFileSync('prisma/tenants/migrations/migration_lock.toml', 'utf8')).toContain('# mine')
+  })
+
   it('timestamps like Prisma (UTC, 14 digits)', () => {
     expect(migrationTimestamp(new Date('2026-01-02T03:04:05Z'))).toBe('20260102030405')
   })
