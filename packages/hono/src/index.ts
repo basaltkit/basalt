@@ -7,6 +7,8 @@ import {
   runRoute,
   toErrorResponse,
   reportHttpError,
+  requestIdOf,
+  resolveErrorReporter,
   RequestDisposers,
   type RequestDisposer,
   type HttpErrorReporter,
@@ -499,12 +501,14 @@ function handlerFor(
       const { status, body } = toErrorResponse(error)
       // This adapter previously reported nothing at all — a 500 reached the
       // client and left no trace whatsoever on the server.
+      const requestId = requestIdOf(reply)
       const entry = {
         error,
         status,
         code: body.error.code,
         method: context.req.method,
         url: pathAndQuery(context),
+        ...(requestId ? { requestId } : {}),
       }
       report(onError, entry)
       // Built from the context so headers accumulated before the failure
@@ -615,6 +619,8 @@ export function honoPlugin(options: HonoPluginOptions = {}) {
       container.singleton(HTTP_SERVER, () => collector)
     },
     boot({ container, hooks }) {
+      // The caller's onError, else the app's logger (HTTP_LOG_SINK), else the console.
+      const onError = resolveErrorReporter(container, options.onError)
       const app = container.get(HONO)
       const routes = options.routes ?? []
       const metadata = ensureMetadata(container)
@@ -686,7 +692,7 @@ export function honoPlugin(options: HonoPluginOptions = {}) {
                 Date.now() - start,
               )
             } catch (error) {
-              report(options.onError, {
+              report(onError, {
                 error,
                 status: 500,
                 code: 'AFTER_HOOK_FAILED',
@@ -704,7 +710,7 @@ export function honoPlugin(options: HonoPluginOptions = {}) {
           await next()
           return undefined
         })
-        registerRoutes(app, routes, container, enrichers, guards, options.onError, getClientIp, bodyLimit)
+        registerRoutes(app, routes, container, enrichers, guards, onError, getClientIp, bodyLimit)
         // Neutral JSON 404 (an app's own later `notFound` call replaces it).
         if (options.notFound !== false) {
           app.notFound((context: Context) => context.json(NOT_FOUND_RESPONSE, 404))
@@ -719,7 +725,7 @@ export function honoPlugin(options: HonoPluginOptions = {}) {
             const own = (error as { getResponse?: unknown } | null)?.getResponse
             if (typeof own === 'function') return (own as () => Response).call(error)
             const { status, body } = toErrorResponse(error)
-            report(options.onError, {
+            report(onError, {
               error,
               status,
               code: body.error.code,

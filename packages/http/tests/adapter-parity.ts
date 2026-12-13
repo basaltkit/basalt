@@ -9,12 +9,13 @@
  */
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
-import { ctx, definePlugin, ensureMetadata, MetricsRegistry, type BasaltPlugin } from '@basaltkit/core'
+import { BasaltError, ctx, definePlugin, ensureMetadata, MetricsRegistry, type BasaltPlugin } from '@basaltkit/core'
 import {
   describeRoutes,
   findUnguardedRoutes,
   generateOpenApi,
   GUARDED_META_BUCKET,
+  HTTP_LOG_SINK,
   HTTP_SERVER,
   HttpError,
   idempotencyPlugin,
@@ -75,6 +76,8 @@ export interface ParityOptions {
   onError?: HttpErrorReporter
   /** Forwarded as the adapter's `trustProxy` (BK-U18). */
   trustProxy?: TrustProxy
+  /** Boot WITHOUT an `onError`, so the adapter's own default reporter runs. */
+  defaultReporter?: boolean
 }
 
 export interface ParityDriver {
@@ -2469,6 +2472,99 @@ export function routeHeadersParitySuite(adapter: string, driver: ParityDriver): 
       expect(old.status).toBe(200)
       expect(old.headers['x-a']).toBeUndefined()
       expect(old.headers['set-cookie']).toBeUndefined()
+    })
+  })
+}
+
+/**
+ * Request-failure reports (acceptance-test gaps F3/F4): every adapter puts the
+ * request's id on the report, sends reports to the app's logger when a plugin
+ * offers one under HTTP_LOG_SINK (loggerPlugin does), lets an explicit
+ * `onError` win, and maps a `BasaltError` built with `{ status }`.
+ */
+export function errorReportParitySuite(adapter: string, driver: ParityDriver): void {
+  describe(`${adapter}: request-failure reports (requestId, app log sink, BasaltError status)`, () => {
+    const routes = [
+      route({
+        method: 'GET',
+        url: '/conflict',
+        handler: () => {
+          throw new HttpError(409, 'TAKEN', 'Already taken.')
+        },
+      }),
+      route({
+        method: 'GET',
+        url: '/boom',
+        handler: () => {
+          throw new Error('internals')
+        },
+      }),
+      route({
+        method: 'GET',
+        url: '/domain',
+        handler: () => {
+          throw new BasaltError('COURSE_NOT_FOUND', 'Course not found.', { status: 404, details: { id: 'c1' } })
+        },
+      }),
+    ]
+    const sinkPlugin = (lines: Array<{ level: string; fields: Record<string, unknown>; message: string }>) =>
+      definePlugin({
+        name: 'test:log-sink',
+        register({ container }) {
+          ensureMetadata(container).add(HTTP_LOG_SINK, {
+            error: (fields: Record<string, unknown>, message: string) => void lines.push({ level: 'error', fields, message }),
+            warn: (fields: Record<string, unknown>, message: string) => void lines.push({ level: 'warn', fields, message }),
+          })
+        },
+      })
+
+    let send: Send
+    afterEach(async () => {
+      vi.restoreAllMocks()
+      await driver.close()
+    })
+
+    it('puts the request id on the report — generated, or the inbound x-request-id', async () => {
+      const reports: HttpErrorReport[] = []
+      send = await driver.boot(routes, [], { onError: (report) => void reports.push(report) })
+      const res = await send({ method: 'GET', url: '/conflict' })
+      expect(res.status).toBe(409)
+      expect(reports[0]?.requestId).toBe(res.headers['x-request-id'])
+      expect(reports[0]?.requestId).toMatch(/^[0-9a-f-]{36}$/)
+      await send({ method: 'GET', url: '/boom', headers: { 'x-request-id': 'req-abc-123' } })
+      expect(reports[1]).toMatchObject({ status: 500, requestId: 'req-abc-123' })
+    })
+
+    it("reports to the app's logger (HTTP_LOG_SINK) instead of the console when no onError is given", async () => {
+      const lines: Array<{ level: string; fields: Record<string, unknown>; message: string }> = []
+      const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+      send = await driver.boot(routes, [sinkPlugin(lines)], { defaultReporter: true })
+      const conflict = await send({ method: 'GET', url: '/conflict' })
+      await send({ method: 'GET', url: '/boom' })
+      expect(lines.map((line) => [line.level, line.fields['status']])).toEqual([
+        ['warn', 409],
+        ['error', 500],
+      ])
+      expect(lines[0]?.fields['requestId']).toBe(conflict.headers['x-request-id'])
+      expect(consoleWarn).not.toHaveBeenCalled()
+      expect(consoleError).not.toHaveBeenCalled()
+    })
+
+    it('lets an explicit onError win over the app log sink', async () => {
+      const lines: Array<{ level: string; fields: Record<string, unknown>; message: string }> = []
+      const reports: HttpErrorReport[] = []
+      send = await driver.boot(routes, [sinkPlugin(lines)], { onError: (report) => void reports.push(report) })
+      await send({ method: 'GET', url: '/conflict' })
+      expect(reports).toHaveLength(1)
+      expect(lines).toHaveLength(0)
+    })
+
+    it('maps a BasaltError built with { status } like a subclass declaring it', async () => {
+      send = await driver.boot(routes, [])
+      const res = await send({ method: 'GET', url: '/domain' })
+      expect(res.status).toBe(404)
+      expect(res.json).toEqual({ error: { code: 'COURSE_NOT_FOUND', message: 'Course not found.', details: { id: 'c1' } } })
     })
   })
 }

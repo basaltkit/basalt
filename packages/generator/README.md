@@ -112,7 +112,8 @@ Options (common to all `make:*` commands, unless noted):
 
 | Flag | What it does |
 | --- | --- |
-| `--dir=<path>` | Project root to write to (default: current directory) |
+| `--module=<name>` | Module folder: files go to `src/modules/<name>/<resource>.*.ts`, so one module holds several resources (`make:resource Course --module=academic`). Wiring and the generated test follow it; a path is refused |
+| `--dir=<path>` | Project root to write to (default: current directory) — not a module folder |
 | `--force` | Overwrites existing files instead of refusing |
 | `--prisma` | Generates a repository connected to Prisma + a model for `schema.prisma` |
 | `--sqlite` | Generates a repository over `node:sqlite` + its table in the `MIGRATIONS` of `src/db.ts` (created when missing) |
@@ -224,7 +225,7 @@ pnpm basalt make:test Invoice          # tests/invoice.test.ts
 Without a name, any command prints usage and returns exit code 1:
 
 ```
-Usage: basalt make:resource <Name> [--dir=<path>] [--force] [--prisma|--sqlite] [--soft-delete] [--public] [--tenant[=column|schema|database]|--no-tenant]
+Usage: basalt make:resource <Name> [--module=<name>] [--dir=<project root>] [--force] [--prisma|--sqlite] [--soft-delete] [--public] [--tenant[=column|schema|database]|--no-tenant]
 ```
 
 ### Services that are not CRUD

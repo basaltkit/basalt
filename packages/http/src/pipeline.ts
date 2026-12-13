@@ -240,6 +240,18 @@ function applyEtag(
  * guards, validates body/query/params, and invokes the handler. Returns the
  * handler's value (the adapter sends it unless the handler already replied).
  */
+/** The id `runRoute` gave each reply — read back by adapters when they report a failure. */
+const REQUEST_IDS = new WeakMap<object, string>()
+
+/**
+ * The `x-request-id` `runRoute` assigned to the request answered through
+ * `reply` (inbound header or a generated UUID), or `undefined` when no route
+ * ran for it. Adapters put it on the {@link HttpErrorReport} they emit.
+ */
+export function requestIdOf(reply: object): string | undefined {
+  return REQUEST_IDS.get(reply)
+}
+
 export async function runRoute(
   definition: BasaltRoute,
   request: HttpRequest,
@@ -253,6 +265,7 @@ export async function runRoute(
     ...(pipeline.container ? { container: pipeline.container.createScope() } : {}),
   }
   reply.header('x-request-id', requestId)
+  REQUEST_IDS.set(reply, requestId)
 
   // An `upload()` body is streamed, not parsed up front: nothing is read from
   // the transport until enrichers and guards have all passed, and whatever the

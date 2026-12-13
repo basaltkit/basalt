@@ -12,6 +12,24 @@ export interface Names {
   pluralKebab: string
   /** `PROJECT`, `BLOG_POST` — token / error-code prefix. */
   constant: string
+  /**
+   * Folder under `src/modules/` the resource's files go to. Absent = the
+   * resource's own kebab name (`src/modules/blog-post/`); set by `--module`
+   * to group resources in one module (`Course` in `src/modules/academic/`).
+   */
+  module?: string
+}
+
+/**
+ * Normalises a `--module` value to a folder name (`Academic` → `academic`,
+ * `studentRecords` → `student-records`). Throws for anything that is not a
+ * plain name — a path (`a/b`, `..`) must not steer files outside `src/modules/`.
+ */
+export function moduleName(input: string): string {
+  if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(input)) {
+    throw new Error(`Invalid module name "${input}": use a plain name such as "academic" (letters, digits, - or _).`)
+  }
+  return toWords(input).join('-')
 }
 
 function toWords(input: string): string[] {
@@ -31,7 +49,7 @@ function pluralize(word: string): string {
   return `${word}s`
 }
 
-export function names(input: string): Names {
+export function names(input: string, module?: string): Names {
   const words = toWords(input)
   if (words.length === 0) throw new Error(`Cannot derive a name from "${input}".`)
 
@@ -47,5 +65,6 @@ export function names(input: string): Names {
     kebab: words.join('-'),
     pluralKebab: kebabWords.join('-'),
     constant: words.join('_').toUpperCase(),
+    ...(module ? { module: moduleName(module) } : {}),
   }
 }

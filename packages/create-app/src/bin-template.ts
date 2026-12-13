@@ -234,6 +234,21 @@ if (process.argv[2] === 'db:status') {
 }
 `
 
+const PRISMA_SYNC_PRELUDE = `// \`prisma:sync\` merges the framework's models into prisma/schema.prisma — a file
+// edit, no database: like make:*, it runs without booting the app, which refuses
+// to start on an unmigrated database (a new app runs it before its first
+// migration). Several schemas (planes)? Pass them: prismaSyncCommand({ targets }).
+if (process.argv[2] === 'prisma:sync') {
+  const { consoleIo, parseArgv } = await import('@basaltkit/cli')
+  const { prismaSyncCommand } = await import('@basaltkit/prisma')
+  const { args, flags } = parseArgv(process.argv.slice(2))
+  const sync = prismaSyncCommand()
+  // It reads only io/args/flags — there is no app to hand it.
+  const context = { io: consoleIo(), args, flags } as unknown as Parameters<typeof sync.handle>[0]
+  process.exit((await sync.handle(context)) ?? 0)
+}
+`
+
 /** Marker proving a bin/basalt.ts already delegates the project commands. */
 export const PROJECT_COMMANDS_MARKER = "['update', 'add', 'doctor', 'info'].includes(process.argv[2]"
 
@@ -249,6 +264,9 @@ export const DEV_SERVER_PRELUDE_MARKER = "if (process.argv[2] === 'dev')"
 /** Marker proving a bin/basalt.ts already runs `db:status` without booting the app. */
 export const DB_STATUS_PRELUDE_MARKER = "if (process.argv[2] === 'db:status')"
 
+/** Marker proving a bin/basalt.ts already runs `prisma:sync` without booting the app. */
+export const PRISMA_SYNC_PRELUDE_MARKER = "if (process.argv[2] === 'prisma:sync')"
+
 const APP_IMPORT = "await import('../src/app.js')"
 const APP_IMPORT_EXPLAINED = `${APP_IMPORT}.catch(explainBootFailure)`
 const RUN_CLI = 'process.exit(await runCli({ app })'
@@ -260,6 +278,7 @@ ${DEV_PRELUDE}
 ${GENERATORS_PRELUDE}
 ${DEV_SERVER_PRELUDE}
 ${DB_STATUS_PRELUDE}
+${PRISMA_SYNC_PRELUDE}
 // The dev tools are imported dynamically, after the project commands above.
 const { runCli } = await import('@basaltkit/cli')
 const { generatorCommands } = await import('@basaltkit/generator')
@@ -314,6 +333,9 @@ export const LEGACY_BIN_HASHES: ReadonlySet<string> = new Set([
   'sha256-5c2cf3f431399b961de890af457c7be5f9a0cb810cd96d6bdf080ac942e33f1b',
   // 2026-10-27 (create-basalt 1.16): `dev` without a boot — but no `db:status`.
   'sha256-3f92702a4e1ec504c42d49d0a92bfce1de02ed517477a665d33bd9292233d60d',
+  // 2026-11-01 (create-basalt ≤ 1.17): `db:status` without a boot — but
+  // `prisma:sync` booted the app, so it failed before the first migration.
+  'sha256-adbfc23c09f2640c5f6cc1961fcaef6dc7650e1fa332b7982bb5adf5a8b576ac',
 ])
 
 /**
@@ -331,6 +353,7 @@ export const hasDevPrelude = (content: string): boolean => holds(content, DEV_PR
 export const hasGeneratorsPrelude = (content: string): boolean => holds(content, GENERATORS_PRELUDE_MARKER)
 export const hasDevServerPrelude = (content: string): boolean => holds(content, DEV_SERVER_PRELUDE_MARKER)
 export const hasDbStatusPrelude = (content: string): boolean => holds(content, DB_STATUS_PRELUDE_MARKER)
+export const hasPrismaSyncPrelude = (content: string): boolean => holds(content, PRISMA_SYNC_PRELUDE_MARKER)
 
 /**
  * Upgrades a template-generated bin/basalt.ts to the current template, step by
@@ -341,7 +364,8 @@ export const hasDbStatusPrelude = (content: string): boolean => holds(content, D
  * (3) without the generators prelude, inserts it right before the dev tools
  * are imported for the booted CLI; (4) without the dev server prelude, inserts
  * it at the same place, after the generators prelude; (5) likewise the
- * `db:status` prelude, after the dev server prelude.
+ * `db:status` prelude, after the dev server prelude; (6) likewise the
+ * `prisma:sync` prelude, after the `db:status` one.
  * Deterministic for the known templates — for the latest ones (1.9 to 1.16) the
  * result is exactly {@link basaltBin}.
  */
@@ -352,6 +376,7 @@ export function patchBasaltBin(content: string): string {
   if (!hasGeneratorsPrelude(text)) text = addGeneratorsPrelude(text)
   if (!hasDevServerPrelude(text)) text = addDevServerPrelude(text)
   if (!hasDbStatusPrelude(text)) text = addDbStatusPrelude(text)
+  if (!hasPrismaSyncPrelude(text)) text = addPrismaSyncPrelude(text)
   for (const [stale, current] of STALE_COMMENTS) text = text.replace(stale, current)
   return text
 }
@@ -422,12 +447,20 @@ function addDbStatusPrelude(content: string): string {
   return `${content.slice(0, anchor.index)}${DB_STATUS_PRELUDE}\n${content.slice(anchor.index)}`
 }
 
+/** Inserts the `prisma:sync` prelude right before the dev tools are imported for the booted CLI (after the `db:status` prelude). */
+function addPrismaSyncPrelude(content: string): string {
+  const anchor = /^(?:\/\/ The dev tools are imported dynamically[^\n]*\n)?const \{ runCli \} = await import\('@basaltkit\/cli'\)$/m.exec(content)
+  // Without the template's dynamic CLI import, the file is not ours to rearrange.
+  if (!anchor || !hasDbStatusPrelude(content)) return content
+  return `${content.slice(0, anchor.index)}${PRISMA_SYNC_PRELUDE}\n${content.slice(anchor.index)}`
+}
+
 export type BinStatus = 'current' | 'patchable' | 'modified' | 'absent'
 
 /** Where a bin/basalt.ts stands: already current, an untouched old template, or user code. */
 export function binStatus(content: string | undefined, manifestHash?: string): BinStatus {
   if (content === undefined) return 'absent'
-  if (hasProjectCommands(content) && hasDevPrelude(content) && hasGeneratorsPrelude(content) && hasDevServerPrelude(content) && hasDbStatusPrelude(content)) {
+  if (hasProjectCommands(content) && hasDevPrelude(content) && hasGeneratorsPrelude(content) && hasDevServerPrelude(content) && hasDbStatusPrelude(content) && hasPrismaSyncPrelude(content)) {
     return 'current'
   }
   const hash = hashContent(content)
@@ -473,6 +506,14 @@ for the booted CLI) — \`basalt db:status\` then reports where every database's
 migrations stand, even while the app cannot boot on an unmigrated one:
 
 ${DB_STATUS_PRELUDE}`)
+  }
+  if (!hasPrismaSyncPrelude(content)) {
+    steps.push(`${steps.length > 0 ? 'Then paste' : 'Paste'} this after the \`db:status\` prelude (before the dev tools are imported
+for the booted CLI) — \`basalt prisma:sync\` then merges the framework models even
+before the first migration, when the app refuses to boot. If your bin passes
+options to prismaSyncCommand (targets), pass the same ones here:
+
+${PRISMA_SYNC_PRELUDE}`)
   }
   return steps.join('\n')
 }

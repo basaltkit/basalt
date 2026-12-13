@@ -1,4 +1,4 @@
-import { createToken, definePlugin, tryCtx } from '@basaltkit/core'
+import { createToken, definePlugin, ensureMetadata, tryCtx } from '@basaltkit/core'
 import { pino, stdSerializers, type Bindings, type DestinationStream, type Logger as PinoLogger } from 'pino'
 
 export type Logger = PinoLogger<string, boolean>
@@ -331,11 +331,23 @@ function contextFields(): Record<string, unknown> {
 
 export const LOGGER = createToken<Logger>('logger')
 
+/** Same key as `HTTP_LOG_SINK` in @basaltkit/http (kept as a string: no dependency either way). */
+const HTTP_LOG_SINK = 'http:log-sink'
+
 export function loggerPlugin(options: LoggerOptions = {}) {
   return definePlugin({
     name: 'basalt:logger',
     register({ container }) {
       container.singleton(LOGGER, () => createLogger(options))
+      // Offer this logger to the HTTP adapters as the sink for request
+      // failures ('http:log-sink', read by @basaltkit/http's
+      // resolveErrorReporter): 4xx/5xx reports then land in the app's
+      // structured, redacted log — not on the console — without either
+      // package depending on the other. An adapter `onError` still wins.
+      ensureMetadata(container).add(HTTP_LOG_SINK, {
+        error: (fields: Record<string, unknown>, message: string) => container.get(LOGGER).error(fields, message),
+        warn: (fields: Record<string, unknown>, message: string) => container.get(LOGGER).warn(fields, message),
+      })
     },
     async shutdown({ container }) {
       const logger = container.get(LOGGER)

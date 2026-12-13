@@ -31,6 +31,7 @@ export {
 } from './error-details.js'
 export {
   runRoute,
+  requestIdOf,
   toErrorResponse,
   RequestDisposers,
   type RequestEnricher,
@@ -198,6 +199,8 @@ export {
 export {
   reportHttpError,
   httpErrorReporter,
+  resolveErrorReporter,
+  HTTP_LOG_SINK,
   consoleSink,
   type HttpErrorReport,
   type HttpErrorReporter,

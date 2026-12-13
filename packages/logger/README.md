@@ -213,6 +213,7 @@ Shut down the application with `app.shutdown()` — the plugin calls `flush()` o
 ## How it connects to other modules
 
 - **`@basaltkit/core`** — the source of the context (AsyncLocalStorage via `runWithContext`/`tryCtx`) that enriches every line; `loggerPlugin` uses `definePlugin`/`createToken` from core.
+- **`@basaltkit/http` adapters (fastify, express, hono)** — `loggerPlugin` offers this logger under the `'http:log-sink'` metadata bucket, so request failures (4xx as `warn`, 5xx as `error`, with `requestId`) land in your structured log instead of the console. An adapter `onError` still takes precedence. Neither package depends on the other.
 - **`@basaltkit/queue`** — the queue propagates the request context to workers; logs written inside a job's `handle` come out with the `requestId`/`tenantId` of the request that dispatched it — end-to-end correlation.
 - **`@basaltkit/scheduler`** — uses the logger inside scheduled tasks and `onFailure` handlers to trace periodic runs.
 - **`@basaltkit/audit` / `@basaltkit/activity`** — different roles: the logger is technical diagnostics (ephemeral, for operators); audit and activity are business records (persistent, for compliance and for the end user). Use all three together.

@@ -311,3 +311,27 @@ describe('createLogger', () => {
     expect(lines[0]).toMatchObject({ msg: 'aparece' })
   })
 })
+
+describe('loggerPlugin offers itself as the HTTP failure sink', () => {
+  it("adds a sink under 'http:log-sink' that writes through the app's LOGGER", async () => {
+    const { createApp, ensureMetadata } = await import('@basaltkit/core')
+    const { loggerPlugin, LOGGER } = await import('../src/index.js')
+    const app = await createApp({ plugins: [loggerPlugin({ level: 'silent' })] }).boot()
+    const sinks = ensureMetadata(app.container).get<{
+      error(fields: Record<string, unknown>, message: string): void
+      warn(fields: Record<string, unknown>, message: string): void
+    }>('http:log-sink')
+    expect(sinks).toHaveLength(1)
+    const logger = app.container.get(LOGGER)
+    const calls: unknown[][] = []
+    logger.warn = ((...args: unknown[]) => void calls.push(['warn', ...args])) as typeof logger.warn
+    logger.error = ((...args: unknown[]) => void calls.push(['error', ...args])) as typeof logger.error
+    sinks[0]!.warn({ status: 409 }, 'rejected')
+    sinks[0]!.error({ status: 500 }, 'failed')
+    expect(calls).toEqual([
+      ['warn', { status: 409 }, 'rejected'],
+      ['error', { status: 500 }, 'failed'],
+    ])
+    await app.shutdown()
+  })
+})

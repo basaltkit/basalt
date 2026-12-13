@@ -98,6 +98,19 @@ Reported here, not fixed (framework changes need an explicit order).
 - **F6 `make:resource` cannot place a resource in a differently named
   module** (e.g. `Course` inside `academic`).
 
+### Follow-up (2026-12-13, branch `fix/acceptance-framework-gaps`)
+
+| # | Status | Fix (unreleased until the next version PR) |
+| --- | --- | --- |
+| F1 | fixed | create-basalt 1.18: `bin/basalt.ts` runs `prisma:sync` without booting the app; `update` patches an untouched 1.17 bin |
+| F2 | fixed | create-basalt 1.18: the README says "application client" without tenancy |
+| F3 | fixed | http/fastify/express/hono 3.2 + logger 1.4: reports go to the app `LOGGER` (`HTTP_LOG_SINK`) and carry `requestId`; `onError` still wins |
+| F4 | fixed | core 1.7: `new BasaltError(code, msg, { status })`, `error.status?: number` |
+| F5 | by design, documented | one schema per package serves both modes; NULL `tenantId`; adopting tenancy later needs no framework migration |
+| F6 | fixed | generator 1.9: `make:* --module=<name>` |
+
+This app is pinned to the versions it was built with and was not changed.
+
 ## 5. Problems found in the implementation
 
 None blocking. Debatable choices, all documented by the agent:

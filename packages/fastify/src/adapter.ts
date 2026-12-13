@@ -8,6 +8,8 @@ import {
   runRoute,
   toErrorResponse,
   reportHttpError,
+  requestIdOf,
+  resolveErrorReporter,
   RequestDisposers,
   type RequestDisposer,
   consoleSink,
@@ -151,6 +153,10 @@ export interface FastifyPluginOptions {
 
 export function fastifyPlugin(options: FastifyPluginOptions = {}) {
   const collector = new HttpServerCollector()
+  // The caller's onError, or — resolved at boot, once every plugin registered —
+  // the app's logger offered under HTTP_LOG_SINK. Undefined keeps the
+  // fallback: Fastify's own logger when real, else the console.
+  let onError: HttpErrorReporter | undefined = options.onError
   return definePlugin({
     name: 'basalt:fastify',
     register({ container }) {
@@ -163,7 +169,7 @@ export function fastifyPlugin(options: FastifyPluginOptions = {}) {
           ...(options.fastify ?? {}),
         }
         const instance = Fastify(serverOptions)
-        instance.setErrorHandler(makeErrorHandler(options.onError))
+        instance.setErrorHandler(makeErrorHandler(() => onError))
         // Fastify's default JSON parser throws on an empty body — but a POST to a
         // bodiless route (e.g. an @basaltkit/sdk call with no payload) still sends
         // `content-type: application/json` with an empty body, which surfaced as a
@@ -197,6 +203,7 @@ export function fastifyPlugin(options: FastifyPluginOptions = {}) {
       container.singleton(HTTP_SERVER, () => collector)
     },
     boot({ container, hooks }) {
+      onError = resolveErrorReporter(container, options.onError)
       const routes = options.routes ?? []
       const metadata = ensureMetadata(container)
       const enrichers = metadata.get<RequestEnricher>('http:enrichers')
@@ -206,10 +213,10 @@ export function fastifyPlugin(options: FastifyPluginOptions = {}) {
       // or meta a plugin's validator refuses (e.g. an unknown teamRole).
       assertRoutesGuarded(routes, container, options.allowUnguardedMeta)
       const instance = container.get(FASTIFY)
-      registerRoutes(instance, routes, container, enrichers, guards, options.onError)
+      registerRoutes(instance, routes, container, enrichers, guards, onError)
       // Mount edge-plugin hooks/routes once every plugin has registered them.
       hooks.on('app:booted', () => {
-        mountCollector(instance, collector, options.onError)
+        mountCollector(instance, collector, onError)
         if (options.notFound !== false) {
           try {
             instance.setNotFoundHandler((_request, reply) => {
@@ -457,7 +464,7 @@ function wrapHandler(
       const { status, body } = toErrorResponse(error)
       // This site used to swallow everything, including 500s: an error thrown
       // inside the route pipeline never reached `setErrorHandler` below.
-      report(onError, error, status, body.error.code, request)
+      report(onError, error, status, body.error.code, request, requestIdOf(neutralReply))
 
       if (!neutralReply.sent) neutralReply.code(status).send(body)
     }
@@ -583,8 +590,9 @@ function report(
   status: number,
   code: string,
   request: FastifyRequest,
+  requestId?: string,
 ): void {
-  const entry = { error, status, code, method: request.method, url: request.url }
+  const entry = { error, status, code, method: request.method, url: request.url, ...(requestId ? { requestId } : {}) }
   if (onError) onError(entry)
   else reportHttpError(entry, sinkFor(request))
 }
@@ -605,8 +613,9 @@ function sinkFor(request: FastifyRequest): HttpLogSink {
   return typeof log.level === 'string' ? (request.log as unknown as HttpLogSink) : consoleSink
 }
 
-function makeErrorHandler(onError?: HttpErrorReporter) {
+function makeErrorHandler(reporter: () => HttpErrorReporter | undefined) {
   return function errorHandler(error: FastifyError | Error, request: FastifyRequest, reply: FastifyReply) {
+    const onError = reporter()
     const { status, body } = toErrorResponse(error)
     // Every status is reported now, not only 500 — a 400 the client sees but
     // the server never records is exactly what makes debugging feel blind.

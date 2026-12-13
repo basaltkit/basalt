@@ -336,12 +336,13 @@ describe('update — project tooling', () => {
   const legacy = async (name: string) =>
     readFile(join(import.meta.dirname, 'fixtures', 'legacy-bins', `${name}.ts.txt`), 'utf8')
 
-  it('the latest legacy bins (1.9 to 1.16) patch to exactly the current template', async () => {
+  it('the latest legacy bins (1.9 to 1.17) patch to exactly the current template', async () => {
     expect(patchBasaltBin(await legacy('2026-09-19'))).toBe(basaltBin())
     expect(patchBasaltBin(await legacy('2026-10-01'))).toBe(basaltBin())
     expect(patchBasaltBin(await legacy('2026-10-08'))).toBe(basaltBin())
     expect(patchBasaltBin(await legacy('2026-10-25'))).toBe(basaltBin())
     expect(patchBasaltBin(await legacy('2026-10-27'))).toBe(basaltBin())
+    expect(patchBasaltBin(await legacy('2026-11-01'))).toBe(basaltBin())
     // Patching is idempotent and CRLF-insensitive.
     expect(patchBasaltBin(basaltBin())).toBe(basaltBin())
     expect(patchBasaltBin((await legacy('2026-10-01')).replace(/\n/g, '\r\n'))).toBe(basaltBin())

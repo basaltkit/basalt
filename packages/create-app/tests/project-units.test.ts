@@ -125,7 +125,10 @@ describe('scaffold manifest', () => {
     const projectCommands = "if (['update', 'add', 'doctor', 'info'].includes(process.argv[2] ?? '')) {}\n"
     const devPrelude = 'if (existsSync(envFile)) process.loadEnvFile(envFile)\n'
     const devServer = "if (process.argv[2] === 'dev') {}\n"
-    expect(binStatus(`${projectCommands}${devPrelude}if (process.argv[2]?.startsWith('make:')) {}\n${devServer}if (process.argv[2] === 'db:status') {}\n`)).toBe('current')
+    const dbStatus = "if (process.argv[2] === 'db:status') {}\n"
+    expect(binStatus(`${projectCommands}${devPrelude}if (process.argv[2]?.startsWith('make:')) {}\n${devServer}${dbStatus}if (process.argv[2] === 'prisma:sync') {}\n`)).toBe('current')
+    // Without the prisma:sync prelude (an edited 1.17 bin) it is behind.
+    expect(binStatus(`${projectCommands}${devPrelude}if (process.argv[2]?.startsWith('make:')) {}\n${devServer}${dbStatus}`)).toBe('modified')
     // Without the db:status prelude (an edited 1.16 bin) it is behind.
     expect(binStatus(`${projectCommands}${devPrelude}if (process.argv[2]?.startsWith('make:')) {}\n${devServer}`)).toBe('modified')
     // Without the dev server prelude it is behind too.
@@ -136,7 +139,7 @@ describe('scaffold manifest', () => {
     expect(binStatus(projectCommands)).toBe('modified')
     expect(binStatus('// custom\n')).toBe('modified')
     expect(binStatus('// custom\n', hashContent('// custom\n'))).toBe('patchable')
-    expect(LEGACY_BIN_HASHES.size).toBe(9)
+    expect(LEGACY_BIN_HASHES.size).toBe(10)
   })
 
   it('recognises the blocks in a bin Prettier reformatted (double quotes, broken lines)', () => {

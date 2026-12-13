@@ -8,6 +8,7 @@ import {
   httpFetcher,
   sendWith,
   errorDetailsParitySuite,
+  errorReportParitySuite,
   disposerParitySuite,
   routeHeadersParitySuite,
   idempotencyParitySuite,
@@ -35,7 +36,7 @@ let app: BasaltApp | undefined
 const driver: ParityDriver = {
   async boot(routes, plugins, options) {
     app = await createApp({
-      plugins: [fastifyPlugin({ routes, onError: options?.onError ?? (() => {}), ...(options?.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}) }), ...plugins],
+      plugins: [fastifyPlugin({ routes, ...(options?.defaultReporter ? {} : { onError: options?.onError ?? (() => {}) }), ...(options?.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}) }), ...plugins],
     }).boot()
     const instance = app.container.get(FASTIFY)
     await instance.listen({ port: 0, host: '127.0.0.1' })
@@ -60,6 +61,7 @@ rateLimitBucketsParitySuite('fastify', driver)
 openApiParitySuite('fastify', driver)
 rateLimitWarningParitySuite('fastify', driver)
 errorDetailsParitySuite('fastify', driver)
+errorReportParitySuite('fastify', driver)
 routeHeadersParitySuite('fastify', driver)
 idempotencyParitySuite('fastify', driver)
 streamParitySuite('fastify', driver)

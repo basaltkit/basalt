@@ -335,17 +335,25 @@ fastifyPlugin({
 Pass `() => {}` to silence them. The same option exists on `expressPlugin` and
 `honoPlugin`.
 
-**Where the default writes.** On Fastify it is Fastify's own logger, so records
-stay structured for apps that configured pino — and the console for apps that
-did not, since a server built with `logger: false` (Fastify's default) installs
-a no-op logger that would swallow the report. Express and Hono use the console.
+**Where the default writes.** With `loggerPlugin` registered (every
+scaffolded app), reports go to **your app's logger** — the same structured,
+redacted pino output as the rest of your logs, at its level. Without it: on
+Fastify, Fastify's own logger when it is real, else the console (a server built
+with `logger: false`, Fastify's default, installs a no-op logger that would
+swallow the report); Express and Hono use the console. An explicit `onError`
+always wins.
 
-::: warning Two loggers, not one
-Fastify's logger and `@basaltkit/logger` are separate systems. The `LOGGER`
-token is for your own code; the adapter's default writes to Fastify's. Setting a
-level on `loggerPlugin` does **not** change what the adapter reports — wire
-`onError` to your logger if you want them in one place.
-:::
+`loggerPlugin` offers itself under the `HTTP_LOG_SINK` metadata bucket
+(`'http:log-sink'`), which the adapters read at boot through
+`resolveErrorReporter(container, onError)` from `@basaltkit/http` — so another
+logging plugin can do the same, and neither package depends on the other.
+
+**Every report carries the request id.** A failure inside a route has
+`requestId` — the `x-request-id` the client sent, or the one the pipeline
+generated and returned in the response header — on the report your `onError`
+receives and in the default record, so a support ticket quoting the header
+finds the log line. Failures before any route ran (an unmatched URL, a body
+the parser rejected) have none.
 
 **Client errors are reported too, deliberately.** They used to be silent, which
 is defensible for a 404 from a scanner and useless while you are trying to work

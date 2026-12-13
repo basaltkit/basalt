@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { contentType, multipart } from '../../http/tests/multipart-fixtures.js'
 import {
   errorDetailsParitySuite,
+  errorReportParitySuite,
   disposerParitySuite,
   routeHeadersParitySuite,
   idempotencyParitySuite,
@@ -64,7 +65,7 @@ function toRequest(request: ParityRequest): Request {
 const driver: ParityDriver = {
   async boot(routes, plugins, options) {
     app = await createApp({
-      plugins: [honoPlugin({ routes, onError: options?.onError ?? (() => {}), ...(options?.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}) }), ...plugins],
+      plugins: [honoPlugin({ routes, ...(options?.defaultReporter ? {} : { onError: options?.onError ?? (() => {}) }), ...(options?.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}) }), ...plugins],
     }).boot()
     const hono = app.container.get(HONO)
     return sendWith(async (request) => hono.fetch(toRequest(request), env))
@@ -84,6 +85,7 @@ rateLimitBucketsParitySuite('hono', driver)
 openApiParitySuite('hono', driver)
 rateLimitWarningParitySuite('hono', driver)
 errorDetailsParitySuite('hono', driver)
+errorReportParitySuite('hono', driver)
 routeHeadersParitySuite('hono', driver)
 idempotencyParitySuite('hono', driver)
 streamParitySuite('hono', driver)

@@ -193,6 +193,8 @@ Because the whole payload is dropped when it is unsafe or oversized, treat `deta
 
 **The internal channel.** Data the operator needs but the caller must not see — the upstream reply, the conflicting row, an internal job id — goes in `internalDetails`. It is handed to the error reporter (the adapters' `onError`; the default reporter logs it as an `internalDetails` field, for 4xx and 5xx alike) and is **never** serialised into a response body or an MCP tool result. It is a non-enumerable property, so `{ ...error }` or `JSON.stringify(error)` leaves it behind too.
 
+**Where reports go.** Each adapter resolves its reporter at boot with `resolveErrorReporter(container, onError)`: your `onError` when given; else the app's logger when a plugin offered one under the `HTTP_LOG_SINK` metadata bucket (`'http:log-sink'` — `@basaltkit/logger`'s `loggerPlugin` does); else the adapter's fallback (Fastify's real logger, or the console). A failure inside a route carries `requestId` on the `HttpErrorReport` (the inbound `x-request-id` or the generated one; `requestIdOf(reply)` reads it back), and the default record includes it.
+
 ```ts
 throw new HttpError(422, 'KYC_FAILED', 'Identity check failed.', {
   details: { failed: ['document'] },                          // the client sees this

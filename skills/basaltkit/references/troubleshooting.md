@@ -56,7 +56,7 @@
 | `AuditChainConflictError` (409) | concurrent writer on the same chain | retry the transaction |
 | `TypeError` from `record({ tx })` / `enqueue({ tx })` | store without `inTransaction` (memory) | use the prisma/sqlite store |
 | Listener/job "works alone, fails in suite" | process-global `time` not restored; shared DB rows | `afterEach(time.restore)`; fresh ids |
-| request errors only on the console (`[basalt:http] request failed` for 5xx, `request rejected` for every 4xx), not in your log pipeline | the adapters' default `onError` reporter writes to the console | pass `onError` on the adapter → your `LOGGER` (http.md) |
+| request errors only on the console (`[basalt:http] request failed` for 5xx, `request rejected` for every 4xx), not in your log pipeline | adapters ≤ 3.1 (or no `loggerPlugin`): the default reporter writes to the console | upgrade (≥ 3.2 + logger ≥ 1.4 reports to `LOGGER` with `requestId`) or pass `onError` → your `LOGGER` (http.md) |
 | Typecheck green after a bump, then hundreds of errors | stale `tsconfig.tsbuildinfo`; two Zod copies | delete tsbuildinfo; `pnpm why zod`, pin with `overrides` |
 
 ## Framework limitation or application bug?

@@ -42,14 +42,15 @@ pnpm basalt make:resource Note --no-tenant   # no tenant scoping (single-tenant 
 pnpm basalt make:resource Doc --tenant=schema   # schema-/database-per-tenant: no tenantId column
 pnpm basalt make:service Billing             # minimal service (no repo/schema siblings) — orchestration, rules
 pnpm basalt make:schema|make:repository|make:plugin|make:routes|make:test <Name>
-# common: --dir=<project root> --force --no-register --soft-delete
+# common: --module=<name> (≥ 1.9) --dir=<project root> --force --no-register --soft-delete
 ```
 
 `--dir` is the **project root** (where `src/app.ts` lives), not a module
 folder: `--dir=src/modules/academic` nests a whole `src/…` tree, writes a
 separate `.prisma` file and cannot wire `src/app.ts`. The module folder is
-always named after the resource; to put `Course` in an `academic` module,
-generate it, then move the files and fix the imports by hand.
+named after the resource unless you pass `--module=<name>` (generator ≥ 1.9):
+`make:resource Course --module=academic` writes `src/modules/academic/course.*.ts`
+and wires it; on ≤ 1.8 generate, then move the files and fix the imports.
 
 Generated code is the house style: `src/modules/<kebab>/<kebab>.{schema,repository,service,plugin,routes}.ts`,
 tokens `<NAME>_SERVICE`/`<NAME>_REPOSITORY`, routes wrapped with

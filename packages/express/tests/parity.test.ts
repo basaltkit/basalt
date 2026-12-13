@@ -5,6 +5,7 @@ import {
   httpFetcher,
   sendWith,
   errorDetailsParitySuite,
+  errorReportParitySuite,
   disposerParitySuite,
   routeHeadersParitySuite,
   idempotencyParitySuite,
@@ -37,7 +38,7 @@ let server: Server | undefined
 const driver: ParityDriver = {
   async boot(routes, plugins, options) {
     app = await createApp({
-      plugins: [expressPlugin({ routes, onError: options?.onError ?? (() => {}), ...(options?.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}) }), ...plugins],
+      plugins: [expressPlugin({ routes, ...(options?.defaultReporter ? {} : { onError: options?.onError ?? (() => {}) }), ...(options?.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}) }), ...plugins],
     }).boot()
     server = app.container.get(EXPRESS).listen(0, '127.0.0.1')
     await new Promise<void>((resolve) => server!.once('listening', () => resolve()))
@@ -64,6 +65,7 @@ rateLimitBucketsParitySuite('express', driver)
 openApiParitySuite('express', driver)
 rateLimitWarningParitySuite('express', driver)
 errorDetailsParitySuite('express', driver)
+errorReportParitySuite('express', driver)
 routeHeadersParitySuite('express', driver)
 idempotencyParitySuite('express', driver)
 streamParitySuite('express', driver)
