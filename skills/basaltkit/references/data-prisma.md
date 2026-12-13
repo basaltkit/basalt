@@ -85,8 +85,11 @@ const paid = await db<PrismaClient>().$transaction(async (tx) => {
 
 - **New app order:** `pnpm db:migrate --name init` (scaffold schema) →
   `pnpm basalt prisma:sync --yes` → `pnpm db:migrate --name <framework_models>`.
-  `prisma:sync` boots the app, and `assertMigrated: true` refuses to boot an
-  unmigrated database ("the database is not migrated").
+  On create-basalt ≤ 1.17 bins `prisma:sync` boots the app, and
+  `assertMigrated: true` refuses an unmigrated database ("the database is not
+  migrated"). From 1.18 the bin runs it without booting (`npx
+  create-basalt@latest update` patches an untouched bin) — the order above
+  still works everywhere.
 - Framework models: `pnpm basalt prisma:sync --yes` merges the models of every
   installed `@basaltkit/*-prisma` package into `prisma/schema.prisma`
   (`--only=<domains>` comma-separated, `--migrate` to run `prisma migrate dev` after). `ai:doctor` flags drift

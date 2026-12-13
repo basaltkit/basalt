@@ -350,18 +350,25 @@ fastifyPlugin({
 Passa `() => {}` para os silenciar. A mesma opção existe no `expressPlugin` e no
 `honoPlugin`.
 
-**Onde o default escreve.** No Fastify é o logger do próprio Fastify, para os
-registos continuarem estruturados nas apps que configuraram pino — e a consola
-nas que não configuraram, já que um servidor criado com `logger: false` (o
-default do Fastify) instala um logger no-op que engoliria o relato. O Express e
-o Hono usam a consola.
+**Onde o default escreve.** Com o `loggerPlugin` registado (todas as apps
+geradas), os relatos vão para **o logger da tua app** — o mesmo output pino
+estruturado e redigido do resto dos teus logs, ao nível dele. Sem ele: no
+Fastify, o logger do próprio Fastify quando é real, senão a consola (um servidor
+criado com `logger: false`, o default do Fastify, instala um logger no-op que
+engoliria o relato); o Express e o Hono usam a consola. Um `onError` explícito
+ganha sempre.
 
-::: warning Dois loggers, não um
-O logger do Fastify e o `@basaltkit/logger` são sistemas separados. O token
-`LOGGER` é para o teu código; o default do adapter escreve no do Fastify. Definir
-um nível no `loggerPlugin` **não** muda o que o adapter reporta — liga o
-`onError` ao teu logger se os quiseres no mesmo sítio.
-:::
+O `loggerPlugin` oferece-se no bucket de metadados `HTTP_LOG_SINK`
+(`'http:log-sink'`), que os adapters leem no boot através de
+`resolveErrorReporter(container, onError)` do `@basaltkit/http` — por isso outro
+plugin de logging pode fazer o mesmo, e nenhum dos packages depende do outro.
+
+**Cada relato leva o id do pedido.** Uma falha dentro de uma rota tem
+`requestId` — o `x-request-id` que o cliente enviou, ou o que o pipeline gerou e
+devolveu no header da resposta — no relato que o teu `onError` recebe e no
+registo por omissão, para que um pedido de suporte que cite o header encontre a
+linha de log. Falhas antes de qualquer rota correr (um URL sem rota, um corpo
+que o parser rejeitou) não o têm.
 
 **Os erros de cliente também são reportados, de propósito.** Antes eram
 silenciosos, o que se defende para um 404 de um scanner e não serve de nada

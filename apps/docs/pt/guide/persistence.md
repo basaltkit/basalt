@@ -115,6 +115,20 @@ sem histórico de migrações, por isso o `--push` é recusado:
 pnpm basalt prisma:sync --migrate     # adiciona modelos em falta + cria a migração e as tabelas
 ```
 
+Numa app **sem tenancy** os modelos do framework mantêm as colunas `tenantId`
+anuláveis (`audit_entries`, `outbox`, `auth_api_keys`…). É de propósito: um só
+schema por package serve apps single- e multi-tenant, as stores escrevem `NULL`
+lá, e adotar tenancy mais tarde não exige migrar as tabelas do framework. Deixa
+as colunas; não acrescentes `tenantId` aos teus próprios modelos.
+
+O `prisma:sync` só edita o ficheiro do schema, por isso o `bin/basalt.ts` gerado
+corre-o **sem arrancar a app** — como o `make:*` e o `db:status`. Uma app nova
+pode assim corrê-lo antes da primeira migração, quando o `assertMigrated`
+recusaria arrancar (create-basalt ≥ 1.18; `npx create-basalt@latest update`
+atualiza um bin antigo não modificado). Se o teu bin passa opções ao
+`prismaSyncCommand` (`targets` para vários schemas), passa as mesmas nesse bloco
+pré-boot.
+
 É idempotente e nunca toca nos teus próprios modelos. Quando o teu `datasource` é
 `mysql`, copia em vez disso a variante `schema.mysql.prisma` de cada pacote — vê
 [MySQL](#mysql). E se ligares um store `*-prisma`

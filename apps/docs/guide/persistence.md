@@ -113,6 +113,19 @@ database without migration history, so `--push` is refused:
 pnpm basalt prisma:sync --migrate     # add missing models + create the migration and the tables
 ```
 
+In an app **without tenancy** the framework models keep their nullable
+`tenantId` columns (`audit_entries`, `outbox`, `auth_api_keys`…). That is by
+design: one schema per package serves single- and multi-tenant apps alike, the
+stores write `NULL` there, and adopting tenancy later needs no migration of the
+framework tables. Leave the columns; don't add `tenantId` to your own models.
+
+`prisma:sync` only edits the schema file, so the scaffold's `bin/basalt.ts`
+runs it **without booting the app** — like `make:*` and `db:status`. A new app
+can therefore run it before its first migration, when `assertMigrated` would
+refuse to boot (create-basalt ≥ 1.18; `npx create-basalt@latest update` patches
+an older, untouched bin). If your bin passes options to `prismaSyncCommand`
+(`targets` for several schemas), pass the same ones in that pre-boot block.
+
 It's idempotent and never touches your own models. When your `datasource` is
 `mysql` it copies each package's `schema.mysql.prisma` variant instead — see
 [MySQL](#mysql). And if you wire a `*-prisma`

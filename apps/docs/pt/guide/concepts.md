@@ -257,6 +257,27 @@ opção `{ details }`, por isso um package de domínio que lance um com `status`
 numérico também transporta detalhes, e os três adapters servem exatamente o
 mesmo corpo. No cliente, o `@basaltkit/sdk` expõe-o como `error.errorDetails`.
 
+#### Erros de domínio com status HTTP
+
+Um serviço não deve lançar `HttpError` — um job ou um comando também o chamam.
+Lança um `BasaltError` e dá-lhe o status com que a fronteira deve responder, como
+opção ou como campo numa subclasse (o campo ganha quando ambos existem):
+
+```ts
+throw new BasaltError('COURSE_NOT_FOUND', 'Course not found.', { status: 404, details: { id } })
+
+export class CourseInactiveError extends BasaltError {
+  readonly status = 409
+  constructor(id: string) {
+    super('COURSE_INACTIVE', 'Inactive courses cannot be changed.', { details: { id } })
+  }
+}
+```
+
+O `status` está tipado no `BasaltError` (`error.status?: number`); sem ele o erro
+é um 500. Um conflito de estado é um 409, nunca um 403 — quem chama tem
+permissão, os dados é que não estão no estado certo.
+
 `details` chega ao cliente **tal e qual**, por isso é tratado como público e é
 limitado: sem segredos nem internals (essa parte é contigo), apenas dados JSON
 simples (uma `Date` vira string ISO; funções, `undefined`, ciclos, `Error`s,

@@ -253,6 +253,27 @@ throw new HttpError(422, 'CHECKS_FAILED', 'Some checks failed.', {
 The three-argument form is unchanged. `BasaltError` takes the same
 `{ details }` option, so a domain package that throws one with a numeric
 `status` carries details too, and all three adapters serve the identical body.
+
+#### Domain errors with an HTTP status
+
+A service should not throw `HttpError` — a job or a command calls it too. Throw
+a `BasaltError` and give it the status the boundary should answer with, either
+as an option or as a field on a subclass (the field wins when both are set):
+
+```ts
+throw new BasaltError('COURSE_NOT_FOUND', 'Course not found.', { status: 404, details: { id } })
+
+export class CourseInactiveError extends BasaltError {
+  readonly status = 409
+  constructor(id: string) {
+    super('COURSE_INACTIVE', 'Inactive courses cannot be changed.', { details: { id } })
+  }
+}
+```
+
+`status` is typed on `BasaltError` (`error.status?: number`); without one the
+error is a 500. A state conflict is a 409, never a 403 — the caller is allowed,
+the data is just not in the right state.
 On the client, `@basaltkit/sdk` surfaces it as `error.errorDetails`.
 
 `details` reaches the client **verbatim**, so it is treated as public and is

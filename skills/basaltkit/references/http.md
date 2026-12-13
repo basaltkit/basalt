@@ -112,10 +112,14 @@ only on HTTP request contexts — check before calling.
 
 `routes`, `fastify` (native options, e.g. `{ logger: … }`), `trustProxy`,
 `notFound`, `onError` (`({ error, status, code, method, url }) => …`),
-`allowUnguardedMeta`. The default `onError` (`httpErrorReporter()` from
-`@basaltkit/http`, not re-exported by the adapters) prints to the console:
-5xx as `request failed` (error), **every 4xx** as `request rejected` (warn).
-Route it to your logger:
+`allowUnguardedMeta`. Default reporter, by version:
+
+- **http/adapters ≥ 3.2 + logger ≥ 1.4:** `loggerPlugin` offers the app logger
+  (`HTTP_LOG_SINK`), and the adapters report there — 4xx `warn`, 5xx `error`,
+  with `requestId` — no wiring needed. `onError` still wins.
+- **≤ 3.1:** the console (`httpErrorReporter()` from `@basaltkit/http`, not
+  re-exported by the adapters): 5xx `request failed`, **every 4xx** `request
+  rejected`, and no `requestId`. Route it to your logger:
 
 ```ts
 fastifyPlugin({

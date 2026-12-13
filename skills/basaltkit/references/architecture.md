@@ -72,7 +72,8 @@ this (reference implementation, validated:
   `permissionsPlugin({ roleCatalog })`; assign with `gate.assignRole(userId, role)`.
 - Outbox/audit calls omit `tenantId`; framework tables (`audit_entries`,
   `outbox`, `auth_api_keys`…) keep a nullable `tenantId` that stays NULL —
-  leave it, it is the framework's schema.
+  by design (one schema per package for both modes; adopting tenancy later
+  needs no framework migration). Leave it.
 - The organisation itself (university, company) is a domain entity, never a
   tenant.
 
