@@ -15,6 +15,17 @@ export interface BasaltErrorOptions extends ErrorOptions {
    * rules in `@basaltkit/http`'s "Structured error details".
    */
   details?: Record<string, unknown>
+  /**
+   * The HTTP status this failure maps to when it reaches a route (404, 409,
+   * 422…). `@basaltkit/http` answers any `BasaltError` carrying a numeric
+   * `status` with that status and `{ error: { code, message, details } }` on
+   * every adapter; without one it is a 500. Services stay HTTP-agnostic — a
+   * job or a command catching the error simply ignores it.
+   *
+   * Equivalent to declaring `readonly status = 409` on a subclass, which
+   * keeps working (and wins over this option).
+   */
+  status?: number
 }
 
 /**
@@ -27,11 +38,20 @@ export class BasaltError extends Error {
   /** Structured payload passed to the constructor, exactly as given (never sanitised here). */
   readonly details?: Record<string, unknown>
 
+  /**
+   * HTTP status for this failure (see {@link BasaltErrorOptions.status}).
+   * Undefined on errors that never meant to reach a client — those are 500s.
+   */
+  declare readonly status?: number
+
   constructor(code: string, message: string, options?: BasaltErrorOptions) {
     super(message, options)
     this.name = new.target.name
     this.code = code
     if (options?.details) this.details = options.details
+    // Assigned only when given, so a subclass's own `readonly status = 409`
+    // field (or `HttpError`'s constructor parameter) is never shadowed.
+    if (options?.status !== undefined) (this as { status?: number }).status = options.status
   }
 }
 

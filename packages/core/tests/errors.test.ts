@@ -18,3 +18,25 @@ describe('BasaltError', () => {
     expect(error.details).toBe(details)
   })
 })
+
+describe('BasaltError status (HTTP mapping without a subclass field)', () => {
+  it('carries the status given in the options', () => {
+    const error = new BasaltError('COURSE_NOT_FOUND', 'Course not found.', { status: 404 })
+    expect(error.status).toBe(404)
+  })
+
+  it('leaves status undefined when none is given (a 500 at the HTTP boundary)', () => {
+    expect(new BasaltError('X', 'x').status).toBeUndefined()
+    expect('status' in new BasaltError('X', 'x')).toBe(false)
+  })
+
+  it("never shadows a subclass's own status field", () => {
+    class Conflict extends BasaltError {
+      readonly status = 409
+      constructor() {
+        super('CONFLICT', 'Conflict.')
+      }
+    }
+    expect(new Conflict().status).toBe(409)
+  })
+})

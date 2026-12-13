@@ -482,6 +482,7 @@ All extend `BasaltError`, which has a stable `code` (you can safely do `if (erro
 |---|---|---|
 | `cause` | `unknown` | Standard `ErrorOptions.cause`. |
 | `details` | `Record<string, unknown>` | Machine-readable data about the failure — which checks failed, how much quota is left, the current version behind a conflict. Kept exactly as given; **core never sanitises it**. |
+| `status` | `number` | HTTP status the error maps to at a route boundary (`404`, `409`…), typed as `error.status?: number`. Same effect as `readonly status = 409` on a subclass, which wins when both are set. Without one, the adapters answer 500. |
 
 `details` matters for an error that also carries a numeric `status`: `@basaltkit/http` serialises a sanitised copy of it as `error.details` in the HTTP body, which makes it **public**. No secrets, no internals, plain JSON data only, and small — the rules (and the 4 KiB cap) live in `@basaltkit/http`'s "Structured error details".
 
