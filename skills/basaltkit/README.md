@@ -25,6 +25,7 @@ skills/basaltkit/
 │   ├── troubleshooting.md       # code → cause → fix; framework vs app
 │   └── review-checklist.md
 ├── examples/                    # validated, runnable module + plugin + tests
+├── tests/acceptance/            # acceptance runs of the skill by a cold agent (app + EVALUATION.md)
 └── scripts/validate.sh          # re-validates examples on a fresh app
 ```
 

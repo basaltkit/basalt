@@ -107,3 +107,9 @@ Full procedure and the known doc↔code divergences:
 Validated, runnable examples (a complete business module with transaction +
 audit + outbox + events + job + policy, a custom guard plugin, unit and
 integration tests): [examples/README.md](examples/README.md).
+They are **multi-tenant**. For a single-organisation app (no tenancy) follow
+the single-tenant checklist in [architecture.md](references/architecture.md)
+and the validated reference app
+[tests/acceptance/university-academic/](tests/acceptance/university-academic/EVALUATION.md)
+(modular monolith, RBAC roles, transactional deactivate with audit + outbox,
+Postgres integration and concurrency tests).

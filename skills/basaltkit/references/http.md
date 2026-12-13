@@ -111,8 +111,22 @@ only on HTTP request contexts — check before calling.
 ## Adapter options (fastifyPlugin; express/hono mirror them)
 
 `routes`, `fastify` (native options, e.g. `{ logger: … }`), `trustProxy`,
-`notFound`, `onError` (`({ error, status, code, method, url }) => …` — route
-it to your logger), `allowUnguardedMeta`.
+`notFound`, `onError` (`({ error, status, code, method, url }) => …`),
+`allowUnguardedMeta`. The default `onError` (`httpErrorReporter()` from
+`@basaltkit/http`, not re-exported by the adapters) prints to the console:
+5xx as `request failed` (error), **every 4xx** as `request rejected` (warn).
+Route it to your logger:
+
+```ts
+fastifyPlugin({
+  routes,
+  onError: ({ error, status, code, method, url }) => {
+    const logger = app.container.get(LOGGER)
+    if (status >= 500) logger.error({ err: error, status, code, method, url }, 'request failed')
+    else logger.warn({ status, code, method, url }, 'request rejected')
+  },
+})
+```
 
 ## Edge plugins (framework-neutral, from `@basaltkit/http` or re-exported by the adapter)
 

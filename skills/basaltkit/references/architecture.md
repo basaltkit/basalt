@@ -56,6 +56,26 @@ exports `buildApp(options)` (composition root, returns an unbooted app),
 Do not impose multi-tenancy because the scaffold defaulted to it — check what
 the product needs.
 
+### Single-tenant checklist
+
+`examples/` is multi-tenant. For a single-organisation app translate it like
+this (reference implementation, validated:
+`tests/acceptance/university-academic/` — one university, modular monolith):
+
+- Scaffold `create-basalt <name> --prisma --no-tenancy`; `src/db.ts` exports
+  `db = prisma` (no `tenancyExtension`); `prismaPlugin({ client: db, assertMigrated: true })`.
+- No `requireTenant*`, no `tenancy.run`, no `x-tenant-id`, no `meta.tenant`,
+  no `tenantId` on your models. Jobs/schedules still get no `db` in context:
+  use the client from `src/db.ts` (or pass it in) instead of `db()`.
+- Permissions: every grant and role assignment lives in `GLOBAL_SCOPE` (the
+  Gate's scope falls back to it without a tenant). Code-defined roles via
+  `permissionsPlugin({ roleCatalog })`; assign with `gate.assignRole(userId, role)`.
+- Outbox/audit calls omit `tenantId`; framework tables (`audit_entries`,
+  `outbox`, `auth_api_keys`…) keep a nullable `tenantId` that stays NULL —
+  leave it, it is the framework's schema.
+- The organisation itself (university, company) is a domain entity, never a
+  tenant.
+
 ## Isolation modes (multi-tenant)
 
 | Mode | How | Choose when |

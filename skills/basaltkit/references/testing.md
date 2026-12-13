@@ -93,6 +93,20 @@ describe.skipIf(!hasDb)('invoices (integration)', () => {
   (`set -a; . ./.env; set +a; pnpm test`) or configure it in CI.
 - Full example: `examples/tests/invoice.integration.test.ts`.
 
+### Integration-test hygiene
+
+- Use a **separate test database** (e.g. `<APP>_TEST_DATABASE_URL`), migrated
+  once in a vitest `globalSetup` with `prisma migrate deploy`; never point
+  tests at the dev database.
+- The public auth routes are rate-limited **10 requests/min per IP per route**
+  (`authRoutes({ rateLimit })`, enforced by `securityPlugin`). Signing in a
+  fresh user per test fails after ten: create users once (`beforeAll`), reuse
+  their tokens, or pass `authRoutes({ rateLimit: false })` only in the test
+  app build.
+- Concurrency: fire the same request N times with `Promise.all` and assert
+  exactly one winner (1×201/200 + (N−1)×409), one row, one audit entry, one
+  outbox entry — this catches check-then-act races.
+
 ### Proving a rollback
 
 Make a write inside the transaction fail and assert nothing committed.

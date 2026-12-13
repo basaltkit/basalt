@@ -147,8 +147,20 @@ buckets: `http:enrichers`, `http:guards`, `http:guarded-meta`, `http:routes`,
 
 ## Errors
 
-Every framework error extends `BasaltError` (`code`, `message`, optional
-`status`, `{ details }`). Codes are semver API. For HTTP-facing errors use
+Every framework error extends `BasaltError`, constructed as
+`(code, message, { details?, cause? })` — the constructor takes **no
+status**. Codes are semver API. For HTTP-facing errors use
 `HttpError(status, code, message, { details?, internalDetails? })` (see
-http.md). Your own domain errors: `class X extends BasaltError` with a stable
-`UPPER_SNAKE` code, or throw `HttpError` at the boundary.
+http.md). Domain errors that services throw (and jobs/commands may catch)
+extend `BasaltError` with a stable `UPPER_SNAKE` code and declare their HTTP
+status as a field — the HTTP pipeline maps any error with a numeric `status`
+to `{ error: { code, message, details } }` on every adapter:
+
+```ts
+export class CourseNotFoundError extends BasaltError {
+  readonly status = 404
+  constructor(id: string) { super('COURSE_NOT_FOUND', 'Course not found.', { details: { id } }) }
+}
+```
+
+The `status` property is a convention, not typed on `BasaltError`.
