@@ -165,8 +165,7 @@ memória. Nunca escreve. Saída
 `status` é `ready` · `noop` · `unfixable`.
 
 Nota que `fixes` só lista regras que estão *ao mesmo tempo* a disparar *e* são
-auto-corrigíveis — o que hoje são apenas a `fastify-logger-off` e a
-`insecure-app-secret`. Tudo o resto em `diagnostics` é correção manual; vê a
+auto-corrigíveis — o que hoje é apenas a `insecure-app-secret`. Tudo o resto em `diagnostics` é correção manual; vê a
 [tabela completa de regras](/pt/guide/ai).
 
 ### `basalt_plan`

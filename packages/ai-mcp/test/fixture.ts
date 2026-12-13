@@ -2,8 +2,8 @@ import { memoryReader } from '@basaltkit/ai/analysis'
 import { buildAiMcpServer, type AiMcpOptions } from '../src/index.js'
 
 /**
- * An in-memory Basalt project that fires diagnostics and both auto-fixable rules
- * (`fastify-logger-off`, `insecure-app-secret`) — no disk, no network.
+ * An in-memory Basalt project that fires diagnostics and the auto-fixable rule
+ * (`insecure-app-secret`) — no disk, no network.
  */
 export const PROJECT_FILES: Record<string, string> = {
   'package.json': JSON.stringify({ dependencies: { '@basaltkit/fastify': '^1', '@basaltkit/prisma': '^1' } }),

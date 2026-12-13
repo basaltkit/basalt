@@ -73,9 +73,10 @@ Runs a rules engine over the project. Built-in rules include:
 | id | severity | what it catches |
 | --- | --- | --- |
 | `insecure-app-secret` | error | `APP_SECRET` has a committed default (e.g. `change-me-…`) |
-| `prisma-lazy-boot` | warning | server never `$connect()`s, so a wrong DB fails silently on first request |
-| `fastify-logger-off` | warning | Fastify's logger is off, so 500s never print in the terminal |
+| `prisma-lazy-boot` | warning | nothing checks the database at boot (no `prismaPlugin({ assertMigrated })`, no `$connect()`), so a wrong DB fails on the first request |
 | `tenant-scoping-missing` | warning | tenancy is on but some models lack `tenantId` |
+
+`fastify-logger-off` was retired in 1.9: the adapters report failed requests without Fastify's logger (to the console since fastify 1.9, to the app's `LOGGER` with `requestId` since 3.2 with logger 1.4).
 | `tenant-fk-not-composite` | error | a relation between tenant-scoped models has a foreign key without `tenantId` (use a composite key) |
 | `memory-sources-in-use` | info | non-durable `Memory*Source` still wired |
 | `redis-localhost-default` | info | `REDIS_URL` defaults to localhost with a queue/subscriptions backend |

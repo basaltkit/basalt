@@ -80,11 +80,9 @@ Register `...aiCommands()` in `bin/basalt.ts` (devDependency).
 - `basalt ai:analyze` — detected stack/models; `ai:fix [id]` applies an auto-fix.
 - `ai:plan` / `ai:make` need a model provider; treat their output like any
   other code — verify against the installed API.
-- Known false positives (ai 1.8): `prisma-lazy-boot` fires on create-basalt
-  `--prisma` apps although `prismaPlugin({ assertMigrated: true })` validates
-  the DB at boot; its suggested `container.get(PRISMA)` token does not exist
-  (the token is `DB`). `fastify-logger-off` says 500s stay silent, but the
-  adapters' default reporter prints them to the console (≤ 3.1) or, from
-  http/adapters 3.2 + logger 1.4, sends them to the app `LOGGER` with
-  `requestId` — and its suggested fix (Fastify's own logger) is unnecessary. Do not add code just to silence a
-  false positive; report it.
+- Known false positives on **ai ≤ 1.8** (fixed in ai 1.9): `prisma-lazy-boot`
+  fired on create-basalt `--prisma` apps although `prismaPlugin({ assertMigrated: true })`
+  validates the DB at boot, and its fix named a non-existent `PRISMA` token
+  (the token is `DB`); `fastify-logger-off` claimed 500s stay silent (the
+  adapters report them anyway) and was retired. On ai ≤ 1.8, do not add code
+  just to silence them.

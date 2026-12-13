@@ -134,6 +134,11 @@ export interface AppFileInfo {
   plugins: string[]
   /** `fastifyPlugin({ fastify: { logger … } })` present. */
   fastifyLoggerConfigured: boolean
+  /**
+   * `prismaPlugin({ assertMigrated: … })` present: the plugin queries the
+   * database at boot, so an unreachable or unmigrated one fails the start.
+   */
+  dbCheckedAtBoot: boolean
   /** In-memory (non-durable) sources still wired, e.g. `MemoryTenantSource`. */
   memorySources: string[]
   /** Every `<name>Plugin(` factory call in the app file (unfiltered by capability). */
@@ -478,6 +483,9 @@ function detectAppFile(reader: ProjectReader): AppFileInfo | null {
     new RegExp(`\\b${factory}\\s*\\(`).test(found.content),
   )
   const fastifyLoggerConfigured = /fastify\s*:\s*\{[^}]*\blogger\b/.test(found.content)
+  const dbCheckedAtBoot = pluginCallArguments(found.content, 'prismaPlugin').some((args) =>
+    /\bassertMigrated\s*:\s*(?:true\b|\{)/.test(args),
+  )
   const memorySources = [
     'MemoryTenantSource',
     'MemoryUserSource',
@@ -496,7 +504,7 @@ function detectAppFile(reader: ProjectReader): AppFileInfo | null {
   const defaultMemoryStores = MEMORY_DEFAULT_PLUGINS.filter((spec) =>
     pluginCallArguments(found.content, spec.plugin).some((args) => !takesOption(args, spec.option)),
   )
-  return { path: found.path, plugins, fastifyLoggerConfigured, memorySources, pluginCalls, defaultMemoryStores }
+  return { path: found.path, plugins, fastifyLoggerConfigured, dbCheckedAtBoot, memorySources, pluginCalls, defaultMemoryStores }
 }
 
 /**

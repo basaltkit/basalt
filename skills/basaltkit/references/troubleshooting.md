@@ -87,11 +87,10 @@ versions:
 - `ctx().container` is typed optional — cast at the call site.
 - `meta.can` resource loaders are not type-inferred from the route schemas —
   annotate `CanResourceInput`.
-- `ai:doctor` `prisma-lazy-boot` false positive on `assertMigrated: true`
-  apps; its fix names a non-existent `PRISMA` token. `fastify-logger-off`
-  claims 500s stay silent, but the default reporter already prints them
-  (≤ 3.1, console) or logs them through `LOGGER` with `requestId` (http 3.2 +
-  logger 1.4, ai 1.8 still warns). There is no per-rule suppression.
+- `ai:doctor` ≤ 1.8: `prisma-lazy-boot` false positive on `assertMigrated: true`
+  apps (its fix named a non-existent `PRISMA` token) and `fastify-logger-off`
+  (500s are reported without Fastify's logger). Both fixed in ai 1.9; there
+  is no per-rule suppression.
 - `auditPlugin`'s default `events: ['**']` double-records business facts
   that are also recorded transactionally — set `events: []` (audit.md).
 - Several guides use shorthand that does not exist (`app.use`,

@@ -14,47 +14,30 @@ export const DEFAULT_RULES: DoctorRule[] = [
     check(ctx) {
       if (!ctx.stack.orm || !ctx.server) return null
       if (ctx.server.connectsAtBoot) return null
+      // prismaPlugin({ assertMigrated }) queries the database during boot():
+      // an unreachable (or unmigrated) database already fails the start.
+      if (ctx.app?.dbCheckedAtBoot) return null
       return {
         id: 'prisma-lazy-boot',
         title: 'Database connection is not validated at boot',
         severity: 'warning',
         category: 'observability',
-        detected: `${ctx.server.path} never calls prisma.$connect() before listen()`,
-        recommended: "await the Prisma client's $connect() right after boot()",
+        detected: `${ctx.server.path} never checks the database before listen() (no prismaPlugin assertMigrated, no $connect())`,
+        recommended: 'let prismaPlugin check the database at boot (assertMigrated: true)',
         reason:
           'Prisma connects lazily on the first query, so an unreachable database ' +
           '(wrong host/port/credentials) does NOT crash at startup — it fails ' +
-          'silently on the first request instead.',
-        fix: [
-          'const app = await buildApp({ /* … */ }).boot()',
-          "await app.container.get(PRISMA).$connect()  // fail loudly if the DB is unreachable",
-        ].join('\n'),
-        docs: '/guide/observability',
+          'on the first request instead. With assertMigrated, boot() queries it ' +
+          'and refuses to start on an unreachable or unmigrated database.',
+        fix: 'prismaPlugin({ client: db, assertMigrated: true })  // in src/app.ts — boot fails loudly',
+        docs: '/guide/persistence',
       }
     },
   }),
-  defineRule({
-    id: 'fastify-logger-off',
-    category: 'observability',
-    check(ctx) {
-      if (ctx.stack.http !== 'fastify' || !ctx.app) return null
-      if (ctx.app.fastifyLoggerConfigured) return null
-      return {
-        id: 'fastify-logger-off',
-        title: "Fastify's request logger is disabled",
-        severity: 'warning',
-        category: 'observability',
-        detected: `fastifyPlugin in ${ctx.app.path} has no fastify.logger option`,
-        recommended: "enable Fastify's logger (at least in development)",
-        reason:
-          "Unhandled request errors are logged via request.log.error, but Fastify's " +
-          'built-in logger defaults to OFF — so 500s are returned to the client while ' +
-          'the terminal stays silent.',
-        fix: "fastifyPlugin({ routes: [...], fastify: { logger: env.NODE_ENV === 'development' } })",
-        docs: '/guide/observability',
-      }
-    },
-  }),
+  // `fastify-logger-off` was retired (ai 1.9): since @basaltkit/fastify 1.9 the
+  // adapter reports failed requests even with Fastify's logger off (console),
+  // and from 3.2 to the app's LOGGER with the request id — its premise
+  // ("500s stay silent") no longer holds on any supported version.
 
   // ── security ──────────────────────────────────────────────────────────────
   defineRule({
