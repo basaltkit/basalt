@@ -8,6 +8,7 @@ import {
   generate,
   generateResource,
   generatorCommands,
+  moduleName,
   names,
   registerResourceInApp,
   writeGenerated,
@@ -274,5 +275,60 @@ export const buildApp = () =>
     })
     const app = await readFile(join(root, 'src/app.ts'), 'utf8')
     expect(app).not.toContain('roomPlugin')
+  })
+})
+
+describe('make:resource --module (several resources in one module)', () => {
+  let root: string
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'basalt-module-'))
+  })
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const run = async (args: string[], flags: Record<string, unknown>) => {
+    const io = memoryIo()
+    const command = generatorCommands().find((c) => c.name === 'make:resource') as never as {
+      handle: (input: unknown) => Promise<number>
+    }
+    const code = await command.handle({ args, flags, io, app: undefined, container: undefined })
+    return { code, out: io.lines.join('\n'), errors: io.errors.join('\n') }
+  }
+
+  it('normalises the module name and refuses paths', () => {
+    expect(moduleName('Academic')).toBe('academic')
+    expect(moduleName('studentRecords')).toBe('student-records')
+    for (const bad of ['../x', 'a/b', '', '1st', 'a b']) expect(() => moduleName(bad)).toThrow(/Invalid module name/)
+  })
+
+  it('writes the vertical under src/modules/<module>/ and wires app.ts from there', async () => {
+    await writeApp(root)
+    const { code } = await run(['Course'], { dir: root, module: 'academic' })
+    expect(code).toBe(0)
+    for (const artifact of ['schema', 'repository', 'service', 'plugin', 'routes']) {
+      await expect(readFile(join(root, `src/modules/academic/course.${artifact}.ts`), 'utf8')).resolves.toBeTruthy()
+    }
+    const test = await readFile(join(root, 'tests/course.test.ts'), 'utf8')
+    expect(test).toContain("from '../src/modules/academic/course.plugin.js'")
+    const app = await readFile(join(root, 'src/app.ts'), 'utf8')
+    expect(app).toContain("import { coursePlugin } from './modules/academic/course.plugin.js'")
+    expect(app).toContain("import { courseRoutes } from './modules/academic/course.routes.js'")
+  })
+
+  it('puts a second resource next to the first', async () => {
+    await writeApp(root)
+    expect((await run(['Course'], { dir: root, module: 'academic', 'no-register': true })).code).toBe(0)
+    expect((await run(['Enrollment'], { dir: root, module: 'academic', 'no-register': true })).code).toBe(0)
+    await expect(readFile(join(root, 'src/modules/academic/enrollment.service.ts'), 'utf8')).resolves.toBeTruthy()
+    await expect(readFile(join(root, 'src/modules/academic/course.service.ts'), 'utf8')).resolves.toBeTruthy()
+  })
+
+  it('rejects a module that is a path, writing nothing', async () => {
+    await writeApp(root)
+    const { code, errors } = await run(['Course'], { dir: root, module: '../escape' })
+    expect(code).toBe(1)
+    expect(errors).toMatch(/Invalid module name/)
+    await expect(readFile(join(root, 'src/modules/academic/course.schema.ts'), 'utf8')).rejects.toThrow()
   })
 })

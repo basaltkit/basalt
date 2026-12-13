@@ -36,12 +36,12 @@ const GENERATOR_FNS = GENERATORS as Record<GeneratorKind, (n: Names, options?: G
 
 /** Generates a single artifact for a resource name. */
 export function generate(kind: GeneratorKind, name: string, options: GeneratorOptions = {}): GeneratedFile {
-  return GENERATOR_FNS[kind](names(name), options)
+  return GENERATOR_FNS[kind](names(name, options.module), options)
 }
 
 /** Generates the full resource vertical (schema → repository → service → plugin → routes → test). */
 export function generateResource(name: string, options: GeneratorOptions = {}): GeneratedFile[] {
-  const n: Names = names(name)
+  const n: Names = names(name, options.module)
   return [
     schemaFile(n, options),
     repositoryFile(n, options),
@@ -102,7 +102,7 @@ export function expectedSiblings(
   options: GeneratorOptions = {},
 ): string[] {
   if (kind === 'service' && options.crud === false) return []
-  return SIBLINGS[kind](typeof name === 'string' ? names(name) : name)
+  return SIBLINGS[kind](typeof name === 'string' ? names(name, options.module) : name)
 }
 
 /**
@@ -159,8 +159,8 @@ export function missingSiblingsWarning(name: string, generatedPath: string, miss
  * calling `generate('service', …)` on its own — `generateResource` does not
  * need it (it writes the siblings itself).
  */
-export async function serviceSiblingsExist(name: string, options: WriteOptions = {}): Promise<boolean> {
-  return (await missingSiblings('service', name, { crud: true }, options)).length === 0
+export async function serviceSiblingsExist(name: string, options: WriteOptions = {}, module?: string): Promise<boolean> {
+  return (await missingSiblings('service', name, { crud: true, ...(module ? { module } : {}) }, options)).length === 0
 }
 
 /** Writes generated files to disk. Refuses to clobber unless `force`. */
@@ -346,6 +346,7 @@ export interface AppRegistration {
 export async function registerResourceInApp(
   name: string,
   options: WriteOptions = {},
+  module?: string,
 ): Promise<AppRegistration> {
   const baseDir = resolve(options.baseDir ?? process.cwd())
   const appPath = join(baseDir, 'src', 'app.ts')
@@ -357,11 +358,12 @@ export async function registerResourceInApp(
     return { registered: false, reason: 'src/app.ts not found', appPath }
   }
 
-  const n = names(name)
+  const n = names(name, module)
   const pluginId = `${n.camel}Plugin`
   const routesId = `${n.camel}Routes`
-  const pluginImport = `import { ${pluginId} } from './modules/${n.kebab}/${n.kebab}.plugin.js'`
-  const routesImport = `import { ${routesId} } from './modules/${n.kebab}/${n.kebab}.routes.js'`
+  const folder = n.module ?? n.kebab
+  const pluginImport = `import { ${pluginId} } from './modules/${folder}/${n.kebab}.plugin.js'`
+  const routesImport = `import { ${routesId} } from './modules/${folder}/${n.kebab}.routes.js'`
 
   // Idempotent: if the plugin identifier already appears, do nothing.
   if (new RegExp(`\\b${pluginId}\\b`).test(source)) {

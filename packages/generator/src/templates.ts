@@ -15,6 +15,12 @@ export interface PrismaClientRef {
 }
 
 export interface GeneratorOptions {
+  /**
+   * Module folder under `src/modules/` (`--module=academic`): the resource's
+   * files go to `src/modules/academic/<resource>.*.ts`, so one module can hold
+   * several resources. Default: the resource's own name.
+   */
+  module?: string
   /** Generate a Prisma-backed repository (and a schema.prisma model) instead of in-memory. */
   prisma?: boolean
   /**
@@ -120,7 +126,7 @@ export function tenantMode(options: GeneratorOptions): TenantMode | undefined {
   return options.tenant === false || options.tenant === undefined ? undefined : options.tenant
 }
 
-const dir = (n: Names) => `src/modules/${n.kebab}`
+const dir = (n: Names) => `src/modules/${n.module ?? n.kebab}`
 
 /** The artifacts that live inside a resource module (the test lives in `tests/`). */
 export type ModuleArtifact = 'schema' | 'repository' | 'service' | 'plugin' | 'routes'
@@ -959,8 +965,8 @@ ${tenant ? '\n// The rows stay in the database: fresh tenants per run keep runs 
     content: `${imports.join('\n')}${coreImport}
 import { ${fastifyImport} } from '@basaltkit/fastify'${database ? "\nimport { prismaPlugin } from '@basaltkit/prisma'" : ''}
 import { createTestApp } from '@basaltkit/testing'
-import { ${n.camel}Plugin } from '../src/modules/${n.kebab}/${n.kebab}.plugin.js'
-import { ${n.camel}Routes } from '../src/modules/${n.kebab}/${n.kebab}.routes.js'
+import { ${n.camel}Plugin } from '../src/modules/${n.module ?? n.kebab}/${n.kebab}.plugin.js'
+import { ${n.camel}Routes } from '../src/modules/${n.module ?? n.kebab}/${n.kebab}.routes.js'
 ${authStub}${databaseSetup}
 const boot = () =>
   createTestApp({

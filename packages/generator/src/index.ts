@@ -1,4 +1,4 @@
-export { names, type Names } from './names.js'
+export { moduleName, names, type Names } from './names.js'
 export { moduleFile, type ModuleArtifact, type GeneratedFile, type TenantMode } from './templates.js'
 export {
   GENERATORS,

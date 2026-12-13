@@ -20,7 +20,7 @@ import {
   type SqliteMigrationResult,
   type WriteOptions,
 } from './generate.js'
-import { names } from './names.js'
+import { moduleName, names } from './names.js'
 import { sqliteTable, TENANT_MODES, tenantMode, usesSqlite, type TenantMode } from './templates.js'
 
 interface MakeSpec {
@@ -74,7 +74,7 @@ function specs(): MakeSpec[] {
             // decided it.
             resolve: async (name: string, options: GeneratorOptions, write: WriteOptions) =>
               options.crud === undefined
-                ? { ...options, crud: await serviceSiblingsExist(name, write) }
+                ? { ...options, crud: await serviceSiblingsExist(name, write, options.module) }
                 : options,
             note: (options: GeneratorOptions) =>
               options.crud
@@ -256,13 +256,29 @@ export function generatorCommands(defaults: GeneratorOptions = {}): CommandDefin
         const name = args[0]
         if (!name) {
           io.error(
-            `Usage: basalt ${spec.command} <Name> [--dir=<path>] [--force] [--prisma|--sqlite] [--soft-delete] [--public] [--tenant[=column|schema|database]|--no-tenant]${spec.usage ?? ''}`,
+            `Usage: basalt ${spec.command} <Name> [--module=<name>] [--dir=<project root>] [--force] [--prisma|--sqlite] [--soft-delete] [--public] [--tenant[=column|schema|database]|--no-tenant]${spec.usage ?? ''}`,
           )
           return 1
         }
         const options = {
           ...(typeof flags['dir'] === 'string' ? { baseDir: flags['dir'] } : {}),
           force: flags['force'] === true,
+        }
+        // `--module=academic` groups this resource under src/modules/academic/
+        // (several resources, one module). Validated up front: a path would
+        // steer files outside src/modules/.
+        let module: string | undefined
+        if (flags['module'] !== undefined) {
+          if (typeof flags['module'] !== 'string' || flags['module'] === '') {
+            io.error('--module needs a name: --module=academic')
+            return 1
+          }
+          try {
+            module = moduleName(flags['module'])
+          } catch (error) {
+            io.error((error as Error).message)
+            return 1
+          }
         }
         // `flags[x] === true` alone would let a default of `true` survive
         // `--no-prisma`: the flag is only consulted when it was actually given.
@@ -323,6 +339,7 @@ export function generatorCommands(defaults: GeneratorOptions = {}): CommandDefin
           auth:
             flags['public'] === true || flags['no-auth'] === true ? false : flagOr('auth', defaults.auth ?? true),
           tenant,
+          ...(module ? { module } : {}),
         }
         try {
           const resolved = spec.resolve ? await spec.resolve(name, genOptions, options) : genOptions
@@ -366,7 +383,7 @@ export function generatorCommands(defaults: GeneratorOptions = {}): CommandDefin
           // `--no-register` now parses as `register: false` (cli parseArgv negation);
           // the legacy literal key stays accepted for programmatic callers.
           if (spec.register && flags['register'] !== false && flags['no-register'] !== true) {
-            const result = await registerResourceInApp(name, options)
+            const result = await registerResourceInApp(name, options, module)
             if (result.registered) {
               io.log('Wired the plugin + routes into src/app.ts.')
             } else if (result.reason === 'already registered') {
