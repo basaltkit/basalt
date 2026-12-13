@@ -8,6 +8,8 @@ import {
   runRoute,
   toErrorResponse,
   reportHttpError,
+  requestIdOf,
+  resolveErrorReporter,
   RequestDisposers,
   type RequestDisposer,
   type HttpErrorReporter,
@@ -172,6 +174,12 @@ function toMiddlewareErrorResponse(error: unknown): ReturnType<typeof toErrorRes
  * (an HTML page with the reporter's stack and message) or, on Express 4, an
  * unhandled rejection.
  */
+/** `{ requestId }` for a report, when a route ran for this reply. */
+function requestIdEntry(reply: object): { requestId?: string } {
+  const requestId = requestIdOf(reply)
+  return requestId ? { requestId } : {}
+}
+
 function reportSafely(onError: HttpErrorReporter | undefined, entry: Parameters<HttpErrorReporter>[0]): void {
   try {
     if (onError) onError(entry)
@@ -351,6 +359,7 @@ function basaltHandler(
         code: body.error.code,
         method: req.method,
         url: req.originalUrl,
+        ...requestIdEntry(reply),
       })
       if (!res.headersSent) res.status(status).json(body)
     }
@@ -556,6 +565,8 @@ export function expressPlugin(options: ExpressPluginOptions = {}) {
       container.singleton(HTTP_SERVER, () => collector)
     },
     boot({ container, hooks }) {
+      // The caller's onError, else the app's logger (HTTP_LOG_SINK), else the console.
+      const onError = resolveErrorReporter(container, options.onError)
       const app = container.get(EXPRESS)
       const routes = options.routes ?? []
       const metadata = ensureMetadata(container)
@@ -586,7 +597,7 @@ export function expressPlugin(options: ExpressPluginOptions = {}) {
               collector
                 .runAfter(toNeutralRequest(req), new ExpressReply(res), res.statusCode, Date.now() - start)
                 .catch((error: unknown) =>
-                  reportSafely(options.onError, {
+                  reportSafely(onError, {
                     error,
                     status: 500,
                     code: 'AFTER_HOOK_FAILED',
@@ -612,7 +623,7 @@ export function expressPlugin(options: ExpressPluginOptions = {}) {
           }
           next()
         })
-        registerRoutes(app, routes, container, enrichers, guards, options.onError)
+        registerRoutes(app, routes, container, enrichers, guards, onError)
         for (const { method, url, handler } of collector.extraRoutes) {
           router[method.toLowerCase()]!(url, async (req: Request, res: Response, next: NextFunction) => {
             try {
@@ -638,7 +649,7 @@ export function expressPlugin(options: ExpressPluginOptions = {}) {
           app.use(async (error: unknown, req: Request, res: Response, next: NextFunction) => {
             if (res.headersSent) return next(error)
             const { status, body } = toMiddlewareErrorResponse(error)
-            reportSafely(options.onError, {
+            reportSafely(onError, {
               error,
               status,
               code: body.error.code,
