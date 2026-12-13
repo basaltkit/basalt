@@ -84,6 +84,7 @@ Register `...aiCommands()` in `bin/basalt.ts` (devDependency).
   `--prisma` apps although `prismaPlugin({ assertMigrated: true })` validates
   the DB at boot; its suggested `container.get(PRISMA)` token does not exist
   (the token is `DB`). `fastify-logger-off` says 500s stay silent, but the
-  adapters' default `onError` prints them to the console (wiring `onError` to
-  your logger is still good practice). Do not add code just to silence a
+  adapters' default reporter prints them to the console (≤ 3.1) or, from
+  http/adapters 3.2 + logger 1.4, sends them to the app `LOGGER` with
+  `requestId` — and its suggested fix (Fastify's own logger) is unnecessary. Do not add code just to silence a
   false positive; report it.

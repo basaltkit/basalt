@@ -4,7 +4,7 @@ description: Build, change, debug, test and review applications built on the Bas
 license: MIT
 compatibility: opencode, claude-code (Agent Skills format). Requires Node >= 22 and an app that depends on @basaltkit/* packages.
 metadata:
-  validated-against: "@basaltkit/core 1.6, http/fastify 3.1, auth 5.3, permissions 5.2, tenancy 4.5, prisma 4.4, events 1.4, audit 3.3, queue 3.0, testing 3.0, create-basalt 1.17 (2026-12)"
+  validated-against: "@basaltkit/core 1.7, http/fastify 3.2, logger 1.4, generator 1.9, auth 5.3, permissions 5.2, tenancy 4.5, prisma 4.4, events 1.4, audit 3.3, queue 3.0, testing 3.0, create-basalt 1.18 (2026-12-13)"
 ---
 
 # BasaltKit
