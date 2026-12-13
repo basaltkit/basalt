@@ -437,6 +437,25 @@ tocar no runtime, o CI fica vermelho. Todos os SaaS feitos com o ecossistema man
 mesma arquitetura reutilizável — o framework é dono dela; a IA é uma ferramenta que a
 fala.
 
+## Agentes de programação: a skill BasaltKit {#agent-skill}
+
+Os comandos `basalt ai` correm dentro da tua app. Para um agente de
+programação que já usas — Claude Code, OpenCode ou qualquer agente que leia
+Agent Skills — o repositório inclui uma skill, `skills/basaltkit/`, que lhe
+ensina as APIs reais do framework, as suas regras fail-closed e o seu método
+de diagnóstico. Diz ao agente para confirmar as versões instaladas e os
+exports nos `.d.ts` antes de usar uma API, e traz exemplos completos (um
+módulo de negócio com transação, auditoria, outbox, eventos, um job e uma
+policy de recurso) testados contra os packages publicados.
+
+```bash
+ln -s /path/to/basalt/skills/basaltkit ~/.claude/skills/basaltkit             # Claude Code (o OpenCode também a lê)
+ln -s /path/to/basalt/skills/basaltkit ~/.config/opencode/skills/basaltkit    # OpenCode
+```
+
+Vê `skills/basaltkit/README.md` para instalações por projeto e para manter a
+skill atualizada (`scripts/validate.sh`).
+
 ## Ver também
 
 - [IA no teu editor (ponte MCP)](/pt/guide/ai-mcp) — os mesmos fluxos como ferramentas MCP.

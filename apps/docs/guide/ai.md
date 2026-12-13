@@ -433,6 +433,25 @@ So the boundary can't rot silently: the moment the AI layer reaches into the
 runtime, CI goes red. Every SaaS built with the ecosystem keeps the same,
 reusable architecture — the framework owns it; the AI is a tool that speaks it.
 
+## Coding agents: the BasaltKit skill {#agent-skill}
+
+The `basalt ai` commands run inside your app. For a coding agent you already
+use — Claude Code, OpenCode, or any agent that reads Agent Skills — the
+repository ships a skill, `skills/basaltkit/`, that teaches it the framework's
+real APIs, its fail-closed rules and its diagnosis method. It tells the agent
+to check the installed versions and `.d.ts` exports before using an API, and
+it ships worked examples (a business module with a transaction, audit, outbox,
+events, a job and a resource policy) that are tested against the published
+packages.
+
+```bash
+ln -s /path/to/basalt/skills/basaltkit ~/.claude/skills/basaltkit             # Claude Code (OpenCode reads it too)
+ln -s /path/to/basalt/skills/basaltkit ~/.config/opencode/skills/basaltkit    # OpenCode
+```
+
+See `skills/basaltkit/README.md` for per-project installs and for keeping the
+skill current (`scripts/validate.sh`).
+
 ## See also
 
 - [AI in your editor (MCP bridge)](/guide/ai-mcp) — the same workflows as MCP tools.
