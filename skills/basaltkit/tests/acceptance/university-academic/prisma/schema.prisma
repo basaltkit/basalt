@@ -1,0 +1,294 @@
+// Prisma schema for university-academic.
+//
+// The blocks below the header are the reference models of the @basaltkit/*-prisma
+// packages this app uses — exactly what `basalt prisma:sync` merges. Add another
+// Basalt domain later by installing its `*-prisma` package and running
+// `pnpm basalt prisma:sync` (with --cli), then `pnpm db:migrate`.
+//
+// Apply changes with `pnpm db:migrate` (`prisma migrate dev`) — never
+// `prisma db push`: push writes no _prisma_migrations table, and src/app.ts
+// boots with prismaPlugin({ assertMigrated: true }), which requires it.
+
+generator client {
+  provider = "prisma-client-js"
+  // Outside src/ on purpose: src/db.ts imports it as `#db/client.js` (the
+  // package.json "imports" alias), which resolves from src/ and dist/src/ alike.
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  // The URL lives in prisma.config.ts (Prisma 7) — and in src/env.ts for the app.
+  provider = "postgresql"
+}
+
+model AuthUser {
+  id            String  @id
+  email         String  @unique
+  passwordHash  String
+  emailVerified Boolean @default(false)
+
+  @@map("auth_users")
+}
+
+model AuthSession {
+  id         String    @id
+  userId     String
+  expiresAt  DateTime
+  /// Last use, for the idle timeout (trackSessionActivity: true).
+  lastSeenAt DateTime?
+
+  @@index([userId])
+  @@map("auth_sessions")
+}
+
+model AuthRefreshToken {
+  token     String    @id
+  familyId  String
+  userId    String
+  expiresAt DateTime
+  usedAt    DateTime?
+
+  @@index([familyId])
+  @@index([userId])
+  @@map("auth_refresh_tokens")
+}
+
+model AuthToken {
+  token     String    @id
+  userId    String
+  purpose   String
+  expiresAt DateTime
+  usedAt    DateTime?
+
+  @@index([userId, purpose])
+  @@map("auth_tokens")
+}
+
+model AuthApiKey {
+  id         String    @id
+  name       String
+  prefix     String
+  hash       String    @unique
+  tenantId   String?
+  userId     String?
+  scopes     String[]
+  createdAt  DateTime
+  expiresAt  DateTime?
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  // 3.0: API key lifecycle (migration `add_api_key_lifecycle`).
+  serviceId             String?
+  previousHash          String?   @unique
+  previousHashExpiresAt DateTime?
+  rotatedAt             DateTime?
+  allowedIps            String[]  @default([])
+  meta                  Json?
+
+  @@index([tenantId])
+  @@index([userId])
+  @@index([serviceId])
+  @@map("auth_api_keys")
+}
+
+model AuthMfa {
+  userId        String   @id
+  secret        String
+  enabled       Boolean  @default(false)
+  recoveryCodes String[]
+  lastUsedStep  Int?
+
+  @@map("auth_mfa")
+}
+
+model AuthTokenVersion {
+  userId  String @id
+  version Int    @default(0)
+
+  @@map("auth_token_versions")
+}
+
+model AuthAccountLink {
+  // SHA-256 (hex) of provider + NUL + subject — the natural key hashed so the
+  // primary key stays short on MySQL (an OIDC `sub` may be 255 characters).
+  id        String   @id
+  provider  String
+  subject   String
+  userId    String
+  email     String
+  createdAt DateTime
+
+  @@index([userId])
+  @@map("auth_account_links")
+}
+
+model AuthPasskey {
+  // SHA-256 (hex) of the credential id (credential ids reach 1 023 bytes).
+  id           String    @id
+  credentialId String
+  userId       String
+  publicKey    String
+  counter      BigInt
+  transports   String?
+  deviceName   String?
+  createdAt    DateTime
+  lastUsedAt   DateTime?
+
+  @@index([userId])
+  @@map("auth_passkeys")
+}
+
+// ---------------------------------------------------------------------------
+// Your models.
+
+// --- @basaltkit/permissions-prisma ---
+model PermUserRole {
+  scope  String
+  userId String
+  role   String
+
+  @@id([scope, userId, role])
+  @@map("perm_user_roles")
+}
+
+model PermUserPermission {
+  scope      String
+  userId     String
+  permission String
+
+  @@id([scope, userId, permission])
+  @@map("perm_user_permissions")
+}
+
+model PermRolePermission {
+  scope      String
+  role       String
+  permission String
+
+  @@id([scope, role, permission])
+  @@map("perm_role_permissions")
+}
+
+model PermTemporaryGrant {
+  id          String   @id
+  scope       String
+  userId      String
+  permissions String[]
+  expiresAt   DateTime
+  grantedBy   String?
+  reason      String?
+
+  @@index([scope, userId, expiresAt])
+  @@index([expiresAt])
+  @@map("perm_temporary_grants")
+}
+
+model PermDelegation {
+  id          String    @id
+  scope       String
+  fromUserId  String
+  toUserId    String
+  permissions String[]
+  createdAt   DateTime
+  expiresAt   DateTime?
+
+  @@index([scope, toUserId])
+  @@index([scope, fromUserId])
+  @@index([expiresAt])
+  @@map("perm_delegations")
+}
+
+// --- @basaltkit/audit-prisma ---
+model AuditEntry {
+  id        String   @id
+  source    String
+  event     String
+  payload   String?
+  actorId   String?
+  tenantId  String?
+  requestId String?
+  at        DateTime
+  // Request context (opt-in: auditPlugin({ requestContext: true })). `ip` is PII.
+  ip        String?
+  userAgent String?
+  // Hash chain (opt-in: auditPlugin({ integrity: 'hash-chain' })). One chain per
+  // tenant plus '@system'; NULL on rows written before integrity was enabled.
+  chain     String?
+  seq       Int?
+  prevHash  String?
+  hash      String?
+  // Attested erasure (Audit.redact): the erased set (stable JSON) and the id of
+  // the `audit:redacted` entry that vouches for it. NULL until a row is redacted.
+  redaction  String?
+  redactedBy String?
+  // v3 hashes (integrity.erasable): the per-entry secret, cleared by a redaction.
+  nonce      String?
+
+  @@index([tenantId, at])
+  // Reads by period and by person (`trail({ since })`, `trail({ actorId })`) in an
+  // app without tenants, where `tenantId` is always NULL.
+  @@index([at])
+  @@index([actorId, at])
+  // One writer per (chain, seq): concurrent replicas cannot fork a chain.
+  @@unique([chain, seq])
+  @@map("audit_entries")
+}
+
+// --- @basaltkit/events-prisma ---
+model OutboxEntry {
+  id          String    @id
+  event       String
+  // JSON-serialized payload (text, null when the payload was undefined).
+  payload     String?
+  tenantId    String?
+  createdAt   DateTime
+  attempts    Int       @default(0)
+  publishedAt DateTime?
+  lastError   String?
+  // Relay claim (prismaOutboxStore(prisma, { claim: true })): the lease expiry
+  // and the token of the relay holding the row. Lets several replicas relay
+  // without double-dispatching; also carries the cross-replica retry backoff.
+  lockedUntil DateTime?
+  lockedBy    String?
+
+  @@index([publishedAt, createdAt])
+  @@map("outbox")
+}
+
+// --- academic module (owned by src/modules/academic) -------------------------
+// The university is a domain entity, not a tenant: no tenantId, one schema.
+
+/// Academic degree a course leads to.
+enum DegreeLevel {
+  bachelor
+  master
+  doctorate
+
+  @@map("academic_degree_level")
+}
+
+/// Lifecycle of a course. Only `active -> inactive` is implemented (deactivate).
+enum CourseStatus {
+  active
+  inactive
+
+  @@map("academic_course_status")
+}
+
+model Course {
+  id            String       @id @default(uuid()) @db.Uuid
+  /// Business key, normalised to upper case by the API (e.g. "CS-BSC").
+  code          String       @unique @db.VarChar(20)
+  name          String       @db.VarChar(200)
+  description   String?      @db.VarChar(2000)
+  degreeLevel   DegreeLevel  @map("degree_level")
+  /// 1..10 — also enforced by a CHECK constraint in the migration.
+  durationYears Int          @map("duration_years") @db.SmallInt
+  status        CourseStatus @default(active)
+  deactivatedAt DateTime?    @map("deactivated_at") @db.Timestamptz(3)
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([status, code])
+  @@index([degreeLevel, status])
+  @@map("academic_courses")
+}

@@ -1,0 +1,24 @@
+allowBuilds:
+  esbuild: true
+  msgpackr-extract: false
+  # The Prisma CLI's install scripts fetch its engines; pnpm 11 refuses to finish
+  # an install (ERR_PNPM_IGNORED_BUILDS) while a dependency's build is unapproved.
+  '@prisma/engines': true
+  prisma: true
+# @basaltkit/* releases in lockstep, often within hours — exclude the scope (and
+# create-basalt, which serves `pnpm basalt update`) from pnpm's minimumReleaseAge
+# policy so an update is never blocked on a fresh release.
+minimumReleaseAgeExclude:
+  - '@basaltkit/*'
+  - create-basalt
+# To let specific versions of ONE package bypass the policy, write ONE entry
+# with a `||` union. pnpm evaluates this list first match wins by package
+# name, so a second '<name>@<version>' entry for the same package is ignored:
+#   - '@types/node@22.20.4 || 26.6.2'
+
+# pnpm 11 checks dependencies before every `pnpm <script>` / `pnpm exec`
+# (verifyDepsBeforeRun defaults to `install`): when node_modules is out of sync
+# with ANY workspace project's manifest, it runs `pnpm install` first — network
+# and supply-chain checks included. To opt out consciously (you then run
+# `pnpm install` yourself after dependency changes), uncomment:
+# verifyDepsBeforeRun: warn

@@ -68,7 +68,13 @@ const paid = await db<PrismaClient>().$transaction(async (tx) => {
   `tenantTransaction(db, async (tx) => …)` (sets the tenant GUC first); a plain
   `$transaction` sees no rows under RLS.
 - Only stores implementing `inTransaction` accept `{ tx }` (audit-prisma,
-  audit-sqlite, events-prisma, events-sqlite). Memory stores throw.
+  audit-sqlite, events-prisma, events-sqlite). With a memory store
+  `audit.record(…, { tx })` throws, but `MemoryOutboxStore` **accepts and
+  silently ignores** `tx` — an in-memory outbox is never transactional; use a
+  database store wherever atomicity matters (and in tests that prove it).
+- Unique violations: map Prisma's `P2002` to a domain 409 in the service
+  (`error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002'`);
+  rely on the DB constraint, not a check-then-insert (races).
 - Serialization/`AuditChainConflictError` (409) failures: retry the whole
   transaction.
 - Raw SQL inside a tenant context is refused (`PRISMA_RAW_IN_TENANT`) — use
@@ -77,6 +83,10 @@ const paid = await db<PrismaClient>().$transaction(async (tx) => {
 
 ## Schema and migrations
 
+- **New app order:** `pnpm db:migrate --name init` (scaffold schema) →
+  `pnpm basalt prisma:sync --yes` → `pnpm db:migrate --name <framework_models>`.
+  `prisma:sync` boots the app, and `assertMigrated: true` refuses to boot an
+  unmigrated database ("the database is not migrated").
 - Framework models: `pnpm basalt prisma:sync --yes` merges the models of every
   installed `@basaltkit/*-prisma` package into `prisma/schema.prisma`
   (`--only=<domains>` comma-separated, `--migrate` to run `prisma migrate dev` after). `ai:doctor` flags drift
