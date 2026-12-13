@@ -154,8 +154,7 @@ pipeline). O conjunto completo de regras:
 | `missing-tenant-membership` | error | tenancy | O tenant é resolvido do pedido mas nenhum guard de membership o impõe |
 | `schema-not-migrated` | error | database | Um model não tem nenhuma migração que crie a tabela (só existe por `db push`), por isso o `prisma migrate deploy` deixa-a de fora em produção |
 | `context-at-module-scope` | error | tenancy | Um `const` de topo em `src/` chama `ctx()`, `tryCtx()` ou `db()`, que corre na importação, fora de qualquer pedido |
-| `prisma-lazy-boot` | warning | observability | A ligação à base de dados não é validada no arranque |
-| `fastify-logger-off` | warning | observability | O `fastifyPlugin` está registado sem configuração de `logger` |
+| `prisma-lazy-boot` | warning | observability | A ligação à base de dados não é validada no arranque — nada chama `$connect()` e o `prismaPlugin` não tem `assertMigrated` |
 | `missing-security-plugin` | warning | security | Não há `securityPlugin` — as respostas seguem sem headers seguros |
 | `tenant-scoping-missing` | warning | tenancy | Uma app tenant-scoped tem models Prisma sem `tenantId` (os models dos próprios `-prisma` do framework, como o `AuthUser`, são globais por desenho e ficam de fora) |
 | `tenant-fk-not-composite` | error | tenancy | Uma relação entre dois models com tenant tem uma chave estrangeira sem `tenantId`, por isso a base de dados aceita uma ligação a uma linha de outro tenant e um `include` lê-a. Correção: uma [chave estrangeira composta](/pt/guide/security#composite-foreign-keys) |
@@ -179,12 +178,13 @@ corrige **todas as regras a disparar que tenham auto-corretor**. Em qualquer dos
 casos vês primeiro um diff linha-a-linha e depois uma confirmação (salta-a com
 `--yes`, ou só pré-visualiza com `--dry-run`).
 
-::: warning Só duas regras são auto-corrigíveis
-A `fastify-logger-off` e a `insecure-app-secret` têm edições seguras e precisas.
-Todas as outras regras exigem um juízo de valor (que store durável? que model leva
-um `tenantId`?) e reportam `no auto-fix — apply manually`. O `ai:fix` é uma
-conveniência para as duas mecânicas, não uma ferramenta de reparação geral — lê o
-`ai:doctor` e corrige o resto à mão.
+::: warning Só uma regra é auto-corrigível
+A `insecure-app-secret` tem uma edição segura e precisa. Todas as outras regras
+exigem um juízo de valor (que store durável? que model leva um `tenantId`?) e
+reportam `no auto-fix — apply manually`. O `ai:fix` é uma conveniência para esse
+caso mecânico, não uma ferramenta de reparação geral — lê o `ai:doctor` e corrige
+o resto à mão. (A `fastify-logger-off` e a sua correção foram retiradas na 1.9:
+os adapters reportam os pedidos falhados sem o logger do Fastify.)
 :::
 
 Cada alvo reporta um de três estados: `ready` (edições calculadas, serão escritas),

@@ -158,7 +158,7 @@ writes. Output `{ diagnostics, hasErrors, fixes: [{ id, status, message, files }
 where `status` is `ready` · `noop` · `unfixable`.
 
 Note that `fixes` only lists rules that are *both* firing *and* auto-fixable —
-which today is just `fastify-logger-off` and `insecure-app-secret`. Everything
+which today is just `insecure-app-secret`. Everything
 else in `diagnostics` is a manual fix; see the
 [full rule table](/guide/ai).
 

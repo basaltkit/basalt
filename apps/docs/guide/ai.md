@@ -154,8 +154,7 @@ The complete rule set:
 | `missing-tenant-membership` | error | tenancy | A tenant is resolved from the request but no membership guard enforces it |
 | `schema-not-migrated` | error | database | A model has no migration that creates its table (it exists only through `db push`), so `prisma migrate deploy` leaves it out of production |
 | `context-at-module-scope` | error | tenancy | A top-level `const` in `src/` calls `ctx()`, `tryCtx()` or `db()`, which runs at import time, outside any request |
-| `prisma-lazy-boot` | warning | observability | The database connection isn't validated at boot |
-| `fastify-logger-off` | warning | observability | `fastifyPlugin` is registered with no `logger` config |
+| `prisma-lazy-boot` | warning | observability | The database connection isn't validated at boot — nothing calls `$connect()` and `prismaPlugin` has no `assertMigrated` |
 | `missing-security-plugin` | warning | security | No `securityPlugin` — responses ship without secure headers |
 | `tenant-scoping-missing` | warning | tenancy | A tenant-scoped app has Prisma models without a `tenantId` (the framework's own `-prisma` models, such as `AuthUser`, are global by design and skipped) |
 | `tenant-fk-not-composite` | error | tenancy | A relation between two tenant-scoped models has a foreign key without `tenantId`, so the database accepts a link to another tenant's row and an `include` reads it back. Fix: a [composite foreign key](/guide/security#composite-foreign-keys) |
@@ -179,12 +178,13 @@ fixes **every currently-firing rule that has an auto-fixer**. Either way you get
 a line-level diff first, then a confirmation prompt (skip it with `--yes`, or
 preview only with `--dry-run`).
 
-::: warning Only two rules are auto-fixable
-`fastify-logger-off` and `insecure-app-secret` have safe, precise edits. Every
-other rule needs a judgement call (which durable store? which model gets a
-`tenantId`?) and reports `no auto-fix — apply manually`. `ai:fix` is a
-convenience for the mechanical two, not a blanket repair tool — read
-`ai:doctor` and fix the rest yourself.
+::: warning Only one rule is auto-fixable
+`insecure-app-secret` has a safe, precise edit. Every other rule needs a
+judgement call (which durable store? which model gets a `tenantId`?) and
+reports `no auto-fix — apply manually`. `ai:fix` is a convenience for that
+mechanical case, not a blanket repair tool — read `ai:doctor` and fix the rest
+yourself. (`fastify-logger-off` and its fix were retired in 1.9: the adapters
+report failed requests without Fastify's logger.)
 :::
 
 Each target reports one of three statuses: `ready` (edits computed, will be
