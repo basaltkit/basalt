@@ -57,6 +57,7 @@ export const AppFileInfoSchema = z.object({
   path: z.string(),
   plugins: z.array(z.string()),
   fastifyLoggerConfigured: z.boolean(),
+  dbCheckedAtBoot: z.boolean(),
   memorySources: z.array(z.string()),
   pluginCalls: z.array(z.string()),
 })

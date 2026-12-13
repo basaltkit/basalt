@@ -19,18 +19,6 @@ export type FixApplier = (read: (rel: string) => string | null, ctx: ProjectCont
  * entry and report "no auto-fix — apply manually".
  */
 export const FIXES: Record<string, FixApplier> = {
-  'fastify-logger-off': (read, ctx) => {
-    if (!ctx.app) return null
-    const content = read(ctx.app.path)
-    if (content === null) return null
-    if (/fastify\s*:\s*\{[^}]*\blogger\b/.test(content)) return [] // already configured
-    const after = content.replace(
-      /fastifyPlugin\(\s*\{/,
-      (m) => `${m} fastify: { logger: process.env.NODE_ENV !== 'production' },`,
-    )
-    return after === content ? [] : [{ path: ctx.app.path, before: content, after }]
-  },
-
   'insecure-app-secret': (read, ctx) => {
     if (!ctx.env) return null
     const value = ctx.env.appSecretDefault

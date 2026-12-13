@@ -33,8 +33,25 @@ describe('runDoctor', () => {
     expect(ids).toContain('prisma-lazy-boot')
   })
 
-  it("flags Fastify's logger being off", () => {
-    expect(ids).toContain('fastify-logger-off')
+  it("no longer flags Fastify's logger (the adapters report failures without it)", () => {
+    expect(ids).not.toContain('fastify-logger-off')
+  })
+
+  it('does not flag a lazy Prisma boot when prismaPlugin asserts the database at boot', () => {
+    for (const option of ['assertMigrated: true', "assertMigrated: { tables: ['invoices'] }"]) {
+      const app = brokenFiles['src/app.ts']!.replace(/prismaPlugin\(\s*\{/, `prismaPlugin({ ${option},`)
+      expect(app).toContain(option)
+      const ctx = detectProject('/proj', memoryReader({ ...brokenFiles, 'src/app.ts': app }))
+      expect(ctx.app?.dbCheckedAtBoot).toBe(true)
+      expect(runDoctor(ctx).map((d) => d.id)).not.toContain('prisma-lazy-boot')
+    }
+  })
+
+  it('still flags it with assertMigrated: false, and names the real fix', () => {
+    const app = brokenFiles['src/app.ts']!.replace(/prismaPlugin\(\s*\{/, 'prismaPlugin({ assertMigrated: false,')
+    const lazy = runDoctor(detectProject('/proj', memoryReader({ ...brokenFiles, 'src/app.ts': app }))).find((d) => d.id === 'prisma-lazy-boot')
+    expect(lazy?.fix).toContain('assertMigrated: true')
+    expect(lazy?.fix).not.toContain('PRISMA')
   })
 
   it('flags the insecure APP_SECRET default as an error', () => {

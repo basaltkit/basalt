@@ -77,6 +77,7 @@ describe('detectProject', () => {
     expect(ctx.env?.redisUrlDefault).toBe('redis://localhost:6379')
     expect(ctx.server?.connectsAtBoot).toBe(false)
     expect(ctx.app?.fastifyLoggerConfigured).toBe(false)
+    expect(ctx.app?.dbCheckedAtBoot).toBe(false)
     expect(ctx.app?.memorySources).toContain('MemoryTenantSource')
   })
 

@@ -50,9 +50,9 @@ describe('basalt_doctor', () => {
 
     expect(report.diagnostics.length).toBeGreaterThan(0)
     expect(report.hasErrors).toBe(true)
-    // both auto-fixable rules fire for the fixture — previewed, not applied
+    // the auto-fixable rule fires for the fixture — previewed, not applied
     const byId = Object.fromEntries(report.fixes.map((f) => [f.id, f]))
-    expect(byId['fastify-logger-off']).toMatchObject({ status: 'ready', files: ['src/app.ts'] })
+    expect(byId['fastify-logger-off']).toBeUndefined()
     expect(byId['insecure-app-secret']).toMatchObject({ status: 'ready', files: ['src/env.ts'] })
   })
 
