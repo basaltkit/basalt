@@ -4,6 +4,7 @@ import {
   binStatus,
   hasDevPrelude,
   hasDevServerPrelude,
+  hasDbStatusPrelude,
   hasGeneratorsPrelude,
   hasProjectCommands,
   manualBinSnippet,
@@ -349,7 +350,9 @@ export async function planUpdate(ctx: ProjectContext, options: UpdateOptions = {
           hasGeneratorsPrelude(bin) ? '' : 'runs make:* without booting the app (no database needed to generate code); '
         }${
           hasDevServerPrelude(bin) ? '' : 'starts \`basalt dev\` even while the app cannot boot; '
-        }gains \`basalt db:status\` (migration status, without booting the app)`,
+        }${
+          hasDbStatusPrelude(bin) ? '' : 'gains \`basalt db:status\` (migration status, without booting the app); '
+        }runs \`basalt prisma:sync\` without booting the app (so it works before the first migration)`,
       )
     } else if (status === 'modified' && bin !== undefined) {
       manual.push(`bin/basalt.ts was customised, so it was not patched. To bring it up to date:\n${manualBinSnippet(bin)}`)

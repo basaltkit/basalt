@@ -210,6 +210,8 @@ The generated `tests/app.test.ts` skips itself when no database is configured, s
 `pnpm test` stays green on a machine without PostgreSQL. To add another Basalt
 domain later, install its `@basaltkit/<domain>-prisma` package, run
 `pnpm basalt prisma:sync` (unless `--no-cli`) and then `pnpm db:migrate`.
+`prisma:sync` runs without booting the app, so it also works on a new database
+before the first migration.
 
 ### The `basalt` command line (default; `--no-cli` skips it)
 

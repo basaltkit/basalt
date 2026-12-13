@@ -1158,9 +1158,15 @@ describe('app', () => {
 export function readme(options: ProjectOptions): string {
   const features = [
     'typed routes with Zod validation',
-    'structured logging with request/tenant context',
+    options.tenancy ? 'structured logging with request/tenant context' : 'structured logging with request context',
     'typed domain events',
-    ...(options.prisma ? ['PostgreSQL persistence through Prisma (migrations + tenant-scoped client)'] : []),
+    ...(options.prisma
+      ? [
+          options.tenancy
+            ? 'PostgreSQL persistence through Prisma (migrations + tenant-scoped client)'
+            : 'PostgreSQL persistence through Prisma (migrations + application client)',
+        ]
+      : []),
     ...(options.tenancy ? ['multi-tenancy (header + subdomain resolvers)'] : []),
     ...(options.auth ? ['authentication (register/login/refresh/me)'] : []),
     ...(options.billing ? ['subscriptions with plans and feature limits'] : []),
