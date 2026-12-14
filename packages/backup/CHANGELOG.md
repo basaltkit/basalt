@@ -1,5 +1,11 @@
 # @basaltkit/backup
 
+## 0.4.0
+
+### Minor Changes
+
+- a403155: `restore(id, url, { skipPrivileges: true })` runs `pg_restore --no-acl` (BK-U26): the dump's GRANT/REVOKE and `ALTER DEFAULT PRIVILEGES` are not replayed, so a restore drill can run as a role that is not the database's owner.
+
 ## 0.3.3
 
 ### Patch Changes
