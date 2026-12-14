@@ -191,6 +191,25 @@ describe('backup security: restore verifies integrity (F50)', () => {
     expect(restored).toHaveLength(1)
   })
 
+  it('replays the dump\'s privileges unless told to skip them (--no-acl, for a restore drill as a non-owner)', async () => {
+    const driver = new MemoryDriver()
+    const calls: string[][] = []
+    const backup = new PostgresBackup({
+      connectionUrl: 'postgresql://localhost/app',
+      disk: new Disk('backups', driver, { scope: null }),
+      runner: async (command, args) => {
+        if (command === 'pg_dump') await writeFile(args[args.indexOf('--file') + 1]!, 'original dump')
+        else calls.push(args)
+      },
+    })
+    const manifest = await backup.create({ kind: 'full' })
+    await backup.restore(manifest.id, 'postgresql://localhost/target', { confirm: () => true })
+    await backup.restore(manifest.id, 'postgresql://localhost/target', { confirm: () => true, skipPrivileges: true })
+    expect(calls[0]).not.toContain('--no-acl')
+    expect(calls[1]).toContain('--no-acl')
+    expect(calls[1]!.indexOf('--no-acl')).toBeLessThan(calls[1]!.indexOf('--dbname'))
+  })
+
   it('refuses to restore an artifact whose sha256 does not match the manifest', async () => {
     const { driver, backup, manifest, restored } = await setup()
     driver.files.set(`backups/${manifest.id}.dump`, Buffer.from('tampered dump'))

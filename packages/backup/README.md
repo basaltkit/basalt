@@ -210,6 +210,11 @@ production unless `allowProduction: true` is passed, and rejects a confirmation
 callback that returns `false`. Restore into a disposable database first; the
 destination may be different from the source database.
 
+`skipPrivileges: true` adds `--no-acl`: the dump's GRANT/REVOKE and `ALTER
+DEFAULT PRIVILEGES` are not replayed. Use it for a restore drill as a role that
+is not the database's owner, which cannot replay `ALTER DEFAULT PRIVILEGES FOR
+ROLE <owner>`; tables and data are restored as usual.
+
 There is no public `prune()` method. Retention is deliberate and automatic:
 set `retention` to the number of newest successful backups to keep **per
 target**. After each successful `create()`, older dump and manifest pairs for
