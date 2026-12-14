@@ -58,6 +58,14 @@ export interface RestoreOptions {
   environment?: string
   allowProduction?: boolean
   pgRestorePath?: string
+  /**
+   * Skip the dump's privileges (`pg_restore --no-acl`): its GRANT/REVOKE and
+   * ALTER DEFAULT PRIVILEGES are not replayed. A role that is not the
+   * database's owner — a restore drill into a scratch database — cannot
+   * replay `ALTER DEFAULT PRIVILEGES FOR ROLE <owner>`, so without this its
+   * restore fails half-way. Tables and data are restored as usual. @default false
+   */
+  skipPrivileges?: boolean
 }
 
 export interface TenantIterator {
@@ -204,6 +212,7 @@ export class PostgresBackup {
           '--clean',
           '--if-exists',
           '--no-owner',
+          ...(options.skipPrivileges === true ? ['--no-acl'] : []),
           '--exit-on-error',
           '--dbname',
           tool.url,
