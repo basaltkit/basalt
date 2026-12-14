@@ -56,6 +56,7 @@ export async function buildInstallPlan(ctx: DeployContext, tool: string): Promis
     // Names only: root installs them from this list, validated again, never from the config.
     ...(config.system?.packages?.length ? { system: { packages: [...config.system.packages] } } : {}),
     ...(config.runtime.zeroDowntime ? { zeroDowntime: true } : {}),
+    ...(config.runtime.kind === 'pm2' && config.runtime.user !== undefined ? { appUser: config.runtime.user } : {}),
     tool,
   }
   // Root will run exactly these checks: refuse now, where the fix is.
@@ -101,7 +102,7 @@ export function parseInstallPlan(text: string, source: string): InstallPlan {
   const known = (record: Record<string, unknown>, keys: string[], where: string) => {
     for (const key of Object.keys(record)) if (!keys.includes(key)) problems.push(`${where}: unknown key "${key}"`)
   }
-  known(plan, ['kind', 'version', 'app', 'domain', 'tenants', 'dir', 'port', 'proxy', 'envFiles', 'docker', 'bootstrap', 'system', 'zeroDowntime', 'tool'], 'plan')
+  known(plan, ['kind', 'version', 'app', 'domain', 'tenants', 'dir', 'port', 'proxy', 'envFiles', 'docker', 'bootstrap', 'system', 'zeroDowntime', 'appUser', 'tool'], 'plan')
   if (plan['kind'] !== PLAN_KIND || plan['version'] !== 1) problems.push(`not a version-1 ${PLAN_KIND}`)
   const app = typeof plan['app'] === 'string' && APP_NAME.test(plan['app']) ? plan['app'] : undefined
   if (!app) problems.push('app is not an app name')
@@ -115,6 +116,9 @@ export function parseInstallPlan(text: string, source: string): InstallPlan {
   if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) problems.push('port must be a port number')
   if (typeof plan['docker'] !== 'boolean') problems.push('docker must be true or false')
   if (plan['zeroDowntime'] !== undefined && plan['zeroDowntime'] !== true) problems.push('zeroDowntime is true when present')
+  // Root creates this user and writes it into a sudoers line: a login name, never root.
+  if (plan['appUser'] !== undefined && (typeof plan['appUser'] !== 'string' || !USER_NAME.test(plan['appUser']) || plan['appUser'] === 'root')) problems.push('appUser must be a login name, not root')
+  if (plan['appUser'] !== undefined && plan['zeroDowntime'] === true) problems.push('appUser with zeroDowntime is not supported yet')
   if (typeof plan['tool'] !== 'string' || !VERSION.test(plan['tool'])) problems.push('tool must be a version')
 
   const files = plan['envFiles']
@@ -279,6 +283,7 @@ export async function install(host: Host, plan: InstallPlan, user: string | unde
     await systemPackages(host, plan.system?.packages ?? [])
     await envOwnership(host, plan, owner)
 
+    if (plan.appUser !== undefined) await appAccount(host, plan, plan.appUser, owner)
     if (plan.zeroDowntime) await socketDirectory(host, plan, user)
 
     if (plan.proxy.kind === 'apache' && plan.proxy.managed) {
@@ -511,4 +516,51 @@ async function socketDirectory(host: Host, plan: InstallPlan, user: string): Pro
   if (!(await host.exists(`/run/basalt/${plan.app}/current.sock`))) {
     host.out.info('the proxy keeps the TCP port for now: deploy once (the release starts on its socket), then run install-plan and install again to move the proxy to the socket — no gap (RFC 0012 §2)')
   }
+}
+
+/**
+ * `pm2({ user })` (BK-U25): the user the app runs as — made when missing
+ * (a system user, no login shell, its own group, a home for its pm2), never
+ * one with a login shell or uid 0, never the deploy user itself. The deploy
+ * user joins its group (to hand it the `.env`, 0640) and may run commands as
+ * it without a password: one sudoers line, checked by visudo before it is
+ * installed. The other way round, nothing: the app user cannot become the
+ * deploy user, read the privileged file, or write the checkout.
+ */
+async function appAccount(host: Host, plan: InstallPlan, user: string, deploy: Account): Promise<void> {
+  host.out.step(`app user ${user}`)
+  if (user === deploy.name) throw new DeployError(`refused: the app user ${user} is the deploy user — the app would hold everything the deploy holds`)
+  const exists = (await host.exec('id', ['-u', user])).code === 0
+  if (!exists) {
+    const made = await host.exec('useradd', ['--system', '--user-group', '--create-home', '--home-dir', `/home/${user}`, '--shell', '/usr/sbin/nologin', user])
+    if (made.code !== 0) throw new DeployError(`useradd ${user} failed: ${made.stderr.trim() || made.stdout.trim()}`)
+    host.out.ok(`${user} created (system user, no login, group ${user}, home /home/${user})`)
+  }
+  const account = await host.exec('getent', ['passwd', user])
+  const fields = account.stdout.trim().split(':')
+  if (account.code !== 0 || fields[2] === '0') throw new DeployError(`refused: ${user} is uid 0 or unreadable`)
+  if (exists && !/(nologin|false)$/.test(fields[6] ?? '')) host.out.warn(`${user} exists and has a login shell (${fields[6]}): the deploy user may run anything as ${user} — fine for an app account, but it should not be a person's`)
+  const groups = (await host.exec('id', ['-nG', deploy.name])).stdout.split(/\s+/)
+  if (!groups.includes(user)) {
+    const joined = await host.exec('usermod', ['-aG', user, deploy.name])
+    if (joined.code !== 0) throw new DeployError(`usermod -aG ${user} ${deploy.name} failed: ${joined.stderr.trim() || joined.stdout.trim()}`)
+    host.out.ok(`${deploy.name} is in ${user}'s group (it takes effect at its next login)`)
+  }
+  await host.mkdir('/etc/sudoers.d', 0o750)
+  await assertRootOwnedDir(host, '/etc/sudoers.d', 'sudoers.d')
+  const file = `/etc/sudoers.d/basalt-${plan.app}`
+  const line = `${deploy.name} ALL=(${user}) NOPASSWD: ALL\n`
+  const text = `# Written by basalt-deploy install for "${plan.app}" (BK-U25): ${deploy.name} deploys, ${user} runs the app.\n${line}`
+  if ((await host.readFile(file)) !== text) {
+    const draft = `${file}.new`
+    await host.writeFile(draft, text, 0o440)
+    const checked = await host.exec('visudo', ['-cf', draft])
+    if (checked.code !== 0) {
+      await host.removeFile(draft)
+      throw new DeployError(`visudo refused ${draft}: ${checked.stderr.trim() || checked.stdout.trim()} — nothing installed`)
+    }
+    await host.rename(draft, file)
+  }
+  host.out.ok(`${file}: ${deploy.name} may run commands as ${user} (sudo -n -u ${user}), nothing else`)
+  host.out.info(`once, so the app comes back after a reboot: sudo env PATH=$PATH pm2 startup systemd -u ${user} --hp /home/${user} (node, pnpm and pm2 must be where ${user} can run them, not under ${deploy.name}'s home)`)
 }
