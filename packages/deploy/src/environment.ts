@@ -19,6 +19,7 @@ import { below, minimumVersion } from './checks.js'
 import { processName } from './config.js'
 import type { DeployContext } from './context.js'
 import type { EnvironmentInfo, Finding } from './protocol.js'
+import { pm2Exec } from './pm2.js'
 import { VERSION } from './version.js'
 import { activeColour, currentSocket, proxyUsesSocket, zeroDowntime } from './zero.js'
 
@@ -58,7 +59,7 @@ async function probe(ctx: DeployContext, command: string, args: string[]): Promi
 
 /** What pm2 says about this app's processes: the Node each one runs with. */
 async function pm2Processes(ctx: DeployContext): Promise<EnvironmentInfo['pm2']> {
-  const r = await ctx.host.exec('pm2', ['jlist'], OUTSIDE)
+  const r = await pm2Exec(ctx, ['jlist'], OUTSIDE)
   if (r.code !== 0) return undefined
   let list: Array<{ name?: string; pm2_env?: { status?: string; node_version?: string; exec_interpreter?: string; version?: string } }> = []
   try { list = JSON.parse(r.stdout.slice(r.stdout.indexOf('['))) as typeof list } catch { return undefined }
