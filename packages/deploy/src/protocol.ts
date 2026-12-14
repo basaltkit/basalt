@@ -161,6 +161,12 @@ export interface InstallPlan {
   system?: { packages: string[] }
   /** `pm2({ zeroDowntime: true })` (0.13.0): install makes /run/basalt/<app> for the sockets (RFC 0012). */
   zeroDowntime?: boolean
+  /**
+   * `pm2({ user })` (BK-U25): the system user the app runs as. install creates
+   * it when missing (no login, its own group), puts the deploy user in that
+   * group and lets the deploy user — only it — run commands as it, without a password.
+   */
+  appUser?: string
   /** The @basaltkit/deploy version that wrote the plan (informational). */
   tool: string
 }

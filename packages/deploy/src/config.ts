@@ -189,6 +189,27 @@ export interface EnvConfig<E extends object = EnvShape> {
    * true). Usually keys the schema no longer has, so any string.
    */
   forbid?: string[]
+  /**
+   * Keys kept out of `file` (BK-U25): written to a second file the app is
+   * never given — the database owner's URL, say, which the migrations and
+   * the pre-migration dump need and the running app must not hold. The deploy
+   * reads both files and joins them in memory for its own steps (roles,
+   * migrations, dump, restore drill); a key found in `file` is moved here on
+   * the next `env` or `run`, with a backup of both.
+   * @example { keys: ['DATABASE_OWNER_URL'] }
+   */
+  privileged?: PrivilegedEnv
+}
+
+export interface PrivilegedEnv {
+  /**
+   * Absolute. Written 0600 by the deploy user, backed up before every change.
+   * Must not be inside the checkout.
+   * @default '<stateDir>/privileged.env' (`/var/lib/basalt/<app>/privileged.env` once `install` ran)
+   */
+  file?: string
+  /** The keys that live there and nowhere else. */
+  keys: string[]
 }
 
 export interface DeriveContext {
@@ -531,6 +552,16 @@ export interface Pm2Runtime {
   zeroDowntime?: boolean
   /** How long the previous colour keeps serving what it had after the switch. @default 10 */
   drainSeconds?: number
+  /**
+   * Run the app as this system user, not as the deploy user (BK-U25). The
+   * deploy user keeps the checkout, the `.env` and `env.privileged`; the app
+   * user gets its own pm2, read access to the checkout and to the `.env`
+   * (0640, its group) and nothing else — so the app can neither read the
+   * privileged file nor change the code the deploy runs. The deploy drives
+   * that pm2 through `sudo -u <user>`, which `install` allows.
+   * @example 'acme'
+   */
+  user?: string
 }
 
 export type ProxyConfig = ApacheProxy | CaddyProxy | NoProxy
@@ -659,7 +690,7 @@ export const ask = {
   }),
 }
 
-export const pm2 = (options: { name?: string; script?: string; port?: number | 'auto'; avoid?: number[]; loadEnv?: boolean; zeroDowntime?: boolean; drainSeconds?: number } = {}): Pm2Runtime => ({
+export const pm2 = (options: { name?: string; script?: string; port?: number | 'auto'; avoid?: number[]; loadEnv?: boolean; zeroDowntime?: boolean; drainSeconds?: number; user?: string } = {}): Pm2Runtime => ({
   kind: 'pm2',
   ...(options.name === undefined ? {} : { name: options.name }),
   script: options.script ?? 'start',
@@ -668,6 +699,7 @@ export const pm2 = (options: { name?: string; script?: string; port?: number | '
   ...(options.loadEnv === undefined ? {} : { loadEnv: options.loadEnv }),
   ...(options.zeroDowntime === undefined ? {} : { zeroDowntime: options.zeroDowntime }),
   ...(options.drainSeconds === undefined ? {} : { drainSeconds: options.drainSeconds }),
+  ...(options.user === undefined ? {} : { user: options.user }),
 })
 
 export const caddy = (options: { webRoot?: string; apiPrefix?: string; onDemandTls?: { ask: `/${string}` }; extra?: string; managed?: boolean; root?: string } = {}): CaddyProxy => ({
@@ -868,6 +900,17 @@ export function validateConfig<E extends object = EnvShape>(typed: DeployConfig<
   for (const key of config.env.forbid ?? []) {
     if (keys.includes(key)) problems.push(`env key "${key}" is both forbidden and set`)
   }
+  const privileged = config.env.privileged
+  if (privileged) {
+    if (!Array.isArray(privileged.keys) || privileged.keys.length === 0) problems.push('env.privileged.keys must name at least one key')
+    for (const key of privileged.keys ?? []) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) problems.push(`env.privileged key "${key}" is not a valid variable name`)
+      if ((config.env.forbid ?? []).includes(key)) problems.push(`env key "${key}" is both forbidden and privileged`)
+      if (config.runtime.kind === 'compose' && (config.runtime.passEnv ?? []).includes(key)) problems.push(`env key "${key}" is privileged: compose({ passEnv }) would hand it to the app's containers`)
+    }
+    if (new Set(privileged.keys ?? []).size !== (privileged.keys ?? []).length) problems.push('env.privileged.keys names a key twice')
+    if (privileged.file !== undefined && (!privileged.file.startsWith('/') || privileged.file.endsWith('/'))) problems.push(`env.privileged.file "${privileged.file}" must be an absolute file path`)
+  }
   if (config.infra && 'minio' in config.infra) problems.push(MINIO_REMOVED)
   const services = config.infra?.kind === 'external' ? config.infra : undefined
   const buckets = [...(services?.s3?.buckets ?? []), ...(config.infra?.kind === 'docker' ? config.infra.seaweedfs?.buckets ?? [] : [])]
@@ -942,6 +985,11 @@ export function validateConfig<E extends object = EnvShape>(typed: DeployConfig<
     for (const key of ['accessKey', 'secretKey'] as const) if (!KEY.test(String(offsite[key]))) problems.push(`backup.offsite.${key} names a key of deploy.env, never the value itself`)
   }
   problems.push(...policyProblems(config.policy))
+  if (config.runtime.kind === 'pm2' && config.runtime.user !== undefined) {
+    if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(config.runtime.user) || config.runtime.user === 'root') problems.push(`runtime.user "${config.runtime.user}" must be a login name, not root`)
+    if (config.runtime.zeroDowntime) problems.push('runtime.user with zeroDowntime is not supported yet: the socket directory is the deploy user\'s')
+    if (config.runtime.loadEnv === false) problems.push('runtime.user needs loadEnv (the default): the app user reads the .env through it')
+  }
   if (config.runtime.zeroDowntime) {
     if (config.proxy?.kind !== 'apache' && config.proxy?.kind !== 'caddy') problems.push('runtime.zeroDowntime needs a proxy (apache() or caddy()): the proxy follows the socket link the deploy moves')
     if (config.proxy?.kind === 'caddy' && config.proxy.onDemandTls) problems.push("runtime.zeroDowntime with caddy({ onDemandTls }) is not supported yet: Caddy's ask endpoint needs the TCP port (RFC 0012 §3)")

@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { processName, type Pm2Runtime } from './config.js'
 import { DeployError, type DeployContext, type Finding } from './context.js'
-import { envFile } from './env-step.js'
+import { envFile, privilegedFile } from './env-step.js'
 import { freePort, listeners } from './ports.js'
 
 /**
@@ -15,8 +15,31 @@ export interface Pm2Process {
   status: string
 }
 
+/** `pm2({ user })` (BK-U25): the user the app runs as, when not the deploy user. */
+export const appUser = (ctx: DeployContext): string | undefined => ctx.config.runtime.kind === 'pm2' ? ctx.config.runtime.user : undefined
+
+/**
+ * pm2 — the deploy user's own, or with `pm2({ user })` the app user's,
+ * through `sudo -n -u <user> -H` (no password: `install` allows exactly
+ * that). sudo starts from a clean environment, so the process's variables
+ * travel as `env K=V` arguments — never a secret: {@link processEnv} holds
+ * the `.env`'s path, not its values — with the deploy user's PATH, where pm2,
+ * node and the package manager are.
+ */
+export async function pm2Exec(ctx: DeployContext, args: string[], options: { cwd?: string; env?: Record<string, string>; inheritEnv?: boolean } = {}) {
+  const user = appUser(ctx)
+  if (user === undefined) return ctx.host.exec('pm2', args, options)
+  const vars = Object.entries({ ...(options.env ?? {}), PATH: ctx.host.env['PATH'] ?? '/usr/local/bin:/usr/bin:/bin' }).map(([key, value]) => `${key}=${value}`)
+  return ctx.host.exec('sudo', ['-n', '-u', user, '-H', '--', 'env', ...vars, 'pm2', ...args], { ...(options.cwd === undefined ? {} : { cwd: options.cwd }), inheritEnv: false })
+}
+
+/** Runs a check as the app user (`sudo -n -u <user> -- <command>`); its exit code. */
+async function asAppUser(ctx: DeployContext, user: string, command: string[]): Promise<number> {
+  return (await ctx.host.exec('sudo', ['-n', '-u', user, '--', ...command], { inheritEnv: false })).code
+}
+
 export async function pm2List(ctx: DeployContext): Promise<Pm2Process[] | undefined> {
-  const result = await ctx.host.exec('pm2', ['jlist'])
+  const result = await pm2Exec(ctx, ['jlist'])
   if (result.code !== 0) return undefined
   // pm2 may print a banner or an update notice before the JSON.
   const start = result.stdout.indexOf('[')
@@ -76,8 +99,16 @@ export async function pm2Preflight(ctx: DeployContext, port: number): Promise<Fi
   const findings: Finding[] = []
   const name = processName(ctx.config)
   const processes = await pm2List(ctx)
+  const user = appUser(ctx)
+  if (user !== undefined) {
+    const isolation = await userFindings(ctx, user)
+    if (isolation.some((f) => f.level === 'error')) return isolation
+    findings.push(...isolation)
+  }
   if (processes === undefined) {
-    return [{ id: 'C9', level: 'error', message: 'pm2 is not available to this user', fix: 'npm i -g pm2 (as the app user), then pm2 startup' }]
+    return [...findings, user === undefined
+      ? { id: 'C9', level: 'error', message: 'pm2 is not available to this user', fix: 'npm i -g pm2 (as the app user), then pm2 startup' }
+      : { id: 'C9', level: 'error', message: `pm2 does not run as ${user} with this user's PATH`, fix: `install node, pnpm and pm2 where ${user} can run them (e.g. /usr/local/bin, not under a home directory), then: sudo env PATH=$PATH pm2 startup systemd -u ${user} --hp /home/${user}` }]
   }
   const ours = processes.find((p) => p.name === name)
   findings.push(...await ownEnvFindings(ctx))
@@ -90,9 +121,11 @@ export async function pm2Preflight(ctx: DeployContext, port: number): Promise<Fi
   // even from its old directory: it is about to be replaced.
   const ourDirs = new Set([ctx.dir, ...(ours ? [ours.cwd] : [])])
   for (const listener of (await listeners(ctx.host)).filter((l) => l.port === port)) {
-    let foreign = listener.pids.length === 0
+    // `ss -p` names only the deploy user's own processes: the app user's listener shows no
+    // pid, and is ours when the app user's pm2 runs the process from this checkout.
+    let foreign = listener.pids.length === 0 && !(user !== undefined && ours !== undefined && ourDirs.has(ours.cwd) && ours.status === 'online')
     for (const pid of listener.pids) {
-      const cwd = await ctx.host.readlink(`/proc/${pid}/cwd`)
+      const cwd = await processCwd(ctx, pid)
       if (cwd === undefined || !ourDirs.has(cwd)) foreign = true
     }
     if (foreign) {
@@ -104,6 +137,46 @@ export async function pm2Preflight(ctx: DeployContext, port: number): Promise<Fi
       })
       break
     }
+  }
+  return findings
+}
+
+/** A process's working directory; the app user's are read as that user (`/proc/<pid>/cwd` is the owner's only). */
+async function processCwd(ctx: DeployContext, pid: number): Promise<string | undefined> {
+  const own = await ctx.host.readlink(`/proc/${pid}/cwd`)
+  const user = appUser(ctx)
+  if (own !== undefined || user === undefined) return own
+  const result = await ctx.host.exec('sudo', ['-n', '-u', user, '--', 'readlink', `/proc/${pid}/cwd`], { inheritEnv: false })
+  return result.code === 0 && result.stdout.trim() ? result.stdout.trim() : undefined
+}
+
+/**
+ * C14 — `pm2({ user })` (BK-U25): the separation the option promises, checked
+ * on the server as it is, before every deploy. The deploy user reaches the app
+ * user (install's sudoers line); the app user reads the checkout and the
+ * `.env`, and can neither read the privileged file nor write the checkout.
+ */
+export async function userFindings(ctx: DeployContext, user: string): Promise<Finding[]> {
+  const findings: Finding[] = []
+  const me = ctx.host.env['USER']
+  if (me !== undefined && me === user) {
+    return [{ id: 'C14', level: 'error', message: `runtime.user is ${user}, the deploy user itself: the app would read everything the deploy holds`, fix: 'run the deploy as another user (the one that owns the checkout), or drop runtime.user' }]
+  }
+  if (await asAppUser(ctx, user, ['true']) !== 0) {
+    return [{ id: 'C14', level: 'error', message: `cannot run commands as ${user} (sudo -n -u ${user}): the user is missing or install has not allowed it`, fix: 'run install-plan, then the root install command it prints' }]
+  }
+  const fail = (message: string, fix: string) => findings.push({ id: 'C14', level: 'error', message, fix })
+  if (await asAppUser(ctx, user, ['test', '-r', join(ctx.dir, 'package.json')]) !== 0) fail(`${user} cannot read the checkout (${ctx.dir})`, `chmod -R o+rX ${ctx.dir} (or give ${user}'s group read access)`)
+  for (const path of [ctx.dir, join(ctx.dir, 'package.json'), join(ctx.dir, 'node_modules')]) {
+    if (await asAppUser(ctx, user, ['test', '-w', path]) === 0) fail(`${user} can write ${path}: the app could change the code the deploy runs`, `chmod -R go-w ${ctx.dir} (the checkout is the deploy user's)`)
+  }
+  if (ctx.config.runtime.kind === 'pm2' && ctx.config.runtime.loadEnv !== false) {
+    const file = envFile(ctx)
+    if ((await ctx.host.exists(file)) && await asAppUser(ctx, user, ['test', '-r', file]) !== 0) fail(`${user} cannot read ${file}: the app would stop at boot`, 'the next env or run gives it to the app user\'s group, 0640')
+  }
+  const privileged = privilegedFile(ctx)
+  if (privileged !== undefined && (await ctx.host.exists(privileged)) && await asAppUser(ctx, user, ['test', '-r', privileged]) === 0) {
+    fail(`${user} can read ${privileged} (env.privileged): the app would hold what it must not`, `chmod 600 ${privileged}, owned by the deploy user, in a directory ${user} cannot enter`)
   }
   return findings
 }
@@ -188,8 +261,9 @@ export function processEnv(ctx: DeployContext, env: Map<string, string>, listen?
     Object.assign(out, listen)
     out['NODE_OPTIONS'] = out['NODE_OPTIONS'] ? `${out['NODE_OPTIONS']} ${LISTEN_PRELOAD}` : LISTEN_PRELOAD
   }
+  // The deploy user's own pm2 home; the app user's pm2 keeps its own (~<user>/.pm2).
   const pm2Home = ctx.host.env['PM2_HOME']
-  if (pm2Home) out['PM2_HOME'] = pm2Home
+  if (pm2Home && appUser(ctx) === undefined) out['PM2_HOME'] = pm2Home
   return out
 }
 
@@ -216,7 +290,7 @@ export async function pm2Release(ctx: DeployContext, env: Map<string, string>): 
 }
 
 async function must(ctx: DeployContext, args: string[], options: { cwd: string; env: Record<string, string>; inheritEnv: boolean }) {
-  const result = await ctx.host.exec('pm2', args, options)
+  const result = await pm2Exec(ctx, args, options)
   if (result.code !== 0) throw new DeployError(`pm2 ${args.slice(0, 2).join(' ')} failed: ${result.stderr.trim() || result.stdout.trim()}`)
 }
 

@@ -652,6 +652,38 @@ environment to `~/.pm2/dump.pm2`).
 | the app user | `env`, `run`, `rollback`, `plan`, `status`, `install-plan`; the app itself | the checkout: `deploy.config.ts`, `node_modules`, every file in the tree; its `.env`; `<state dir>` |
 | root | `bootstrap`, `install` — from a copy of the tool root owns | everything |
 
+### The app apart from the deploy (`pm2({ user })`, `env.privileged`)
+
+By default the deploy user also runs the app, so the app can read everything
+the deploy holds and change the code the next deploy runs. When the deploy
+needs a secret the app must not have — the database owner's URL, for the
+migrations and the dump — split them:
+
+```ts
+env: {
+  // …
+  privileged: { keys: ['DATABASE_OWNER_URL'] },   // <state dir>/privileged.env, 0600
+},
+runtime: pm2({ user: 'acme' }),                    // the app runs as acme
+```
+
+- `env.privileged` keys are written to their own file, never to the `.env`;
+  the deploy joins both in memory for its own steps (roles, migrations, dump,
+  restore drill). A key found in the `.env` is moved on the next `env` or
+  `run`, with a backup of both files. The file must be outside the checkout:
+  before `install`, the default one would not be, and the deploy stops (C13).
+- `pm2({ user })`: the app runs under that user's own pm2. The deploy drives
+  it with `sudo -n -u <user>`; the `.env` goes to the user's group, 0640.
+  `install` creates the user when missing (system, no login, its own group),
+  adds the deploy user to the group and writes one sudoers line —
+  `<deploy> ALL=(<user>) NOPASSWD: ALL`, checked by `visudo`. Never the other
+  way round. Every preflight checks the separation (C14): the app user reads
+  the checkout and the `.env`, and can neither write the checkout nor read the
+  privileged file. Node, the package manager and pm2 must be installed where
+  the app user can run them (not under the deploy user's home); then, once,
+  `sudo env PATH=$PATH pm2 startup systemd -u <user> --hp /home/<user>`.
+  Not combined with `zeroDowntime` yet.
+
 - **Root never runs the app user's code.** `install` reads a data-only plan
   (`install-plan`), without following a link, and validates every field again:
   the web root (inside the checkout, no dot directories, not the checkout

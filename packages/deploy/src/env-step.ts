@@ -1,6 +1,6 @@
 import { basename, dirname, join, resolve } from 'node:path'
 import { definedEntries, type DeployConfig, type Question } from './config.js'
-import type { DeployContext, Finding } from './context.js'
+import { DeployError, type DeployContext, type Finding } from './context.js'
 import { applyEnvChanges, envValues, formatValue, parseEnv, UnwritableValueError, type EnvChange, type EnvDocument } from './dotenv.js'
 import { answerProblem } from './env-check.js'
 import type { PromptDescriptor } from './protocol.js'
@@ -12,10 +12,20 @@ import type { PromptDescriptor } from './protocol.js'
  * Nothing here prints a value. The summary is keys and reasons only.
  */
 
+/**
+ * The `.env` as read: the app's file, and — with `env.privileged` (BK-U25) —
+ * the second file the app is never given. {@link allValues} joins them.
+ */
+export interface EnvFiles extends EnvDocument {
+  privileged?: { document: EnvDocument; keys: string[]; file: string }
+}
+
 export interface EnvPlan {
-  document: EnvDocument
+  document: EnvFiles
   values: Map<string, string>
   changes: EnvChange[]
+  /** Privileged keys still in the app's file: the write moves them out. */
+  moves: string[]
   /** Keys still to ask — answered by {@link answerQuestions}. */
   questions: string[]
   findings: Finding[]
@@ -27,8 +37,44 @@ export const envFile = (ctx: DeployContext) => resolve(ctx.dir, ctx.config.env.f
 /** Its exact copies (`env.mirror`), resolved the same way. */
 export const envMirrors = (ctx: DeployContext) => (ctx.config.env.mirror ?? []).map((m) => resolve(ctx.dir, m))
 
-export async function readEnv(ctx: DeployContext): Promise<EnvDocument> {
-  return parseEnv((await ctx.host.readFile(envFile(ctx))) ?? '')
+/** `env.privileged.file`, else `<stateDir>/privileged.env`; undefined without `env.privileged`. */
+export function privilegedFile(ctx: DeployContext): string | undefined {
+  const privileged = ctx.config.env.privileged
+  if (!privileged) return undefined
+  return privileged.file ?? join(ctx.stateDir, 'privileged.env')
+}
+
+export async function readEnv(ctx: DeployContext): Promise<EnvFiles> {
+  const document: EnvFiles = parseEnv((await ctx.host.readFile(envFile(ctx))) ?? '')
+  const file = privilegedFile(ctx)
+  if (file !== undefined) {
+    document.privileged = { document: parseEnv((await ctx.host.readFile(file)) ?? ''), keys: [...ctx.config.env.privileged?.keys ?? []], file }
+  }
+  return document
+}
+
+/**
+ * Every value the deploy works with: the app's file, then the privileged
+ * file's keys over it. A privileged key only the app's file has yet (before
+ * its move) still counts, so the first run after turning `privileged` on
+ * keeps working.
+ */
+export function allValues(document: EnvFiles): Map<string, string> {
+  const values = envValues(document)
+  if (!document.privileged) return values
+  const privileged = envValues(document.privileged.document)
+  for (const key of document.privileged.keys) {
+    const value = privileged.get(key)
+    if (value !== undefined) values.set(key, value)
+  }
+  return values
+}
+
+/** Privileged keys still in the app's own file. */
+const strayKeys = (document: EnvFiles): string[] => {
+  if (!document.privileged) return []
+  const app = envValues(document)
+  return document.privileged.keys.filter((key) => app.has(key))
 }
 
 export function syntaxFindings(document: EnvDocument, file: string): Finding[] {
@@ -40,9 +86,9 @@ export function syntaxFindings(document: EnvDocument, file: string): Finding[] {
   }))
 }
 
-export function planEnv(ctx: DeployContext, document: EnvDocument, port: number, infra: EnvChange[]): EnvPlan {
+export function planEnv(ctx: DeployContext, document: EnvFiles, port: number, infra: EnvChange[]): EnvPlan {
   const { config } = ctx
-  const values = envValues(document)
+  const values = allValues(document)
   const changes: EnvChange[] = []
   const pending = new Map(values)
   const set = (key: string, value: string, reason: string) => {
@@ -72,7 +118,9 @@ export function planEnv(ctx: DeployContext, document: EnvDocument, port: number,
   for (const key of config.env.forbid ?? []) {
     if (pending.has(key)) changes.push({ kind: 'remove', key, reason: 'forbidden in production by deploy.config.ts' })
   }
-  return { document, values, changes, questions, findings: syntaxFindings(document, config.env.file ?? '.env') }
+  const findings = syntaxFindings(document, config.env.file ?? '.env')
+  if (document.privileged) findings.push(...syntaxFindings(document.privileged.document, document.privileged.file))
+  return { document, values, changes, moves: strayKeys(document), questions, findings }
 }
 
 /**
@@ -139,6 +187,7 @@ export function questionDescriptors(config: DeployConfig, keys: string[]): Promp
 
 export function describeEnv(plan: EnvPlan): string[] {
   return [
+    ...plan.moves.map((key) => `move ${key} out of the app's .env, into ${plan.document.privileged?.file ?? 'the privileged file'} (env.privileged)`),
     ...plan.changes.map((c) => c.kind === 'remove'
       ? `remove ${c.key} (${c.reason})`
       : `${plan.values.has(c.key) ? 'change' : 'add'} ${c.key} (${c.reason})`),
@@ -146,12 +195,82 @@ export function describeEnv(plan: EnvPlan): string[] {
   ]
 }
 
-/** Backs the file up (0600, last 5 kept) and writes it atomically, 0600. */
+/**
+ * Backs the files up (0600, last 5 kept) and writes them atomically, 0600.
+ * With `env.privileged`, its keys go to the privileged file and never to the
+ * app's: a change to one of them is written there, and one still in the app's
+ * file is moved (removed there, kept there with its value when the privileged
+ * file has none yet).
+ */
 export async function writeEnv(ctx: DeployContext, plan: EnvPlan): Promise<void> {
-  if (plan.changes.length === 0) return
+  if (plan.changes.length === 0 && plan.moves.length === 0) return
+  const privileged = plan.document.privileged
+  const keys = new Set(privileged?.keys ?? [])
+  const appChanges: EnvChange[] = plan.changes.filter((c) => !keys.has(c.key))
+  const privilegedChanges: EnvChange[] = plan.changes.filter((c) => keys.has(c.key))
+  if (privileged) {
+    const app = envValues(plan.document)
+    const held = envValues(privileged.document)
+    for (const key of plan.moves) {
+      appChanges.push({ kind: 'remove', key, reason: 'privileged: moved out of the app\'s .env' })
+      const value = app.get(key)
+      if (!held.has(key) && value !== undefined && !privilegedChanges.some((c) => c.key === key)) {
+        privilegedChanges.push({ kind: 'set', key, value, reason: 'moved from the app\'s .env' })
+      }
+    }
+  }
+  let appDocument: EnvDocument = plan.document
+  if (appChanges.length > 0) {
+    const text = applyEnvChanges(plan.document, appChanges)
+    await backupAndWrite(ctx, envFile(ctx), text)
+    await writeMirrors(ctx, text)
+    await shareWithApp(ctx)
+    appDocument = parseEnv(text)
+  }
+  const next: EnvFiles = { ...appDocument }
+  if (privileged) {
+    let document = privileged.document
+    if (privilegedChanges.length > 0) {
+      const text = applyEnvChanges(privileged.document, privilegedChanges)
+      await backupAndWrite(ctx, privileged.file, text)
+      document = parseEnv(text)
+    }
+    next.privileged = { ...privileged, document }
+  }
+  plan.document = next
+  plan.values = allValues(next)
+  // compose's passEnv reads ctx.values: it must see what was just written,
+  // not the .env before it (a recreated Redis left the worker on the old URL).
+  ctx.values = plan.values
+  plan.changes = []
+  plan.moves = []
+}
+
+/** `pm2({ user })` (BK-U25): the user the app runs as, when it is not the deploy user. */
+const runtimeUser = (ctx: DeployContext): string | undefined => ctx.config.runtime.kind === 'pm2' ? ctx.config.runtime.user : undefined
+
+/**
+ * With `pm2({ user })`, the app user reads the `.env` (its pm2 preload loads
+ * it): the file and its mirrors go to that user's group, 0640 — the deploy
+ * user is in the group (install adds it). Never the privileged file.
+ */
+export async function shareWithApp(ctx: DeployContext): Promise<string[]> {
+  const user = runtimeUser(ctx)
+  if (user === undefined) return []
+  const shared: string[] = []
+  for (const file of [envFile(ctx), ...envMirrors(ctx)]) {
+    if (!(await ctx.host.exists(file))) continue
+    const result = await ctx.host.exec('chgrp', [user, file])
+    if (result.code !== 0) throw new DeployError(`chgrp ${user} ${file} failed: ${result.stderr.trim() || result.stdout.trim()} — is the deploy user in ${user}'s group? (install adds it; log in again after)`)
+    await ctx.host.chmod(file, 0o640)
+    shared.push(file)
+  }
+  return shared
+}
+
+/** A copy of the file as it was (0600, last 5 kept), then the new text, atomically, 0600. */
+async function backupAndWrite(ctx: DeployContext, file: string, text: string): Promise<void> {
   const { host } = ctx
-  const file = envFile(ctx)
-  const text = applyEnvChanges(plan.document, plan.changes)
   if (await host.exists(file)) {
     const stamp = host.now().toISOString().replace(/[-:]/g, '').replace(/\..+$/, '')
     await host.copyFile(file, `${file}.bak-${stamp}`, 0o600)
@@ -161,13 +280,6 @@ export async function writeEnv(ctx: DeployContext, plan: EnvPlan): Promise<void>
     for (const old of backups.slice(0, -5)) await host.remove(join(dir, old))
   }
   await host.writeFile(file, text, 0o600)
-  await writeMirrors(ctx, text)
-  plan.document = parseEnv(text)
-  plan.values = envValues(plan.document)
-  // compose's passEnv reads ctx.values: it must see what was just written,
-  // not the .env before it (a recreated Redis left the worker on the old URL).
-  ctx.values = plan.values
-  plan.changes = []
 }
 
 /** Rewrites every mirror as an exact copy of the file (0600). */
@@ -187,14 +299,48 @@ export async function writeMirrors(ctx: DeployContext, text: string): Promise<vo
 export async function envModeFindings(ctx: DeployContext): Promise<Finding[]> {
   const findings: Finding[] = []
   const me = ctx.host.uid()
-  for (const file of [envFile(ctx), ...envMirrors(ctx)]) {
+  for (const file of secretFiles(ctx)) {
     const stat = await ctx.host.stat(file)
     if (stat?.kind !== 'file' || stat.mode === undefined) continue
     if (stat.uid !== undefined && stat.uid !== me) {
       findings.push({ id: 'env-owner', level: 'warning', message: `${file} is owned by uid ${stat.uid}, not by the deploy user (uid ${me})`, fix: `sudo chown "$USER": ${file} && chmod 600 ${file}` })
-    } else if ((stat.mode & 0o077) !== 0) {
+    } else if ((stat.mode & (sharedFile(ctx, file) ? 0o027 : 0o077)) !== 0) {
       findings.push({ id: 'env-mode', level: 'warning', message: `${file} is ${(stat.mode & 0o777).toString(8).padStart(3, '0')}: its secrets are readable by other users of this server`, fix: 'this deploy sets it to 0600 (env and run do)' })
     }
+  }
+  return findings
+}
+
+/** The `.env` and its mirrors with `pm2({ user })`: group-readable (0640) by design. */
+const sharedFile = (ctx: DeployContext, file: string): boolean => runtimeUser(ctx) !== undefined && file !== privilegedFile(ctx)
+
+/** The `.env`, its mirrors and the privileged file: every file the deploy keeps secrets in. */
+const secretFiles = (ctx: DeployContext): string[] => {
+  const privileged = privilegedFile(ctx)
+  return [envFile(ctx), ...envMirrors(ctx), ...(privileged === undefined ? [] : [privileged])]
+}
+
+/**
+ * `env.privileged` (BK-U25): its file must be out of the app's reach — never
+ * in the checkout (before `install`, the state directory is `<checkout>/.basalt`)
+ * — and a privileged key still in the app's file is said, before the step
+ * that moves it.
+ */
+export function privilegedFindings(ctx: DeployContext, document: EnvFiles): Finding[] {
+  const file = privilegedFile(ctx)
+  if (file === undefined) return []
+  const findings: Finding[] = []
+  if (file === ctx.dir || file.startsWith(`${ctx.dir}/`)) {
+    findings.push({
+      id: 'C13', level: 'error',
+      message: `env.privileged: ${file} is inside the checkout, where the app can read it`,
+      fix: ctx.config.env.privileged?.file === undefined
+        ? 'run install once (the state directory moves to /var/lib/basalt/<app>), or set env.privileged.file outside the checkout'
+        : 'set env.privileged.file outside the checkout',
+    })
+  }
+  for (const key of strayKeys(document)) {
+    findings.push({ id: 'C13', level: 'warning', message: `${key} is privileged but still in ${ctx.config.env.file ?? '.env'}, which the app reads`, fix: `the next env or run moves it to ${file}` })
   }
   return findings
 }
@@ -203,10 +349,11 @@ export async function envModeFindings(ctx: DeployContext): Promise<Finding[]> {
 export async function secureEnvModes(ctx: DeployContext): Promise<string[]> {
   const fixed: string[] = []
   const me = ctx.host.uid()
-  for (const file of [envFile(ctx), ...envMirrors(ctx)]) {
+  for (const file of secretFiles(ctx)) {
     const stat = await ctx.host.stat(file)
-    if (stat?.kind !== 'file' || stat.mode === undefined || stat.uid !== me || (stat.mode & 0o077) === 0) continue
-    await ctx.host.chmod(file, 0o600)
+    const open = sharedFile(ctx, file) ? 0o027 : 0o077
+    if (stat?.kind !== 'file' || stat.mode === undefined || stat.uid !== me || (stat.mode & open) === 0) continue
+    await ctx.host.chmod(file, sharedFile(ctx, file) ? 0o640 : 0o600)
     fixed.push(file)
   }
   return fixed

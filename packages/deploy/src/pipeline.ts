@@ -10,7 +10,7 @@ import { composeBuild, composeEnv, composeHealthy, composeOf, composePreflight, 
 import { definedEntries, isBranchName, processName, REMOTE_NAME, vhostName } from './config.js'
 import { DeployAbortedError, DeployError, errors, report, throwIfAborted, type AbortState, type DeployContext, type Finding } from './context.js'
 import { checkSchema, coercionFindings, policyFindings } from './env-check.js'
-import { answerQuestions, describeEnv, envFile, envModeFindings, mirrorFindings, planEnv, readEnv, secureEnvModes, syntaxFindings, writeEnv, type EnvPlan } from './env-step.js'
+import { allValues, answerQuestions, describeEnv, envFile, envModeFindings, mirrorFindings, planEnv, privilegedFindings, readEnv, secureEnvModes, shareWithApp, syntaxFindings, writeEnv, type EnvPlan } from './env-step.js'
 import { envValues } from './dotenv.js'
 import { applyInfra, describeInfra, dockerPostgres, maintainServices, planInfra, type InfraPlan } from './infra.js'
 import { appRoleOf, describeServices, dumpContainer, dumpUrlKey, externalOf, externalPostgres, grantTenantSchemas } from './services.js'
@@ -243,8 +243,10 @@ export async function preflight(ctx: DeployContext, options: RunOptions = {}): P
   // later probe that writes to the checkout would otherwise be blamed on them.
   const findings: Finding[] = [...await gitFindings(ctx, options)]
   const document = await readEnv(ctx)
-  const values = envValues(document)
+  const values = allValues(document)
   findings.push(...syntaxFindings(document, ctx.config.env.file ?? '.env'))
+  if (document.privileged) findings.push(...syntaxFindings(document.privileged.document, document.privileged.file))
+  findings.push(...privilegedFindings(ctx, document))
   findings.push(...await envModeFindings(ctx))
   const port = await resolvePort(ctx, values)
   findings.push(...await toolingFindings(ctx))
@@ -421,7 +423,7 @@ export function backupDecision(config: DeployContext['config'], values: Map<stri
 
 async function prepareEnv(ctx: DeployContext, port: number): Promise<{ env: EnvPlan; infra: InfraPlan }> {
   const document = await readEnv(ctx)
-  const infra = await planInfra(ctx, envValues(document))
+  const infra = await planInfra(ctx, allValues(document))
   const env = planEnv(ctx, document, port, infra.env)
   ctx.hostUrls = infra.hostUrls ?? []
   ctx.values = env.values
@@ -592,7 +594,9 @@ function reportEnv(ctx: DeployContext, plan: EnvPlan): void {
 /** Writes the `.env` and puts its mode (and its mirrors') back to 0600. */
 async function writeEnvSecure(ctx: DeployContext, plan: EnvPlan): Promise<void> {
   await writeEnv(ctx, plan)
-  for (const file of await secureEnvModes(ctx)) ctx.host.out.ok(`${file} is 0600 again (other users could read it)`)
+  // pm2({ user }): the app user's group reads the .env even when nothing in it changed.
+  const shared = new Set(await shareWithApp(ctx))
+  for (const file of await secureEnvModes(ctx)) ctx.host.out.ok(`${file} is ${shared.has(file) ? '0640' : '0600'} again (other users could read it)`)
 }
 
 async function infraStep(ctx: DeployContext, infra: InfraPlan, values: Map<string, string>): Promise<void> {
@@ -726,7 +730,12 @@ async function envStep(ctx: DeployContext, port: number, options: RunOptions): P
 
 async function envLocked(ctx: DeployContext, options: RunOptions): Promise<number> {
   const document = await readEnv(ctx)
-  stopOnErrors(ctx, [...syntaxFindings(document, ctx.config.env.file ?? '.env'), ...await envModeFindings(ctx)], '.env')
+  stopOnErrors(ctx, [
+    ...syntaxFindings(document, ctx.config.env.file ?? '.env'),
+    ...(document.privileged ? syntaxFindings(document.privileged.document, document.privileged.file) : []),
+    ...privilegedFindings(ctx, document),
+    ...await envModeFindings(ctx),
+  ], '.env')
   const port = await resolvePort(ctx, envValues(document))
   const { env, infra, changes } = await step(ctx, 'env', () => envStep(ctx, port, options))
   await step(ctx, 'infra', () => infraStep(ctx, infra, env.values))
@@ -1113,7 +1122,7 @@ async function rollbackLocked(ctx: DeployContext, to: string | undefined, option
   const target = rollbackTarget(releases, current, wanted)
   if (!target || target === current) throw new DeployError('no earlier release to go back to; pass --to=<sha>')
   const document = await readEnv(ctx)
-  const values = envValues(document)
+  const values = allValues(document)
   const port = await resolvePort(ctx, values)
   const since = migrationNames((await git(ctx, ['diff', '--name-only', target, current])).split('\n'))
   if (since.length > 0) {
@@ -1242,7 +1251,7 @@ export async function drill(ctx: DeployContext, dump: string | undefined, option
     const file = dump ?? await latestDump(ctx)
     if (!file) throw new DeployError(`no dump in ${backupDir(ctx)} yet: a deploy that migrates takes one (or set backup.beforeMigrate: true)`)
     if (dump !== undefined && (!dump.startsWith(backupDir(ctx) + '/') || !dump.endsWith('.dump') || dump.includes('/../'))) throw new DeployError(`--dump must be a .dump in ${backupDir(ctx)}`)
-    const values = envValues(await readEnv(ctx))
+    const values = allValues(await readEnv(ctx))
     const infra = await planInfra(ctx, values)
     const sha = (await host.exec('git', ['rev-parse', 'HEAD'], { cwd: ctx.dir })).stdout.trim()
     host.out.step('restore drill', 'backup')
