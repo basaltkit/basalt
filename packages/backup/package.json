@@ -1,6 +1,6 @@
 {
   "name": "@basaltkit/backup",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "engines": { "node": ">=22.5.0" },
   "description": "PostgreSQL backups for Basalt applications, including multi-tenant deployments.",
   "license": "MIT",
