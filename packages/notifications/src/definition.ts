@@ -48,6 +48,15 @@ export interface NotificationDefinition<T = void> {
    * (a password reset, a security alert, a legal notice). Use sparingly.
    */
   mandatory?: readonly string[]
+  /**
+   * At most one delivery per recipient and channel within `windowMs`: a
+   * notification fired again inside the window is skipped (reported as
+   * `throttled`). `key` narrows it — `(data) => data.matterId` throttles per
+   * matter rather than per notification. Mandatory channels are throttled too:
+   * the window is about the recipient's attention, not their preferences.
+   * Needs the Notifier's `throttle` store (in memory by default — one process).
+   */
+  throttle?: { windowMs: number; key?: (data: T, recipient: Notifiable) => string }
 }
 
 /**

@@ -45,6 +45,8 @@ export {
   type Delivery,
   type DeliveryReport,
   type NotifierOptions,
+  MemoryThrottleStore,
+  type ThrottleStore,
 } from './notifier.js'
 export {
   NotificationPreferences,
@@ -63,11 +65,13 @@ export {
 
 declare module '@basaltkit/core' {
   interface BasaltHooks {
-    'notification:sent': { notification: string; channel: string; recipientId: string }
+    /** `tenantId`: the tenant the notification was sent for (absent without tenancy). */
+    'notification:sent': { notification: string; channel: string; recipientId: string; tenantId?: string }
     'notification:failed': {
       notification: string
       channel: string
       recipientId: string
+      tenantId?: string
       error: unknown
     }
   }
@@ -129,3 +133,21 @@ export {
   NotificationNotFoundError,
   type InAppRoutesOptions,
 } from './routes.js'
+export {
+  webPushChannel,
+  generateVapidKeys,
+  encryptPayload,
+  vapidJwt,
+  isAllowedPushEndpoint,
+  KNOWN_PUSH_SERVICES,
+  MemoryPushSubscriptionStore,
+  WebPushEndpointRefusedError,
+  WebPushPayloadTooLargeError,
+  WebPushDeliveryError,
+  type PushSubscriptionRecord,
+  type PushSubscriptionStore,
+  type VapidKeys,
+  type WebPushMessage,
+  type WebPushChannelOptions,
+} from './web-push.js'
+export { pushSubscriptionRoutes, type PushSubscriptionRoutesOptions } from './push-routes.js'

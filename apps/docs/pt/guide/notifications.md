@@ -321,6 +321,29 @@ vez de ignorar essa lógica em silêncio: passa-a para o `preference()`. Código
 que *chamava* o `allowed()` para perguntar «posso enviar?» pode usar
 `(await prefs.preference(userId, notification, channel)) ?? true`.
 
+## Web Push e limite por destinatário
+
+O `webPushChannel` entrega nos browsers do destinatário (encriptação RFC 8291,
+assinatura VAPID, sem dependências extra); o `pushSubscriptionRoutes` deixa o
+browser registar-se — `GET /me/push/key`, `POST`/`DELETE /me/push/subscriptions`,
+o destinatário é sempre a sessão. Os endpoints têm de ser um serviço de push
+conhecido por https (o servidor faz POST para eles; qualquer outro é
+`400 WEB_PUSH_ENDPOINT_REFUSED`), e um que o serviço diga já não existir
+(404/410) é apagado. Para as subscrições sobreviverem, usa o
+`prismaPushSubscriptionStore(prisma)` do `@basaltkit/notifications-prisma`.
+
+```ts
+const subscriptions = prismaPushSubscriptionStore(prisma)
+notificationsPlugin({
+  channels: [webPushChannel({ vapid: { publicKey, privateKey, subject: 'mailto:ops@example.com' }, subscriptions })],
+})
+```
+
+O `throttle: { windowMs, key? }` de uma definição envia no máximo uma vez por
+destinatário e canal dentro da janela — uma rajada de atualizações a um caso
+vira um alerta; as repetições vêm em `throttled`. O `notification:sent` e o
+`notification:failed` trazem o `tenantId` para que a notificação foi enviada.
+
 ## A caixa in-app
 
 `inAppRoutes()` serve o sino do utilizador **autenticado** — o destinatário é
