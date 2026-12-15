@@ -73,6 +73,29 @@ agent, o nome escrito, o texto de consentimento (`signingRoutes({ consent })` �
 escreve-o na língua dos teus utilizadores) e o SHA-256 do documento exato que
 foi mostrado.
 
+### Um código por SMS ou email {#otp}
+
+Um link pode ser reencaminhado. Para o signatário provar que também tem o
+telemóvel ou a caixa de correio, dá às `signingRoutes` um `otp`: assinar passa a
+exigir um código de uso único, enviado por `POST :token/code` e verificado no
+`POST :token/sign` (`{ …, code }`).
+
+```ts
+import { OneTimeCodes } from '@basaltkit/auth'
+
+signingRoutes({
+  otp: {
+    codes: new OneTimeCodes({ store, secret: env.OTP_SECRET }), // 6 dígitos, 10 min, 5 tentativas, só o hash
+    channel: 'sms',
+    send: ({ signer, code }) => sms.send(signer.phone, `Código de assinatura: ${code}`),
+  },
+})
+```
+
+O `GET :token` responde `codeRequired: true`; um código em falta ou errado é
+`400 SIGNATURE_CODE_INVALID`; a evidência regista `secondFactor: { method: 'otp', channel }`.
+Só se envia código a um signatário que esteja na sua vez.
+
 ::: warning Uma assinatura eletrónica simples
 O link driver prova intenção e integridade; não é uma assinatura avançada nem
 qualificada (não há certificado do signatário). Onde a lei ou a outra parte o

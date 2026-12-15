@@ -177,14 +177,14 @@ export function githubProvider(keys: ProviderKeys): OAuthProvider {
   }
 }
 
-interface OidcConfig extends ProviderKeys {
+export interface OidcConfig extends ProviderKeys {
   /** Display name for this provider. Default: 'oidc'. */
   name?: string
   authorizeUrl: string
   tokenUrl: string
   userInfoUrl: string
-  /** The IdP issuer; when set, the `id_token`'s `iss` must match it. */
-  issuer?: string
+  /** The IdP issuer(s); when set, the `id_token`'s `iss` must match one. */
+  issuer?: string | string[]
   /** See {@link OAuthProvider.allowedEmailDomains}. */
   allowedEmailDomains?: string[]
   /** See {@link OAuthProvider.allowAnyEmailDomain}. */
@@ -250,7 +250,11 @@ function isSecureEndpoint(value: unknown): value is string {
  * configured one (trailing slashes aside), and every endpoint must be `https:`
  * (plain `http:` only to a loopback host), or discovery fails.
  */
-export async function discoverOidcProvider(config: {
+export async function discoverOidcProvider(config: OidcDiscoveryInput): Promise<OAuthProvider> {
+  return oidcProvider(await discoverOidcConfig(config))
+}
+
+export interface OidcDiscoveryInput {
   name?: string
   /** The IdP issuer URL, e.g. `https://acme.okta.com` or `https://login.microsoftonline.com/<tenant>/v2.0`. */
   issuer: string
@@ -264,7 +268,22 @@ export async function discoverOidcProvider(config: {
   fetch?: typeof fetch
   /** Timeout for the discovery request, ms. Default 10 s. */
   timeoutMs?: number
-}): Promise<OAuthProvider> {
+  /**
+   * More `iss` values to accept on the `id_token`, besides the discovered one —
+   * e.g. an Entra ID tenant that issues both v1 (`https://sts.windows.net/<id>/`)
+   * and v2 tokens.
+   */
+  issuers?: string[]
+}
+
+/**
+ * Fetches and checks the IdP's discovery document (the same rules as
+ * {@link discoverOidcProvider}) and returns the {@link oidcProvider} config —
+ * endpoints and issuer included — so you can STORE it with the tenant's SSO
+ * settings and build the provider later with `oidcProvider(stored)`, without a
+ * discovery round-trip per login.
+ */
+export async function discoverOidcConfig(config: OidcDiscoveryInput): Promise<OidcConfig> {
   const doFetch = config.fetch ?? globalThis.fetch
   const url = `${stripTrailingSlashes(config.issuer)}/.well-known/openid-configuration`
   let res: Response
@@ -293,18 +312,18 @@ export async function discoverOidcProvider(config: {
   ) {
     throw new OAuthExchangeError('OIDC discovery document lists a non-https endpoint')
   }
-  return oidcProvider({
+  return {
     ...(config.name ? { name: config.name } : {}),
     authorizeUrl: meta.authorization_endpoint,
     tokenUrl: meta.token_endpoint,
     userInfoUrl: meta.userinfo_endpoint,
-    issuer: meta.issuer,
+    issuer: config.issuers && config.issuers.length > 0 ? [meta.issuer, ...config.issuers] : meta.issuer,
     clientId: config.clientId,
     clientSecret: config.clientSecret,
     ...(config.scopes ? { scopes: config.scopes } : {}),
     ...(config.allowedEmailDomains !== undefined ? { allowedEmailDomains: config.allowedEmailDomains } : {}),
     ...(config.allowAnyEmailDomain === true ? { allowAnyEmailDomain: true as const } : {}),
-  })
+  }
 }
 
 export interface OAuthOptions {
@@ -338,6 +357,12 @@ export interface OAuthOptions {
    * place by email.
    */
   subjectConflict?: 'refuse' | 'link'
+  /**
+   * Binds every `state` to this scope — `oauthPlugin` sets the tenant id when
+   * providers are per tenant, so a login started on one tenant can never be
+   * completed on another, even for a provider with the same name.
+   */
+  stateScope?: string
 }
 
 const DOMAIN_RE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/
@@ -375,6 +400,8 @@ interface StatePayload {
   p: string
   /** SHA-256 of the browser binding (the value in the HttpOnly cookie). */
   b: string
+  /** The {@link OAuthOptions.stateScope} the login started in, when there is one. */
+  t?: string
 }
 
 const sha256 = (value: string): string => createHash('sha256').update(value).digest('base64url')
@@ -407,9 +434,12 @@ export class OAuth {
 
   constructor(
     private readonly auth: Auth,
-    providers: OAuthProvider[],
+    providers: readonly OAuthProvider[],
     private readonly options: OAuthOptions,
+    /** State shared between per-tenant instances (consumed `state` nonces), so a rebuilt instance still refuses a replay. */
+    shared: { consumedStates?: Map<string, number> } = {},
   ) {
+    this.consumed = shared.consumedStates ?? new Map<string, number>()
     const seen = new Set<string>()
     for (const p of providers) {
       // A duplicate name would silently pair one entry's IdP with another's allowlist.
@@ -467,6 +497,7 @@ export class OAuth {
       e: this.now() + this.stateTtl,
       p: name,
       b: sha256(binding),
+      ...(this.options.stateScope !== undefined ? { t: this.options.stateScope } : {}),
     })
     const params = new URLSearchParams({
       client_id: p.clientId,
@@ -491,6 +522,7 @@ export class OAuth {
   ): Promise<{ user: PublicUser; tokens: TokenPair; created: boolean }> {
     const payload = this.verifyState(input.state)
     if (payload.p !== name) throw new OAuthStateInvalidError()
+    if (payload.t !== this.options.stateScope) throw new OAuthStateInvalidError()
     if (!input.binding || typeof payload.b !== 'string' || !safeEqual(sha256(input.binding), payload.b)) {
       throw new OAuthStateInvalidError()
     }
@@ -534,7 +566,7 @@ export class OAuth {
   }
 
   /** Single-use: a state nonce is remembered until it expires. */
-  private readonly consumed = new Map<string, number>()
+  private readonly consumed: Map<string, number>
   private consumeState(payload: StatePayload): void {
     const now = this.now()
     if (this.consumed.size >= MAX_CONSUMED_STATES) {

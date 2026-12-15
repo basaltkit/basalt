@@ -20,6 +20,7 @@ import {
   openApiParitySuite,
   rateLimitWarningParitySuite,
   rawBodyParitySuite,
+  inboundWebhookParitySuite,
   crossCopyParitySuite,
   sendWith,
   streamParitySuite,
@@ -82,6 +83,7 @@ uploadParitySuite('hono', driver)
 edgeRouteMetaParitySuite('hono', driver)
 errorMappingParitySuite('hono', driver)
 rawBodyParitySuite('hono', driver)
+inboundWebhookParitySuite('hono', driver)
 crossCopyParitySuite('hono', driver)
 rateLimitKeyParitySuite('hono', driver)
 trustProxyParitySuite('hono', driver)

@@ -287,7 +287,10 @@ export class Signatures {
   }
 
   /** Signs through a link. `evidence` is what the route saw (IP, user agent) plus what the signer typed. */
-  async signWithToken(token: string, evidence: { typedName: string; consent: string; ip?: string; userAgent?: string }): Promise<SignatureRequest> {
+  async signWithToken(
+    token: string,
+    evidence: { typedName: string; consent: string; ip?: string; userAgent?: string; secondFactor?: { method: string; channel?: string } },
+  ): Promise<SignatureRequest> {
     const { request } = await this.byToken(token)
     return this.sign(request, (r) => r.signers.find((s) => s.tokenHash === hashSigningToken(token)), {
       method: 'link',
@@ -295,6 +298,7 @@ export class Signatures {
       consent: text(evidence.consent, 'consent', 2000),
       ...(evidence.ip !== undefined ? { ip: evidence.ip } : {}),
       ...(evidence.userAgent !== undefined ? { userAgent: evidence.userAgent.slice(0, 512) } : {}),
+      ...(evidence.secondFactor !== undefined ? { secondFactor: evidence.secondFactor } : {}),
     })
   }
 

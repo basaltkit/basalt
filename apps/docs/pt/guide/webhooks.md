@@ -1003,6 +1003,53 @@ o `add()` os recebe explicitamente a `undefined`: é assim que um novo registo
 termina uma rotação. Um store que os descarte continua a funcionar; as suas
 rotações são cortes imediatos.
 
+## Receber webhooks de fornecedores {#inbound}
+
+Tudo o que está acima é **de saída**. Para um fornecedor que chama a *tua* app —
+WhatsApp, Twilio, um gateway de pagamento — o `@basaltkit/http` tem o
+`inboundWebhookRoutes()`: a assinatura é verificada nos bytes exatos recebidos
+antes de qualquer parse, a chamada é encaminhada para o seu tenant, uma chamada
+repetida é ignorada, e só depois corre o teu handler. Igual em Fastify, Express e
+Hono.
+
+```ts
+import { inboundWebhookRoutes, metaSignature, twilioSignature } from '@basaltkit/http'
+
+const routes = [
+  ...inboundWebhookRoutes({
+    path: '/webhooks/whatsapp',
+    verify: metaSignature(env.META_APP_SECRET), // X-Hub-Signature-256
+    challenge: { verifyToken: env.META_VERIFY_TOKEN }, // GET ?hub.mode=subscribe&…
+    resolveTenant: (p) => numbers.tenantOf(p.entry?.[0]?.changes?.[0]?.value?.metadata?.phone_number_id),
+    runAs: (id, fn) => tenancy.run(id, fn), // a base de dados do tenant
+    dedupe: { key: (p) => p.entry?.[0]?.changes?.[0]?.value?.messages?.[0]?.id },
+    handle: ({ payload }) => inbox.receive(payload),
+  }),
+  ...inboundWebhookRoutes({
+    path: '/webhooks/sms',
+    verify: twilioSignature(env.TWILIO_AUTH_TOKEN, { url: 'https://api.example.com/webhooks/sms' }),
+    resolveTenant: (p) => numbers.tenantOf(p.To),
+    handle: ({ payload }) => sms.receive(payload),
+  }),
+]
+```
+
+- **Verificadores** recebem o corpo em bruto: `metaSignature(appSecret)`,
+  `twilioSignature(token, { url })` (o URL público dado ao fornecedor — atrás de um
+  proxy o servidor não o pode saber) e `hmacSignature({ secret, header, algorithm?, encoding?, prefix?, timestamp? })`
+  para os restantes; `timestamp: { header, toleranceSeconds }` acrescenta uma janela
+  contra repetições. Passa vários segredos durante uma rotação. Uma recusa é
+  `401 WEBHOOK_SIGNATURE_INVALID`.
+- **Tenant**: a rota é `tenant: false` — um fornecedor chama um só URL para todos
+  os tenants. O `resolveTenant` lê o payload; o handler corre então como esse
+  tenant (`runAs`, por defeito o contexto do pedido com `tenant: { id }`).
+- **Repetições**: com `dedupe`, uma chamada cuja chave foi vista nas últimas 24 h
+  (`ttlMs`) responde `{ received: true, duplicate: true }` sem correr o handler. O
+  store por defeito é por processo; partilha um (`consume(key, ttlMs)`) entre
+  réplicas.
+- O payload é JSON, ou os campos de um corpo `application/x-www-form-urlencoded`;
+  o `parse` substitui isso. Os corpos têm limite de 1 MiB (`maxBytes`).
+
 ## Referência de opções
 
 ### `webhooksPlugin(options)`

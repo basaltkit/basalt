@@ -7,7 +7,7 @@
  * (fastify, express, hono) runs it against its own driver, so the three are
  * held to the exact same assertions.
  */
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { BasaltError, ctx, definePlugin, ensureMetadata, MetricsRegistry, type BasaltPlugin } from '@basaltkit/core'
 import {
@@ -28,6 +28,9 @@ import {
   MAX_ERROR_DETAILS_BYTES,
   rawBody,
   route,
+  inboundWebhookRoutes,
+  metaSignature,
+  twilioSignature,
   securityPlugin,
   stream,
   upload,
@@ -2722,6 +2725,80 @@ export function errorMappingParitySuite(adapter: string, driver: ParityDriver): 
       const blocked = await send({ method: 'GET', url: '/blocked' })
       expect(blocked.status).toBe(403)
       expect(blocked.json).toEqual({ error: { code: 'BLOCKED', message: 'Bloqueado.' } })
+    })
+  })
+}
+
+/** Inbound provider webhooks (LexFirma E21a): verified bytes, tenant routing, retries skipped, Meta challenge, Twilio form signing. */
+export function inboundWebhookParitySuite(adapter: string, driver: ParityDriver): void {
+  describe(`${adapter}: inboundWebhookRoutes() parity (E21a)`, () => {
+    const handled: Array<{ tenant: string | undefined; id: unknown }> = []
+    const APP_SECRET = 'meta-app-secret-0001'
+    const TWILIO = 'twilio-auth-token-0001'
+    const routes = [
+      ...inboundWebhookRoutes<{ entry: Array<{ id: string; msg: string }> }>({
+        path: '/webhooks/whatsapp',
+        verify: metaSignature(APP_SECRET),
+        challenge: { verifyToken: 'verify-token-123' },
+        resolveTenant: (p) => (p.entry[0]?.id === 'phone-1' ? 'acme' : undefined),
+        dedupe: { key: (p) => p.entry[0]?.msg },
+        handle: ({ payload, tenantId }) => {
+          handled.push({ tenant: (ctx() as { tenant?: { id: string } }).tenant?.id, id: payload.entry[0]?.msg })
+          return { ok: true, tenantId: tenantId ?? null }
+        },
+      }),
+      ...inboundWebhookRoutes<Record<string, string>>({
+        path: '/webhooks/twilio',
+        verify: twilioSignature(TWILIO, { url: 'https://app.example/webhooks/twilio' }),
+        handle: ({ payload }) => ({ from: payload['From'], body: payload['Body'] }),
+      }),
+    ]
+    let send: Send
+    afterEach(() => driver.close())
+
+    it('verifies Meta signatures on the raw bytes, routes to the tenant, and skips retries', async () => {
+      send = await driver.boot(routes, [])
+      handled.length = 0
+      const body = Buffer.from('{"entry":[{"id":"phone-1","msg":"wamid.1"}]}')
+      const sig = `sha256=${createHmac('sha256', APP_SECRET).update(body).digest('hex')}`
+      const forged = await send({ method: 'POST', url: '/webhooks/whatsapp', body, headers: { 'content-type': 'application/json', 'x-hub-signature-256': 'sha256=00' } })
+      expect(forged.status).toBe(401)
+      expect((forged.json as { error: { code: string } }).error.code).toBe('WEBHOOK_SIGNATURE_INVALID')
+      const ok = await send({ method: 'POST', url: '/webhooks/whatsapp', body, headers: { 'content-type': 'application/json', 'x-hub-signature-256': sig } })
+      expect(ok.json).toEqual({ ok: true, tenantId: 'acme' })
+      const retry = await send({ method: 'POST', url: '/webhooks/whatsapp', body, headers: { 'content-type': 'application/json', 'x-hub-signature-256': sig } })
+      expect(retry.json).toEqual({ received: true, duplicate: true })
+      expect(handled).toEqual([{ tenant: 'acme', id: 'wamid.1' }])
+    })
+
+    it('answers the Meta subscription challenge only for the right token', async () => {
+      send = await driver.boot(routes, [])
+      const ok = await send({ method: 'GET', url: '/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=verify-token-123&hub.challenge=42abc' })
+      expect(ok.status).toBe(200)
+      expect(ok.bytes.toString()).toBe('42abc')
+      const bad = await send({ method: 'GET', url: '/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=nope-nope-nope&hub.challenge=42abc' })
+      expect(bad.status).toBe(401)
+    })
+
+    it('verifies a Twilio form post', async () => {
+      send = await driver.boot(routes, [])
+      const form = 'To=%2B244900000001&From=%2B244911111111&Body=Ol%C3%A1'
+      const data = 'https://app.example/webhooks/twilio' + 'BodyOlá' + 'From+244911111111' + 'To+244900000001'
+      const sig = createHmac('sha1', TWILIO).update(data).digest('base64')
+      const res = await send({
+        method: 'POST',
+        url: '/webhooks/twilio',
+        body: Buffer.from(form),
+        headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-twilio-signature': sig },
+      })
+      expect(res.json).toEqual({ from: '+244911111111', body: 'Olá' })
+      const tampered = await send({
+        method: 'POST',
+        url: '/webhooks/twilio',
+        body: Buffer.from(form.replace('Ol%C3%A1', 'Adeus')),
+        headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-twilio-signature': sig },
+      })
+      expect(tampered.status).toBe(401)
     })
   })
 }

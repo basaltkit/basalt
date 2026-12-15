@@ -71,6 +71,28 @@ Signing records the **evidence** on the signer: when, the method, the IP and
 user agent, the typed name, the consent text (`signingRoutes({ consent })` — write
 it in your users' language) and the SHA-256 of the exact document shown.
 
+### A code by SMS or email {#otp}
+
+A link can be forwarded. To make the signer prove they hold the phone or the
+mailbox too, give `signingRoutes` an `otp`: signing then needs a one-time code,
+sent by `POST :token/code` and checked on `POST :token/sign` (`{ …, code }`).
+
+```ts
+import { OneTimeCodes } from '@basaltkit/auth'
+
+signingRoutes({
+  otp: {
+    codes: new OneTimeCodes({ store, secret: env.OTP_SECRET }), // 6 digits, 10 min, 5 tries, hash only
+    channel: 'sms',
+    send: ({ signer, code }) => sms.send(signer.phone, `Código de assinatura: ${code}`),
+  },
+})
+```
+
+`GET :token` answers `codeRequired: true`; a missing or wrong code is
+`400 SIGNATURE_CODE_INVALID`; the evidence records `secondFactor: { method: 'otp', channel }`.
+A code is only sent to a signer whose turn it is.
+
 ::: warning A simple electronic signature
 The link driver proves intent and integrity; it is not an advanced or
 qualified signature (no signer certificate). Where the law or the other party

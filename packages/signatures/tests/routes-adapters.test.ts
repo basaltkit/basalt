@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { serve } from '@hono/node-server'
 import { createApp, type BasaltPlugin } from '@basaltkit/core'
+import { OneTimeCodes } from '@basaltkit/auth'
 import { FASTIFY, fastifyPlugin } from '@basaltkit/fastify'
 import { EXPRESS, expressPlugin } from '@basaltkit/express'
 import { HONO, honoPlugin } from '@basaltkit/hono'
@@ -32,12 +33,20 @@ const provider: SignatureDriver = {
   },
 }
 
-type Live = { base: string; app: Awaited<ReturnType<ReturnType<typeof createApp>['boot']>>; tokens: Record<string, string>; close: () => Promise<void> }
+type Live = {
+  base: string
+  app: Awaited<ReturnType<ReturnType<typeof createApp>['boot']>>
+  tokens: Record<string, string>
+  sent: Record<string, string>
+  close: () => Promise<void>
+}
 
 async function boot(kind: 'fastify' | 'express' | 'hono'): Promise<Live> {
   const tokens: Record<string, string> = {}
   const drivers = [linkDriver({ url: (token, { signer }) => ((tokens[signer.email] = token), `https://firm.example/sign/${token}`) }), provider]
-  const routes = [...signingRoutes(), ...signatureWebhookRoutes(drivers)]
+  const sent: Record<string, string> = {}
+  const otp = { codes: new OneTimeCodes(), channel: 'sms', send: async ({ signer, code }: { signer: { email: string }; code: string }) => void (sent[signer.email] = code) }
+  const routes = [...signingRoutes(), ...signingRoutes({ prefix: '/secure-sign', otp }), ...signatureWebhookRoutes(drivers)]
   const adapter: BasaltPlugin =
     kind === 'fastify' ? fastifyPlugin({ routes }) : kind === 'express' ? expressPlugin({ routes }) : honoPlugin({ routes })
   const app = await createApp({ plugins: [signaturesPlugin({ drivers, loadDocument: async () => pdf }), adapter] }).boot()
@@ -64,7 +73,7 @@ async function boot(kind: 'fastify' | 'express' | 'hono'): Promise<Live> {
     })
     close = () => new Promise<void>((resolve) => server.close(() => resolve()))
   }
-  return { base: `http://127.0.0.1:${port}`, app, tokens, close: close! }
+  return { base: `http://127.0.0.1:${port}`, app, tokens, sent, close: close! }
 }
 
 for (const kind of ['fastify', 'express', 'hono'] as const) {
@@ -107,6 +116,22 @@ for (const kind of ['fastify', 'express', 'hono'] as const) {
       const again = await fetch(`${live.base}/signatures/sign/${token}/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ typedName: 'x', consent: true }) })
       expect(again.status).toBe(409)
       expect((await fetch(`${live.base}/signatures/sign/${'x'.repeat(43)}`)).status).toBe(404)
+    })
+
+    it('with otp, signing needs the code sent to the signer', async () => {
+      const signatures = live.app.container.get(SIGNATURES)
+      const { request } = await signatures.request({ title: 'Procuração', document: pdf, signers: [{ name: 'B', email: 'b@acme.ao' }] })
+      const token = live.tokens['b@acme.ao']!
+      const post = (path: string, body: unknown) =>
+        fetch(`${live.base}/secure-sign/${token}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      expect(await (await fetch(`${live.base}/secure-sign/${token}`)).json()).toMatchObject({ codeRequired: true })
+      expect((await post('/sign', { typedName: 'B', consent: true })).status).toBe(400)
+      expect(await (await post('/code', {})).json()).toEqual({ sent: true })
+      const code = live.sent['b@acme.ao']!
+      const wrong = await post('/sign', { typedName: 'B', consent: true, code: code === '000000' ? '000001' : '000000' })
+      expect(((await wrong.json()) as { error: { code: string } }).error.code).toBe('SIGNATURE_CODE_INVALID')
+      expect(await (await post('/sign', { typedName: 'B', consent: true, code })).json()).toEqual({ status: 'signed' })
+      expect((await signatures.get(request.id))!.signers[0]!.evidence!.secondFactor).toEqual({ method: 'otp', channel: 'sms' })
     })
 
     it('verifies and applies a provider webhook', async () => {
