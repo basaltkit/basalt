@@ -3,25 +3,63 @@ import { route, type BasaltRoute } from '@basaltkit/http'
 import { z } from 'zod'
 import { AUTH } from './plugin.js'
 import { ACCOUNT_META, DEFAULT_AUTH_RATE_LIMIT } from './routes.js'
-import { OAuth, type OAuthOptions, type OAuthProvider, stripTrailingSlashes } from './oauth.js'
+import { OAuth, OAuthProviderConfigError, type OAuthOptions, type OAuthProvider, stripTrailingSlashes } from './oauth.js'
+import { PerTenant, type ProvidersSource } from './per-tenant.js'
 
+/** The OAuth service, when providers are a fixed list. With per-tenant providers use {@link OAUTH_SERVICES}. */
 export const OAUTH = createToken<OAuth>('auth.oauth')
 
-export interface OAuthPluginOptions extends Omit<OAuthOptions, never> {
-  providers: OAuthProvider[]
+/** The OAuth service for the current request's tenant — works for fixed and per-tenant providers alike. */
+export interface OAuthServices {
+  current(): Promise<OAuth>
+  /** Forget a tenant's cached providers (after its SSO settings changed), or every tenant's. */
+  invalidate(tenantId?: string): void
+}
+export const OAUTH_SERVICES = createToken<OAuthServices>('auth.oauth.services')
+
+export interface OAuthPluginOptions extends Omit<OAuthOptions, 'stateScope'> {
+  /**
+   * The providers: a list, or `({ tenantId }) => providers` for SSO configured
+   * per tenant (each firm's own Entra ID / Okta, read from your database). A
+   * per-tenant login's `state` is bound to its tenant.
+   */
+  providers: ProvidersSource<OAuthProvider>
+  /** How long a tenant's providers are reused, ms. Default 60 s. Only for per-tenant providers. */
+  providersTtlMs?: number
 }
 
 /**
- * Registers the {@link OAuth} service (token {@link OAUTH}). Pair it with
- * {@link oauthRoutes} and register both AFTER `authPlugin` — the service resolves
- * `AUTH` to log users in.
+ * Registers the {@link OAuth} service (tokens {@link OAUTH_SERVICES}, and
+ * {@link OAUTH} for a fixed list). Pair it with {@link oauthRoutes} and register
+ * both AFTER `authPlugin` — the service resolves `AUTH` to log users in.
  */
 export function oauthPlugin(options: OAuthPluginOptions) {
-  const { providers, ...oauthOptions } = options
+  const { providers, providersTtlMs, ...oauthOptions } = options
   return definePlugin({
     name: 'basalt:auth:oauth',
     register({ container }) {
-      container.singleton(OAUTH, (c) => new OAuth(c.get(AUTH), providers, oauthOptions))
+      if (typeof providers !== 'function') {
+        container.singleton(OAUTH, (c) => new OAuth(c.get(AUTH), providers, oauthOptions))
+        container.singleton(OAUTH_SERVICES, (c) => ({ current: async () => c.get(OAUTH), invalidate: () => {} }))
+        return
+      }
+      container.singleton(OAUTH, () => {
+        throw new OAuthProviderConfigError('providers are per tenant: use `await container.get(OAUTH_SERVICES).current()`')
+      })
+      container.singleton(OAUTH_SERVICES, (c) => {
+        // One replay memory for every tenant instance: a rebuilt instance still refuses a used state.
+        const consumedStates = new Map<string, number>()
+        return new PerTenant<OAuth>(
+          async (tenantId) =>
+            new OAuth(
+              c.get(AUTH),
+              await providers({ tenantId }),
+              { ...oauthOptions, stateScope: tenantId ?? '' },
+              { consumedStates },
+            ),
+          providersTtlMs !== undefined ? { ttlMs: providersTtlMs } : {},
+        )
+      })
     },
   })
 }
@@ -76,7 +114,7 @@ const readCookie = (header: unknown, name: string): string | undefined => {
  *  - `GET /auth/oauth/:provider/callback` → exchanges the code and logs in.
  */
 export function oauthRoutes(options: OAuthRoutesOptions): BasaltRoute[] {
-  const oauth = () => (ctx().container as Container).get(OAUTH)
+  const oauth = () => (ctx().container as Container).get(OAUTH_SERVICES).current()
   const base = stripTrailingSlashes(options.callbackBaseUrl)
   const redirectUri = (provider: string): string => `${base}/auth/oauth/${provider}/callback`
   const secure = options.bindingCookie?.secure ?? isProductionEnvironment()
@@ -94,7 +132,7 @@ export function oauthRoutes(options: OAuthRoutesOptions): BasaltRoute[] {
       meta: { ...ACCOUNT_META, ...limit },
       params: z.object({ provider: z.string() }),
       async handler({ params, reply }) {
-        const { url, binding } = oauth().authorize(params.provider, redirectUri(params.provider))
+        const { url, binding } = (await oauth()).authorize(params.provider, redirectUri(params.provider))
         return reply.code(302).header('set-cookie', cookie(binding, maxAge)).header('location', url).send()
       },
     }),
@@ -107,7 +145,7 @@ export function oauthRoutes(options: OAuthRoutesOptions): BasaltRoute[] {
       async handler({ params, query, request, reply }) {
         // Single-use: the binding cookie is cleared whatever the outcome.
         reply.header('set-cookie', cookie('', 0))
-        const { user, tokens } = await oauth().callback(params.provider, {
+        const { user, tokens } = await (await oauth()).callback(params.provider, {
           code: query.code,
           state: query.state,
           redirectUri: redirectUri(params.provider),

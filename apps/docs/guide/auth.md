@@ -593,6 +593,23 @@ authPlugin({
 `auth:method_refused` hook. A passkey login ends in your own `createSession()`
 call — check the policy there if passkeys are allowed.
 
+### One-time codes for non-users: `OneTimeCodes` {#one-time-codes}
+
+A signer, a guest or a client who is not a user can still prove they hold a
+phone or a mailbox. `OneTimeCodes` issues numeric codes and checks them — you
+deliver them (mailer, `smsChannel`):
+
+```ts
+const codes = new OneTimeCodes({ store, secret: env.OTP_SECRET }) // store: OneTimeCodeStore
+const code = await codes.issue(`portal:${client.id}`)             // replaces any outstanding code
+await codes.verify(`portal:${client.id}`, input)                  // true once
+```
+
+Only a keyed hash is stored; a code expires (`ttl`, default 10 min), works once
+(two right answers racing: one wins) and is burnt after `maxAttempts` wrong
+guesses (default 5). A shared `store` needs a shared `secret` — its `attempt()`
+must be atomic and its `delete()` must report whether a code was there.
+
 ## Guarding routes and reading the user
 
 `authPlugin` registers an **enricher** (reads `Authorization: Bearer <jwt>`, the
@@ -1180,6 +1197,46 @@ fails with `AUTH_SAML_RESPONSE_INVALID`. Pass a shared `cacheProvider` (Redis,
 your database). Opting out with `validateInResponseTo: 'never'` leaves only the
 per-replica `assertionReplayCache` as replay protection — pass a shared one.
 :::
+
+### SSO configured per tenant {#sso-per-tenant}
+
+In B2B SaaS each customer brings its own IdP: Acme's Entra ID, Globex's Okta.
+Give `providers` as a function and it is called for the current request's
+tenant (`ctx()` is available), then cached for `providersTtlMs` (default 60 s):
+
+```ts
+oauthPlugin({
+  secret: env.APP_SECRET,
+  providers: async ({ tenantId }) => {
+    const sso = tenantId ? await db.ssoSettings.findUnique({ where: { tenantId } }) : null
+    return sso ? [oidcProvider({ ...sso.oidc, clientSecret: decrypt(sso.secret), allowedEmailDomains: sso.domains })] : []
+  },
+})
+
+samlPlugin({
+  providers: async ({ tenantId }) => (tenantId ? await samlProvidersFor(tenantId) : []),
+})
+```
+
+- Each login's `state` is bound to the tenant it started on: a login started on
+  one tenant cannot be finished on another, even for a provider with the same
+  name. Consumed states, SAML request ids and consumed assertions are shared by
+  every tenant's instance, so a rebuilt one still refuses a replay.
+- After a tenant changes its SSO settings, call
+  `container.get(OAUTH_SERVICES).invalidate(tenantId)` (or `SAML_SERVICES`).
+  Your own code reaches the service with `await container.get(OAUTH_SERVICES).current()`;
+  `OAUTH` / `SAML_SSO` exist only for a fixed list.
+- Store discovery, do not repeat it: `discoverOidcConfig({ issuer, clientId, clientSecret })`
+  returns the checked endpoints and issuer — save them with the tenant's
+  settings and build the provider with `oidcProvider(stored)`. Add
+  `issuers: [...]` for an IdP that signs with more than one `iss` (an Entra ID
+  tenant's v1 and v2 tokens).
+- Pin each SAML IdP: `idpIssuer` (its entity id) refuses a response issued by
+  anyone else, and `audience` (default: your SP `issuer`) the assertion's
+  `AudienceRestriction`. `samlSpMetadata({ issuer, callbackUrl })` writes the SP
+  metadata before the customer's IdP — and its certificate — exist.
+- Keep `allowedEmailDomains` on every customer IdP: per tenant or not, it is what
+  stops one customer's IdP from asserting another customer's addresses.
 
 ## Password reset (end-to-end)
 

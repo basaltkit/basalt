@@ -20,6 +20,7 @@ import {
   openApiParitySuite,
   rateLimitWarningParitySuite,
   rawBodyParitySuite,
+  inboundWebhookParitySuite,
   crossCopyParitySuite,
   streamParitySuite,
   uploadParitySuite,
@@ -62,6 +63,7 @@ uploadParitySuite('express', driver)
 edgeRouteMetaParitySuite('express', driver)
 errorMappingParitySuite('express', driver)
 rawBodyParitySuite('express', driver)
+inboundWebhookParitySuite('express', driver)
 crossCopyParitySuite('express', driver)
 rateLimitKeyParitySuite('express', driver)
 trustProxyParitySuite('express', driver)

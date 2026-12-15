@@ -601,6 +601,24 @@ O `method` é `'password'` (`auth.login`), `'social'` (OAuth/OIDC, com o nome do
 `auth:method_refused`. Um login com passkey acaba na tua própria chamada a
 `createSession()` — verifica a política aí se permitires passkeys.
 
+### Códigos de uso único para quem não é utilizador: `OneTimeCodes` {#one-time-codes}
+
+Um signatário, um convidado ou um cliente que não é utilizador pode ainda assim
+provar que tem um telemóvel ou uma caixa de correio. O `OneTimeCodes` emite
+códigos numéricos e verifica-os — a entrega é tua (mailer, `smsChannel`):
+
+```ts
+const codes = new OneTimeCodes({ store, secret: env.OTP_SECRET }) // store: OneTimeCodeStore
+const code = await codes.issue(`portal:${client.id}`)             // substitui o código pendente
+await codes.verify(`portal:${client.id}`, input)                  // true uma vez
+```
+
+Só se guarda um hash com chave; um código expira (`ttl`, 10 min por defeito),
+funciona uma vez (duas respostas certas em corrida: só uma ganha) e é queimado
+após `maxAttempts` tentativas erradas (5 por defeito). Um `store` partilhado
+precisa de um `secret` partilhado — o `attempt()` dele tem de ser atómico e o
+`delete()` tem de dizer se havia código.
+
 ## Proteger rotas e ler o utilizador
 
 `authPlugin` regista um **enricher** (lê `Authorization: Bearer <jwt>`, o cookie
@@ -1193,6 +1211,49 @@ com `AUTH_SAML_RESPONSE_INVALID`. Passa um `cacheProvider` partilhado (Redis, a
 tua base de dados). Optar por sair com `validateInResponseTo: 'never'` deixa só a
 `assertionReplayCache` por réplica como proteção contra replay — passa uma partilhada.
 :::
+
+### SSO configurado por tenant {#sso-per-tenant}
+
+Num SaaS B2B cada cliente traz o seu IdP: o Entra ID da Acme, o Okta da Globex.
+Passa `providers` como função e ela é chamada para o tenant do pedido atual
+(com `ctx()` disponível), e o resultado fica em cache durante `providersTtlMs`
+(60 s por defeito):
+
+```ts
+oauthPlugin({
+  secret: env.APP_SECRET,
+  providers: async ({ tenantId }) => {
+    const sso = tenantId ? await db.ssoSettings.findUnique({ where: { tenantId } }) : null
+    return sso ? [oidcProvider({ ...sso.oidc, clientSecret: decrypt(sso.secret), allowedEmailDomains: sso.domains })] : []
+  },
+})
+
+samlPlugin({
+  providers: async ({ tenantId }) => (tenantId ? await samlProvidersFor(tenantId) : []),
+})
+```
+
+- O `state` de cada login fica ligado ao tenant onde começou: um login iniciado
+  num tenant não pode ser terminado noutro, mesmo com um provider do mesmo nome.
+  Os states consumidos, os ids de pedido SAML e as asserções consumidas são
+  partilhados por todas as instâncias de tenant, por isso uma instância
+  reconstruída continua a recusar uma repetição.
+- Depois de um tenant mudar as definições de SSO, chama
+  `container.get(OAUTH_SERVICES).invalidate(tenantId)` (ou `SAML_SERVICES`). O teu
+  código chega ao serviço com `await container.get(OAUTH_SERVICES).current()`; o
+  `OAUTH` / `SAML_SSO` só existem para uma lista fixa.
+- Guarda a descoberta, não a repitas: `discoverOidcConfig({ issuer, clientId, clientSecret })`
+  devolve os endpoints e o issuer já verificados — guarda-os com as definições
+  do tenant e constrói o provider com `oidcProvider(stored)`. Junta
+  `issuers: [...]` para um IdP que assina com mais de um `iss` (tokens v1 e v2
+  de um tenant Entra ID).
+- Fixa cada IdP SAML: o `idpIssuer` (o entity id dele) recusa uma resposta
+  emitida por outro, e o `audience` (por defeito o `issuer` do teu SP) o
+  `AudienceRestriction` da asserção. O `samlSpMetadata({ issuer, callbackUrl })`
+  escreve os metadados do SP antes de o IdP do cliente — e o certificado dele —
+  existirem.
+- Mantém `allowedEmailDomains` em cada IdP de cliente: por tenant ou não, é isso
+  que impede o IdP de um cliente de afirmar endereços de outro cliente.
 
 ## Reposição de password (ponta a ponta)
 

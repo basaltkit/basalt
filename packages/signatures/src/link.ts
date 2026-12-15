@@ -4,7 +4,7 @@ import { type Container, ctx } from '@basaltkit/core'
 import { type BasaltRoute, rawBody, route, stream, withRouteMeta, type RouteMetaDefaults } from '@basaltkit/http'
 import { z } from 'zod'
 import { hashSigningToken, SIGNATURES, type SignatureDriver, signersInTurn, type Signatures } from './signatures.js'
-import { SignatureError, type SignatureRequest, type Signer } from './types.js'
+import { SignatureClosedError, SignatureError, SignatureOutOfOrderError, type SignatureRequest, type Signer } from './types.js'
 
 /** Strip trailing slashes without a regex (a `/\/+$/` on caller input is a ReDoS shape). */
 function trimSlashes(path: string): string {
@@ -62,6 +62,34 @@ export interface SigningRoutesOptions {
    * Default: an English sentence; pass your own, in your users' language.
    */
   consent?: string
+  /**
+   * Require a one-time code before signing — sent to the signer by SMS or
+   * email, so a forwarded link alone cannot sign. Adds `POST :token/code`
+   * (sends a code) and makes `code` required on `POST :token/sign`. `codes` is
+   * `new OneTimeCodes(…)` from `@basaltkit/auth`, or any object with the same
+   * `issue` / `verify`.
+   */
+  otp?: SigningOtpOptions
+}
+
+export interface SigningCodeVerifier {
+  issue(subject: string): Promise<string>
+  verify(subject: string, code: string): Promise<boolean>
+}
+
+export interface SigningOtpOptions {
+  codes: SigningCodeVerifier
+  /** Delivers the code — `smsChannel`, the mailer… Never log it. */
+  send: (input: { request: SignatureRequest; signer: Signer; code: string }) => Promise<void>
+  /** Recorded in the evidence (`secondFactor.channel`), e.g. `'sms'`. */
+  channel?: string
+}
+
+/** The code needed to sign is missing or wrong (or expired, or used up). */
+export class SignatureCodeInvalidError extends SignatureError {
+  constructor() {
+    super('SIGNATURE_CODE_INVALID', 'The confirmation code is not valid.', 400)
+  }
 }
 
 export const DEFAULT_SIGNING_CONSENT =
@@ -97,6 +125,11 @@ const clientOf = (request: { ip?: string; headers: Record<string, string | strin
 export function signingRoutes(options: SigningRoutesOptions = {}): BasaltRoute[] {
   const prefix = trimSlashes(options.prefix ?? '/signatures/sign')
   const consent = options.consent ?? DEFAULT_SIGNING_CONSENT
+  const otp = options.otp
+  if (otp && (typeof otp.codes?.issue !== 'function' || typeof otp.codes.verify !== 'function' || typeof otp.send !== 'function')) {
+    throw new TypeError('signingRoutes: `otp` needs `codes` (issue/verify) and `send`')
+  }
+  const codeSubject = (request: SignatureRequest, signer: Signer) => `signature:${request.id}:${signer.id}`
   const routes: BasaltRoute[] = [
     route({
       method: 'GET',
@@ -104,7 +137,7 @@ export function signingRoutes(options: SigningRoutesOptions = {}): BasaltRoute[]
       params: tokenParams,
       handler: async ({ params }) => {
         const { request, signer } = await signatures().byToken(params.token)
-        return { ...view(request, signer, Date.now()), consent }
+        return { ...view(request, signer, Date.now()), consent, codeRequired: otp !== undefined }
       },
     }),
     route({
@@ -129,9 +162,21 @@ export function signingRoutes(options: SigningRoutesOptions = {}): BasaltRoute[]
       method: 'POST',
       url: `${prefix}/:token/sign`,
       params: tokenParams,
-      body: z.object({ typedName: z.string().min(1).max(200), consent: z.literal(true) }),
+      body: z.object({ typedName: z.string().min(1).max(200), consent: z.literal(true), code: z.string().max(20).optional() }),
       handler: async ({ params, body, request }) => {
-        const updated = await signatures().signWithToken(params.token, { typedName: body.typedName, consent, ...clientOf(request) })
+        const s = signatures()
+        if (otp) {
+          const { request: signatureRequest, signer } = await s.byToken(params.token)
+          if (body.code === undefined || !(await otp.codes.verify(codeSubject(signatureRequest, signer), body.code))) {
+            throw new SignatureCodeInvalidError()
+          }
+        }
+        const updated = await s.signWithToken(params.token, {
+          typedName: body.typedName,
+          consent,
+          ...clientOf(request),
+          ...(otp ? { secondFactor: { method: 'otp', ...(otp.channel !== undefined ? { channel: otp.channel } : {}) } } : {}),
+        })
         return { status: updated.status }
       },
     }),
@@ -149,6 +194,23 @@ export function signingRoutes(options: SigningRoutesOptions = {}): BasaltRoute[]
       },
     }),
   ]
+  if (otp) {
+    routes.push(
+      route({
+        method: 'POST',
+        url: `${prefix}/:token/code`,
+        params: tokenParams,
+        handler: async ({ params }) => {
+          const { request, signer } = await signatures().byToken(params.token)
+          if (request.status !== 'sent' || signer.status !== 'pending') throw new SignatureClosedError(request.status)
+          if (!signersInTurn(request).some((s) => s.id === signer.id)) throw new SignatureOutOfOrderError()
+          const code = await otp.codes.issue(codeSubject(request, signer))
+          await otp.send({ request, signer, code })
+          return { sent: true }
+        },
+      }),
+    )
+  }
   return withRouteMeta(routes, {
     responseHeaders: { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' },
     ...options.meta,

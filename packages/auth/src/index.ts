@@ -177,6 +177,9 @@ export {
   githubProvider,
   oidcProvider,
   discoverOidcProvider,
+  discoverOidcConfig,
+  type OidcConfig,
+  type OidcDiscoveryInput,
   stripTrailingSlashes,
   OAuthProviderUnknownError,
   OAuthStateInvalidError,
@@ -190,6 +193,8 @@ export {
   oauthPlugin,
   oauthRoutes,
   OAUTH,
+  OAUTH_SERVICES,
+  type OAuthServices,
   type OAuthPluginOptions,
   type OAuthRoutesOptions,
 } from './oauth-plugin.js'
@@ -230,3 +235,11 @@ export {
   type AuthenticationOptions,
 } from './webauthn.js'
 export { webauthnPlugin, WEBAUTHN, type WebAuthnPluginOptions } from './webauthn-plugin.js'
+export { PerTenant, type PerTenantOptions, type ProvidersSource } from './per-tenant.js'
+export {
+  OneTimeCodes,
+  MemoryOneTimeCodeStore,
+  type OneTimeCodeStore,
+  type OneTimeCodeRecord,
+  type OneTimeCodesOptions,
+} from './one-time-codes.js'

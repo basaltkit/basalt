@@ -17,6 +17,8 @@ export interface SignerEvidence {
   typedName?: string
   /** The consent text the signer accepted (link driver). */
   consent?: string
+  /** A second factor checked before signing — e.g. `{ method: 'otp', channel: 'sms' }` (link driver with `signingRoutes({ otp })`). */
+  secondFactor?: { method: string; channel?: string }
   /** Anything a provider reports (its own audit id, certificate serial, …). */
   provider?: Record<string, unknown>
 }

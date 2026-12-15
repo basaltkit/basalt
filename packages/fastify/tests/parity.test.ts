@@ -23,6 +23,7 @@ import {
   openApiParitySuite,
   rateLimitWarningParitySuite,
   rawBodyParitySuite,
+  inboundWebhookParitySuite,
   crossCopyParitySuite,
   streamParitySuite,
   uploadParitySuite,
@@ -58,6 +59,7 @@ uploadParitySuite('fastify', driver)
 edgeRouteMetaParitySuite('fastify', driver)
 errorMappingParitySuite('fastify', driver)
 rawBodyParitySuite('fastify', driver)
+inboundWebhookParitySuite('fastify', driver)
 crossCopyParitySuite('fastify', driver)
 rateLimitKeyParitySuite('fastify', driver)
 trustProxyParitySuite('fastify', driver)

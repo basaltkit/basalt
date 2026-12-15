@@ -1,10 +1,10 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { BasaltError, createToken, ctx, definePlugin, isProductionEnvironment, type Container } from '@basaltkit/core'
-import { AUTH, type Auth, type PublicUser, type TokenPair } from '@basaltkit/auth'
+import { AUTH, PerTenant, type Auth, type ProvidersSource, type PublicUser, type TokenPair } from '@basaltkit/auth'
 import { route, type BasaltRoute } from '@basaltkit/http'
 import { z } from 'zod'
-import { SAML } from '@node-saml/node-saml'
+import { generateServiceProviderMetadata, SAML } from '@node-saml/node-saml'
 
 export class SamlProviderUnknownError extends BasaltError {
   readonly status = 404
@@ -53,6 +53,17 @@ export interface SamlProvider {
   idpCert: string | string[]
   /** SP entity id (this app's issuer). */
   issuer: string
+  /**
+   * The IdP's entity id. When set, a response or assertion issued by anyone
+   * else is refused — pin it whenever several IdPs could share a certificate
+   * (one Entra ID per customer tenant). Default: not checked.
+   */
+  idpIssuer?: string
+  /**
+   * The audience the assertion must be restricted to. Default: {@link issuer}
+   * (node-saml checks the `AudienceRestriction` against it).
+   */
+  audience?: string
   /** ACS URL the IdP POSTs the SAMLResponse to. */
   callbackUrl: string
   /**
@@ -207,6 +218,8 @@ export function samlClientConfig(p: SamlProvider, options: SamlOptions = {}): Re
     entryPoint: p.entryPoint,
     issuer: p.issuer,
     idpCert: p.idpCert,
+    ...(p.idpIssuer !== undefined ? { idpIssuer: p.idpIssuer } : {}),
+    ...(p.audience !== undefined ? { audience: p.audience } : {}),
     // Require the IdP to sign assertions — never trust an unsigned response.
     wantAssertionsSigned: true,
     // The envelope signature on top (node-saml's default); opt-out for IdPs that sign only the assertion.
@@ -515,7 +528,7 @@ export class Saml {
 
   constructor(
     private readonly auth: Auth,
-    providers: SamlProvider[],
+    providers: readonly SamlProvider[],
     private readonly options: SamlOptions = {},
   ) {
     if (!options.createClient) {
@@ -662,23 +675,102 @@ export class Saml {
   }
 }
 
+/**
+ * SP metadata XML from the SP side alone — entity id and ACS URL — to hand to
+ * a customer's IdP admin BEFORE their IdP (and its certificate) is configured.
+ * Declares that assertions must be signed.
+ */
+export function samlSpMetadata(sp: { issuer: string; callbackUrl: string; identifierFormat?: string }): string {
+  if (typeof sp?.issuer !== 'string' || sp.issuer === '' || typeof sp.callbackUrl !== 'string' || sp.callbackUrl === '') {
+    throw new SamlProviderConfigError('samlSpMetadata needs `issuer` and `callbackUrl`')
+  }
+  return generateServiceProviderMetadata({
+    issuer: sp.issuer,
+    callbackUrl: sp.callbackUrl,
+    wantAssertionsSigned: true,
+    ...(sp.identifierFormat !== undefined ? { identifierFormat: sp.identifierFormat } : {}),
+  })
+}
+
+/** In-process request-id cache shared by every per-tenant {@link Saml} instance (entries expire after `ttlMs`). */
+class SharedRequestIdCache implements SamlCacheProvider {
+  private readonly items = new Map<string, { value: string; until: number }>()
+  constructor(private readonly ttlMs = 60 * 60_000) {}
+  private sweep(): void {
+    const now = Date.now()
+    for (const [k, v] of this.items) if (v.until <= now) this.items.delete(k)
+  }
+  async saveAsync(key: string, value: string): Promise<unknown> {
+    this.sweep()
+    if (this.items.has(key)) return null
+    this.items.set(key, { value, until: Date.now() + this.ttlMs })
+    return { value, createdAt: Date.now() }
+  }
+  async getAsync(key: string): Promise<string | null> {
+    this.sweep()
+    return this.items.get(key)?.value ?? null
+  }
+  async removeAsync(key: string | null): Promise<string | null> {
+    if (key === null) return null
+    const value = this.items.get(key)?.value ?? null
+    this.items.delete(key)
+    return value
+  }
+}
+
+/** The SAML service, when providers are a fixed list. With per-tenant providers use {@link SAML_SERVICES}. */
 export const SAML_SSO = createToken<Saml>('auth.saml')
 
+/** The SAML service for the current request's tenant — works for fixed and per-tenant providers alike. */
+export interface SamlServices {
+  current(): Promise<Saml>
+  /** Forget a tenant's cached providers (after its SSO settings changed), or every tenant's. */
+  invalidate(tenantId?: string): void
+}
+export const SAML_SERVICES = createToken<SamlServices>('auth.saml.services')
+
 export interface SamlPluginOptions extends SamlOptions {
-  providers: SamlProvider[]
+  /**
+   * The IdPs: a list, or `({ tenantId }) => providers` for SSO configured per
+   * tenant (each firm's own IdP, read from your database).
+   */
+  providers: ProvidersSource<SamlProvider>
+  /** How long a tenant's providers are reused, ms. Default 60 s. Only for per-tenant providers. */
+  providersTtlMs?: number
 }
 
 /**
- * Registers the {@link Saml} service (token {@link SAML_SSO}). Adapter-agnostic —
- * the Fastify, Express and Hono adapters all parse the
- * `application/x-www-form-urlencoded` ACS POST. Register it after `authPlugin`.
+ * Registers the {@link Saml} service (tokens {@link SAML_SERVICES}, and
+ * {@link SAML_SSO} for a fixed list). Adapter-agnostic — the Fastify, Express
+ * and Hono adapters all parse the `application/x-www-form-urlencoded` ACS POST.
+ * Register it after `authPlugin`.
  */
 export function samlPlugin(options: SamlPluginOptions) {
-  const { providers, ...rest } = options
+  const { providers, providersTtlMs, ...rest } = options
   return definePlugin({
     name: 'basalt:auth:saml',
     register({ container }) {
-      container.singleton(SAML_SSO, (c) => new Saml(c.get(AUTH), providers, rest))
+      if (typeof providers !== 'function') {
+        container.singleton(SAML_SSO, (c) => new Saml(c.get(AUTH), providers, rest))
+        container.singleton(SAML_SERVICES, (c) => ({ current: async () => c.get(SAML_SSO), invalidate: () => {} }))
+        return
+      }
+      container.singleton(SAML_SSO, () => {
+        throw new SamlProviderConfigError('providers are per tenant: use `await container.get(SAML_SERVICES).current()`')
+      })
+      container.singleton(SAML_SERVICES, (c) => {
+        // Shared by every tenant's instance, so a rebuilt one still knows the
+        // requests in flight and the assertions already consumed.
+        const shared: SamlOptions = {
+          ...rest,
+          cacheProvider: rest.cacheProvider ?? new SharedRequestIdCache(),
+          assertionReplayCache: rest.assertionReplayCache ?? new MemoryAssertionReplayCache(),
+        }
+        return new PerTenant<Saml>(
+          async (tenantId) => new Saml(c.get(AUTH), await providers({ tenantId }), shared),
+          providersTtlMs !== undefined ? { ttlMs: providersTtlMs } : {},
+        )
+      })
     },
   })
 }
@@ -733,7 +825,7 @@ const readCookie = (header: unknown, name: string): string | undefined => {
  *  - `GET  /auth/saml/:provider/metadata` → SP metadata XML.
  */
 export function samlRoutes(options: SamlRoutesOptions = {}): BasaltRoute[] {
-  const saml = () => (ctx().container as Container).get(SAML_SSO)
+  const saml = () => (ctx().container as Container).get(SAML_SERVICES).current()
   const secure = options.bindingCookie?.secure ?? isProductionEnvironment()
   const cookieName = secure ? '__Host-basalt_saml' : 'basalt_saml'
   const maxAge = options.bindingCookie?.maxAgeSeconds ?? 15 * 60
@@ -748,7 +840,7 @@ export function samlRoutes(options: SamlRoutesOptions = {}): BasaltRoute[] {
       params: z.object({ provider: z.string() }),
       query: z.object({ RelayState: z.string().max(MAX_RELAY_STATE).optional() }),
       async handler({ params, query, reply }) {
-        const service = saml()
+        const service = await saml()
         if (!service.bindsToBrowser) {
           const url = await service.loginUrl(params.provider, query.RelayState ?? '')
           return reply.code(302).header('location', url).send()
@@ -765,7 +857,7 @@ export function samlRoutes(options: SamlRoutesOptions = {}): BasaltRoute[] {
       params: z.object({ provider: z.string() }),
       body: z.object({ SAMLResponse: z.string(), RelayState: z.string().max(MAX_RELAY_STATE).optional() }),
       async handler({ params, body, request, reply }) {
-        const service = saml()
+        const service = await saml()
         // Single-use: the binding cookie is cleared whatever the outcome.
         if (service.bindsToBrowser) reply.header('set-cookie', cookie('', 0))
         const { user, tokens } = await service.consume(
@@ -789,7 +881,7 @@ export function samlRoutes(options: SamlRoutesOptions = {}): BasaltRoute[] {
       url: '/auth/saml/:provider/metadata',
       params: z.object({ provider: z.string() }),
       async handler({ params, reply }) {
-        return reply.code(200).header('content-type', 'application/xml').send(saml().metadata(params.provider))
+        return reply.code(200).header('content-type', 'application/xml').send((await saml()).metadata(params.provider))
       },
     }),
   ]

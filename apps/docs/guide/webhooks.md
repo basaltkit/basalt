@@ -975,6 +975,51 @@ To support [secret rotation](#rotating-a-signing-secret), persist
 ends a rotation. A store that drops them still works; its rotations are
 immediate cut-overs.
 
+## Receiving webhooks from providers {#inbound}
+
+Everything above is **outbound**. For a provider calling *you* — WhatsApp,
+Twilio, a payment gateway — `@basaltkit/http` has `inboundWebhookRoutes()`: the
+signature is checked on the exact bytes received before anything is parsed, the
+call is routed to its tenant, a retried call is skipped, and only then does your
+handler run. Fastify, Express and Hono alike.
+
+```ts
+import { inboundWebhookRoutes, metaSignature, twilioSignature } from '@basaltkit/http'
+
+const routes = [
+  ...inboundWebhookRoutes({
+    path: '/webhooks/whatsapp',
+    verify: metaSignature(env.META_APP_SECRET), // X-Hub-Signature-256
+    challenge: { verifyToken: env.META_VERIFY_TOKEN }, // GET ?hub.mode=subscribe&…
+    resolveTenant: (p) => numbers.tenantOf(p.entry?.[0]?.changes?.[0]?.value?.metadata?.phone_number_id),
+    runAs: (id, fn) => tenancy.run(id, fn), // the tenant's database
+    dedupe: { key: (p) => p.entry?.[0]?.changes?.[0]?.value?.messages?.[0]?.id },
+    handle: ({ payload }) => inbox.receive(payload),
+  }),
+  ...inboundWebhookRoutes({
+    path: '/webhooks/sms',
+    verify: twilioSignature(env.TWILIO_AUTH_TOKEN, { url: 'https://api.example.com/webhooks/sms' }),
+    resolveTenant: (p) => numbers.tenantOf(p.To),
+    handle: ({ payload }) => sms.receive(payload),
+  }),
+]
+```
+
+- **Verifiers** take the raw body: `metaSignature(appSecret)`, `twilioSignature(token, { url })`
+  (the public URL the provider was given — behind a proxy the server cannot know
+  it) and `hmacSignature({ secret, header, algorithm?, encoding?, prefix?, timestamp? })`
+  for everyone else; `timestamp: { header, toleranceSeconds }` adds a replay
+  window. Pass several secrets while rotating. A refusal is `401 WEBHOOK_SIGNATURE_INVALID`.
+- **Tenant**: the route is `tenant: false` — a provider calls one URL for every
+  tenant. `resolveTenant` reads the payload; the handler then runs as that tenant
+  (`runAs`, default: the request context with `tenant: { id }`).
+- **Retries**: with `dedupe`, a call whose key was seen in the last 24 h
+  (`ttlMs`) answers `{ received: true, duplicate: true }` without running the
+  handler. The default store is per process; share one (`consume(key, ttlMs)`)
+  across replicas.
+- The payload is JSON, or the form fields of a `application/x-www-form-urlencoded`
+  body; `parse` overrides it. Bodies are capped at 1 MiB (`maxBytes`).
+
 ## Options reference
 
 ### `webhooksPlugin(options)`
