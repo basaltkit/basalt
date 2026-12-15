@@ -1,0 +1,67 @@
+{
+  "name": "@basaltkit/scim",
+  "version": "0.0.0",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "description": "SCIM 2.0 provisioning for Basalt (RFC 7643/7644): /Users and /Groups routes an identity provider (Entra ID, Okta, Google) calls to create, update and deactivate the people of a tenant — filters, PATCH, paging and SCIM errors handled, your directory behind a small contract. Adapter-agnostic, zero runtime dependencies beyond the framework.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@basaltkit/core": "workspace:^",
+    "@basaltkit/http": "workspace:^"
+  },
+  "peerDependencies": {
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@basaltkit/auth": "workspace:^",
+    "@basaltkit/express": "workspace:^",
+    "@basaltkit/fastify": "workspace:^",
+    "@basaltkit/hono": "workspace:^",
+    "@basaltkit/tsconfig": "workspace:^",
+    "@hono/node-server": "^2.1.11",
+    "@types/express": "^5.0.0",
+    "@types/node": "^26.6.5",
+    "express": "^5.3.0",
+    "hono": "^4.13.21",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5",
+    "zod": "^4.6.7"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/basaltkit/basalt.git",
+    "directory": "packages/scim"
+  },
+  "homepage": "https://github.com/basaltkit/basalt/tree/main/packages/scim#readme",
+  "bugs": "https://github.com/basaltkit/basalt/issues",
+  "keywords": [
+    "basalt",
+    "typescript",
+    "saas",
+    "scim",
+    "provisioning",
+    "sso",
+    "okta",
+    "entra-id"
+  ]
+}
