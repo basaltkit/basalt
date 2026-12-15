@@ -151,7 +151,7 @@ const { rows, errors, warnings } = await readImport(orders, file)
 
 Headers match by name ignoring case/accents/whitespace; with a comma decimal `1.250,50` is 1250.5 but `12.5` is `AMBIGUOUS_DECIMAL` (never guessed); dates are calendar-validated. The RFC 4180 reader underneath is exported as `parseDelimited(input, { delimiter, quote, bom, maxRows, maxFieldLength })` → async iterator of `{ line, cells }` (throws `DelimitedParseError`).
 
-Let the user map columns with `inspectImport` and `readImport(def, file, { mapping })`, read Excel with `readXlsx` from `@basaltkit/exports-xlsx`, and write with `applyImport` — a dry run first, then an idempotent upsert per row with a per-line report. See the [exports guide](https://basaltkit.dev/guide/exports#let-the-user-map-the-columns).
+Let the user map columns with `inspectImport` and `readImport(def, file, { mapping })`, read Excel with `readXlsx` from `@basaltkit/exports-xlsx`, and write with `applyImport` — a dry run first, then an idempotent upsert per row with a per-line report. See the [exports guide](https://basaltkit-docs.pages.dev/guide/exports#let-the-user-map-the-columns).
 
 ## API reference
 
