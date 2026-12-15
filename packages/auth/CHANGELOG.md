@@ -1,5 +1,18 @@
 # @basaltkit/auth
 
+## 5.5.0
+
+### Minor Changes
+
+- b0226cd: `signInMethod` policy (LexFirma E14a): `createAuth({ signInMethod: (user, { method, provider }) => … })` is asked once at login, after the credentials checked out, whether this account may sign in this way — `password`, `social` (with the provider) or `saml`. A refusal is `403 AUTH_METHOD_NOT_ALLOWED` (`SignInMethodNotAllowedError`) and emits `auth:method_refused`, so a tenant that requires SSO can refuse passwords. `socialLogin` takes `via: { method, provider }`; the SAML plugin passes `{ method: 'saml' }`.
+- 0c88a29: One-time codes for non-users (LexFirma E14b). `@basaltkit/auth`: `new OneTimeCodes({ store?, secret?, ttl?, length?, maxAttempts? })` — `issue(subject)` / `verify(subject, code)`, keyed hash only, single-use (race-safe), expiring, burnt after `maxAttempts`; `MemoryOneTimeCodeStore` and the `OneTimeCodeStore` contract. `@basaltkit/signatures`: `signingRoutes({ otp: { codes, send, channel? } })` requires a code sent by `POST :token/code` before `POST :token/sign` (`400 SIGNATURE_CODE_INVALID`), records `secondFactor` in the evidence, and reports `codeRequired` on the signer's page.
+- 0c88a29: SSO configured per tenant (LexFirma E12). `oauthPlugin({ providers })` and `samlPlugin({ providers })` take a function `({ tenantId }) => providers`, called for the current request's tenant and cached (`providersTtlMs`, default 60 s; `invalidate(tenantId)`); the new `OAUTH_SERVICES` / `SAML_SERVICES` tokens give `await current()` for fixed and per-tenant providers alike, and the routes use them. A per-tenant OAuth `state` is bound to its tenant (`OAuthOptions.stateScope`), and consumed states, SAML request ids and consumed assertions are shared across tenant instances. `discoverOidcConfig()` returns the checked endpoints to store (`oidcProvider(stored)`), with extra accepted `issuers`. SAML providers take `idpIssuer` and `audience`; `samlSpMetadata({ issuer, callbackUrl })` writes SP metadata before the IdP exists. `PerTenant` is exported for other per-tenant services.
+
+### Patch Changes
+
+- Updated dependencies [0c88a29]
+  - @basaltkit/http@3.4.0
+
 ## 5.4.0
 
 ### Minor Changes
