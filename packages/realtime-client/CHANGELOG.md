@@ -1,5 +1,11 @@
 # @basaltkit/realtime-client
 
+## 1.1.0
+
+### Minor Changes
+
+- 2d9f690: SSE with headers. `createRealtimeClient({ transport: 'sse', headers })` sends headers with the stream — a `Bearer` token, or a function called on every reconnect for a refreshed one — by reading the stream over `fetch`, since the browser's `EventSource` cannot send any. `fetch` and `credentials` are accepted too, and the reader is exported as `fetchEventSource()`, an `EventSourceCtor`.
+
 ## 1.0.3
 
 ### Patch Changes

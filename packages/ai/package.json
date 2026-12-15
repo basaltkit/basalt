@@ -1,6 +1,6 @@
 {
   "name": "@basaltkit/ai",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "engines": {
     "node": ">=22.5.0"
   },
