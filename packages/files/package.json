@@ -1,6 +1,6 @@
 {
   "name": "@basaltkit/files",
-  "version": "6.4.0",
+  "version": "6.5.0",
   "engines": {
     "node": ">=22.5.0"
   },
