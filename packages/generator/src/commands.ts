@@ -20,6 +20,7 @@ import {
   type SqliteMigrationResult,
   type WriteOptions,
 } from './generate.js'
+import { addField, FIELD_TYPES, FieldSpecError, parseFieldSpec } from './field.js'
 import { moduleName, names } from './names.js'
 import { sqliteTable, TENANT_MODES, tenantMode, usesSqlite, type TenantMode } from './templates.js'
 
@@ -248,6 +249,70 @@ async function projectFacts(baseDir: string): Promise<ProjectFacts> {
  * argv parser already gives the negation its own value.
  */
 export function generatorCommands(defaults: GeneratorOptions = {}): CommandDefinition[] {
+  return [...makeCommands(defaults), fieldCommand()]
+}
+
+/** `make:field <Resource> <name>:<type>[?]` — see {@link addField}. */
+function fieldCommand(): CommandDefinition {
+  return defineCommand({
+    name: 'make:field',
+    description: 'Add a field to a generated resource (schemas, repository mapper, Prisma model)',
+    usage: '<Resource> <name>:<type>[?] [--module=<name>] [--dir=<project root>]',
+    flags: {
+      '--module=<name>': 'the module folder the resource lives in (src/modules/<name>/)',
+      '--dir=<path>': 'project root (default: the current directory)',
+    },
+    async handle({ args, flags, io }) {
+      const [resource, spec] = args
+      if (!resource || !spec) {
+        io.error(`Usage: basalt make:field <Resource> <name>:<type>[?] [--module=<name>] [--dir=<project root>]   types: ${FIELD_TYPES.join(', ')}; ? = optional`)
+        return 1
+      }
+      let module: string | undefined
+      if (flags['module'] !== undefined) {
+        if (typeof flags['module'] !== 'string' || flags['module'] === '') {
+          io.error('--module needs a name: --module=academic')
+          return 1
+        }
+        try {
+          module = moduleName(flags['module'])
+        } catch (error) {
+          io.error((error as Error).message)
+          return 1
+        }
+      }
+      try {
+        const field = parseFieldSpec(spec)
+        const result = await addField(resource, field, {
+          ...(typeof flags['dir'] === 'string' ? { baseDir: flags['dir'] } : {}),
+          ...(module ? { module } : {}),
+        })
+        if (result.manual.length > 0) {
+          io.error(`Nothing was changed: these files no longer look generated, so the field must be added by hand:`)
+          for (const line of result.manual) io.error(`  ${line}`)
+          return 1
+        }
+        io.log(`Added "${field.name}" (${field.type}${field.optional ? ', optional' : ''}) to ${names(resource, module).pascal}:`)
+        for (const edit of result.edited) io.log(`  ${edit.path} — ${edit.what}`)
+        if (result.prismaLine) io.log(`Add \`${result.prismaLine}\` to the ${names(resource, module).pascal} model in the schema that declares it (tenant schema or a multi-file schema).`)
+        if (result.prismaModel || result.prismaLine) {
+          io.log(`Then: prisma migrate dev --name add-${field.name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`)
+          if (!field.optional) io.log('  Required column: a table that already has rows needs a default (@default(…) in the model) or the field optional (<name>:<type>?).')
+        }
+        io.log('Routes, service and tests pick the field up through the schemas; add it to your seeds/fixtures and UI.')
+        return 0
+      } catch (error) {
+        if (error instanceof FieldSpecError) {
+          io.error(error.message)
+          return 1
+        }
+        throw error
+      }
+    },
+  })
+}
+
+function makeCommands(defaults: GeneratorOptions): CommandDefinition[] {
   return specs().map((spec) =>
     defineCommand({
       name: spec.command,
