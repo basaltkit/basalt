@@ -1,6 +1,6 @@
 import { deflateRawSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
-import { detectFormat, docxToText, extractText, rtfToText } from '../src/index.js'
+import { detectFormat, docxToText, extractText, odtToText, rtfToText } from '../src/index.js'
 
 /** A real one-page-per-entry PDF, Helvetica, with a correct xref table. */
 function pdf(pages: string[]): Buffer {
@@ -152,5 +152,20 @@ describe('converters', () => {
     expect(detectFormat('application/pdf; charset=binary')).toBe('pdf')
     expect(detectFormat('application/octet-stream', 'a.md')).toBe('text')
     expect(detectFormat('text/rtf')).toBe('rtf')
+  })
+})
+
+describe('converters on hostile input (linear, no tag stripping)', () => {
+  it('many unterminated tags finish quickly', () => {
+    const evil = '<w:t\t'.repeat(50_000)
+    const t0 = Date.now()
+    docxToText(evil)
+    odtToText(evil)
+    expect(Date.now() - t0).toBeLessThan(2000)
+  })
+
+  it('markup never comes out as text; escaped text stays escaped-decoded', () => {
+    expect(docxToText('<w:p><w:r><w:t>a &lt;b&gt;</w:t></w:r><w:r><w:t/></w:r></w:p>')).toBe('a <b>')
+    expect(odtToText('<office:body><text:p>x<script>y</script></text:p></office:body>')).toBe('xy\n')
   })
 })

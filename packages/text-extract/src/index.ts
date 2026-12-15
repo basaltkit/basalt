@@ -319,30 +319,65 @@ function unescapeXml(s: string): string {
   })
 }
 
+/**
+ * XML as tags and text, in one linear pass: a tag is `<…>` with no `<` or `>`
+ * inside, a stray `<` is text. No backtracking regex runs over file content,
+ * and the output is built from text tokens only — never by stripping tags.
+ */
+function* xmlTokens(xml: string): Generator<{ tag: string; close: boolean; attrs: string } | { text: string }> {
+  for (const m of xml.matchAll(/<[^<>]*>|<|[^<]+/g)) {
+    const token = m[0]
+    if (token.length > 1 && token.startsWith('<')) {
+      const close = token[1] === '/'
+      const name = /^<\/?([A-Za-z_][\w:.-]*)/.exec(token)
+      if (name) {
+        yield { tag: name[1]!, close, attrs: token.slice(name[0].length) }
+        continue
+      }
+      if (token.startsWith('<?') || token.startsWith('<!')) continue
+    }
+    yield { text: token }
+  }
+}
+
 /** `word/document.xml` → paragraphs, one per line. */
 export function docxToText(xml: string): string {
   const paragraphs: string[] = []
-  for (const p of xml.split(/<\/w:p>/)) {
-    let line = ''
-    for (const m of p.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:tab\b[^>]*\/>|<w:br\b[^>]*\/>/g)) {
-      if (m[1] !== undefined) line += unescapeXml(m[1])
-      else line += m[0].startsWith('<w:tab') ? '\t' : '\n'
+  let line = ''
+  let inText = false
+  for (const t of xmlTokens(xml)) {
+    if ('text' in t) {
+      if (inText) line += unescapeXml(t.text)
+      continue
     }
-    if (line.trim()) paragraphs.push(line)
+    if (t.tag === 'w:t') inText = !t.close && !t.attrs.trimEnd().endsWith('/')
+    else if (!t.close && t.tag === 'w:tab') line += '\t'
+    else if (!t.close && t.tag === 'w:br') line += '\n'
+    else if (t.close && t.tag === 'w:p') {
+      if (line.trim()) paragraphs.push(line)
+      line = ''
+    }
   }
+  if (line.trim()) paragraphs.push(line)
   return paragraphs.join('\n')
 }
 
 /** An ODT's `content.xml` → paragraphs and headings, one per line. */
 export function odtToText(xml: string): string {
-  const body = xml.slice(Math.max(0, xml.indexOf('<office:body')))
-  const text = body
-    .replace(/<text:tab\s*\/>/g, '\t')
-    .replace(/<text:line-break\s*\/>/g, '\n')
-    .replace(/<text:s(?:\s+text:c="(\d+)")?\s*\/>/g, (_m, n?: string) => ' '.repeat(Math.min(Number(n ?? 1), 100)))
-    .replace(/<\/text:(?:p|h)>/g, '\n')
-    .replace(/<[^>]+>/g, '')
-  return unescapeXml(text)
+  const at = xml.indexOf('<office:body')
+  let out = ''
+  for (const t of xmlTokens(at === -1 ? xml : xml.slice(at))) {
+    if ('text' in t) out += unescapeXml(t.text)
+    else if (t.close) {
+      if (t.tag === 'text:p' || t.tag === 'text:h') out += '\n'
+    } else if (t.tag === 'text:tab') out += '\t'
+    else if (t.tag === 'text:line-break') out += '\n'
+    else if (t.tag === 'text:s') {
+      const n = /text:c="(\d{1,3})"/.exec(t.attrs)?.[1]
+      out += ' '.repeat(Math.min(Number(n ?? 1), 100))
+    }
+  }
+  return out
 }
 
 const RTF_DESTINATIONS = new Set([
