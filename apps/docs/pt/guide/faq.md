@@ -121,3 +121,18 @@ export const reportsPlugin = definePlugin({
 
 Depois disso, resolve-o em qualquer lado com `ctx().container.get(REPORTS)` (num
 handler) ou `app.container.get(REPORTS)` (no arranque).
+
+## “No provider registered for token” — mas o plugin está registado
+
+Um token é um objeto, e a chave é a sua identidade: duas cópias do pacote que o
+cria fazem dois tokens com o mesmo nome. Acontece quando uma dependência puxa
+outro major de um pacote Basalt — o plugin regista o provider no token de uma
+cópia, e o código que o resolve importa a outra.
+
+O erro distingue os dois casos. Um plugin que falta mesmo diz
+`No provider registered for token "fastify". Register it …`. Uma cópia duplicada
+diz `… but a provider IS registered under ANOTHER token named "fastify". Two
+copies of the package that defines it are installed …`. Encontre-as com
+`pnpm why @basaltkit/fastify` (ou `npm ls`) e alinhe as versões para que fique
+só uma instalada. Os tokens não são indexados pelo nome de propósito: um registo
+por nome deixaria qualquer pacote resolver — ou substituir — o provider de outro.

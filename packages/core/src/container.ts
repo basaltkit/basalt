@@ -62,7 +62,7 @@ export class Container {
 
   get<T>(token: Token<T>): T {
     const binding = this.findBinding(token.key)
-    if (!binding) throw new UnknownTokenError(token.description)
+    if (!binding) throw new UnknownTokenError(token.description, this.hasNamesake(token))
 
     if (this.resolving.some((entry) => entry.key === token.key)) {
       throw new CircularDependencyError([
@@ -120,6 +120,22 @@ export class Container {
       if (frame.lifetime === 'singleton') return frame.description
     }
     return '(unknown)'
+  }
+
+  /**
+   * Error path only: whether another token with the same description is
+   * registered — the signature of a package installed twice (each copy's
+   * `createToken('fastify')` is its own symbol). Identity stays the key: a
+   * name-keyed registry would let any package resolve another's provider.
+   */
+  private hasNamesake(token: Token<unknown>): boolean {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    for (let c: Container | undefined = this; c; c = c.parent) {
+      for (const key of c.bindings.keys()) {
+        if (key !== token.key && key.description === token.description) return true
+      }
+    }
+    return false
   }
 
   private findBinding(key: symbol): Binding | undefined {
