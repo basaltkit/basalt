@@ -6,6 +6,7 @@ import type {
   MailboxFetchResult,
   MailboxFolder,
 } from './contract.js'
+import { MailboxAuthRequiredError } from './contract.js'
 
 /**
  * The part of an `imapflow` client this driver uses. `imapflow` satisfies it;
@@ -158,7 +159,15 @@ export function imapDriver(options: ImapDriverOptions): MailboxDriver {
         ...(options.tls ? { tls: options.tls } : {}),
         logger: options.logger ?? false,
       })
-      await next.connect()
+      try {
+        await next.connect()
+      } catch (cause) {
+        // imapflow marks a refused LOGIN / AUTHENTICATE: a reconnect is needed, not a retry.
+        if ((cause as { authenticationFailed?: unknown } | undefined)?.authenticationFailed === true) {
+          throw new MailboxAuthRequiredError('imap', { cause })
+        }
+        throw cause
+      }
       client = next
       return next
     })().finally(() => {
@@ -217,6 +226,7 @@ export function imapDriver(options: ImapDriverOptions): MailboxDriver {
           const base = {
             folder: input.folder,
             uid,
+            serverId: String(uid),
             id: `${input.folder}/${uidValidity}/${uid}`,
             size: m.size ?? source?.byteLength ?? 0,
             flags: [...(m.flags ?? [])],

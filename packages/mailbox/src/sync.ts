@@ -43,6 +43,12 @@ export interface SyncMailboxOptions {
   parse?: ParseInboundOptions
   /** Stop between messages when aborted (the cursor is left on the last handled one). */
   signal?: AbortSignal
+  /**
+   * Empty batches in a row that still report `more` before a folder is left
+   * for the next run — a Graph delta round can return empty pages while its
+   * cursor moves on. Default 20. A batch whose cursor did not move stops at once.
+   */
+  maxEmptyPages?: number
 }
 
 export interface FolderSyncResult {
@@ -110,6 +116,7 @@ export async function syncMailbox(options: SyncMailboxOptions): Promise<SyncMail
   const batchSize = positiveInt('batchSize', options.batchSize, 50)
   const maxPerRun = positiveInt('maxMessagesPerRun', options.maxMessagesPerRun, 500)
   const maxMessageBytes = positiveInt('maxMessageBytes', options.maxMessageBytes, DEFAULT_MAX_MESSAGE_BYTES)
+  const maxEmptyPages = positiveInt('maxEmptyPages', options.maxEmptyPages, 20)
   const { account, driver, store, signal } = options
   const parseOptions: ParseInboundOptions = { ...options.parse, maxRawBytes: options.parse?.maxRawBytes ?? maxMessageBytes }
 
@@ -120,6 +127,7 @@ export async function syncMailbox(options: SyncMailboxOptions): Promise<SyncMail
     const folderResult: FolderSyncResult = { folder, delivered: 0, skipped: 0, reset: false, more: false }
     result.folders.push(folderResult)
     let cursor = await store.get(account, folder)
+    let emptyPages = 0
 
     for (;;) {
       if (budget === 0 || signal?.aborted) {
@@ -160,15 +168,22 @@ export async function syncMailbox(options: SyncMailboxOptions): Promise<SyncMail
         folderResult.more = true
         break
       }
-      if (batch.cursor !== cursor) {
+      const moved = batch.cursor !== cursor
+      if (moved) {
         cursor = batch.cursor
         await store.set(account, folder, cursor)
       }
       if (!batch.more) break
       if (batch.entries.length === 0) {
-        // A driver that says "more" but returns nothing would loop forever.
-        folderResult.more = true
-        break
+        // An empty page that moved the cursor is progress (Graph delta); one
+        // that did not would loop forever, and a long run of them is bounded.
+        emptyPages++
+        if (!moved || emptyPages >= maxEmptyPages) {
+          folderResult.more = true
+          break
+        }
+      } else {
+        emptyPages = 0
       }
     }
 

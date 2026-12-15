@@ -7,6 +7,7 @@ export type {
   MailboxMessage,
   MailboxSkippedMessage,
 } from './contract.js'
+export { MailboxAuthRequiredError } from './contract.js'
 export { MemoryMailboxCursorStore, type MailboxCursorStore } from './store.js'
 export {
   syncMailbox,
