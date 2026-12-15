@@ -50,6 +50,15 @@ A tenant-bound key works only inside its tenant, so one firm's identity
 provider can never provision another. Change the guard with
 `scimRoutes({ meta })` (route meta defaults) and the mount point with `prefix`.
 
+A request with no key, or one that does not verify, is answered
+`401 AUTH_APIKEY_REQUIRED` with `WWW-Authenticate: Bearer`, as RFC 7644 asks (the
+routes declare `apiKey: 'required'`); a key without the scope gets 403.
+
+`meta.location` and the `Location` header are built from `X-Forwarded-Host` /
+`Host` plus `prefix`. Behind a proxy that adds a path (`/api`), give the public
+base: `scimRoutes({ baseUrl: 'https://api.example.com/api/scim/v2' })`, or a
+function of the request for tenants on their own domains.
+
 ## The directory
 
 ```ts

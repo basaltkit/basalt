@@ -319,7 +319,8 @@ const result = await readImport(clients, file, { mapping: { Contribuinte: 'nif',
 records that `readImport` and `inspectImport` take exactly like a CSV file.
 Numbers and dates stored as such in the sheet are read canonically, whatever
 the import's `locale` — a spreadsheet stores `1250.5`, not its display
-`1 250,50`. Zero dependencies, bounded against zip bombs.
+`1 250,50`. A cell formatted as a time (`h:mm`, `[h]:mm:ss`) reads as
+`HH:MM:SS`, not as a date. Zero dependencies, bounded against zip bombs.
 
 ```ts
 import { readXlsx } from '@basaltkit/exports-xlsx'

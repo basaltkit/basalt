@@ -12,8 +12,12 @@ export interface GraphDriverOptions {
    * A current access token with `Mail.Read` (delegated) or `Mail.Read`
    * application permission. Called before each request: refresh it there. Throw
    * `MailboxAuthRequiredError` when the refresh token is gone.
+   *
+   * After a 401 the driver asks once more with `{ forceRefresh: true }` — a
+   * token revoked or rotated early — and retries the request with it. Only a
+   * second refusal means the account must be reconnected.
    */
-  getAccessToken: () => Promise<string>
+  getAccessToken: (options?: { forceRefresh?: boolean }) => Promise<string>
   /** Whose mailbox: `me` (delegated, default) or a user id / UPN (application permission). */
   user?: string
   /** Default `https://graph.microsoft.com/v1.0` (a national cloud has its own). */
@@ -62,11 +66,13 @@ export function graphDriver(options: GraphDriverOptions): MailboxDriver {
 
   async function call(url: string, init: { headers?: Record<string, string> } = {}): Promise<Response> {
     if (new URL(url).origin !== origin) throw new TypeError('graphDriver: refusing a link outside the Graph host')
-    const token = await options.getAccessToken()
-    const res = await doFetch(url, {
-      headers: { authorization: `Bearer ${token}`, ...init.headers },
-      signal: AbortSignal.timeout(timeoutMs),
-    })
+    const send = async (token: string) =>
+      doFetch(url, { headers: { authorization: `Bearer ${token}`, ...init.headers }, signal: AbortSignal.timeout(timeoutMs) })
+    let res = await send(await options.getAccessToken())
+    if (res.status === 401) {
+      await res.body?.cancel()
+      res = await send(await options.getAccessToken({ forceRefresh: true }))
+    }
     if (res.status === 401 || res.status === 403) {
       await res.body?.cancel()
       throw new MailboxAuthRequiredError('graph', { cause: new Error(`Graph HTTP ${res.status}`) })
@@ -127,7 +133,8 @@ export function graphDriver(options: GraphDriverOptions): MailboxDriver {
   const startLink = (folder: string, since?: Date): string => {
     const params = new URLSearchParams({ $select: SELECT })
     if (since) params.set('$filter', `receivedDateTime ge ${since.toISOString()}`)
-    return `${base}/${who}/mailFolders/${encodeURIComponent(folder)}/messages/delta?${params.toString()}`
+    // OData wants spaces as %20; URLSearchParams writes them as '+'.
+    return `${base}/${who}/mailFolders/${encodeURIComponent(folder)}/messages/delta?${params.toString().replaceAll('+', '%20')}`
   }
 
   return {

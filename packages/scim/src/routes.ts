@@ -72,12 +72,20 @@ export interface ScimRoutesOptions {
   prefix?: string
   /**
    * Route meta, as defaults (a route's own keys win). Default
-   * `{ scopes: ['scim:provision'] }`: the identity provider calls
+   * `{ scopes: ['scim:provision'], apiKey: 'required' }`: the identity provider calls
    * with an API key (`apiKeysPlugin` from `@basaltkit/auth`) bound to the
    * tenant and holding the `scim:provision` scope — the bearer token you paste
-   * into its provisioning settings.
+   * into its provisioning settings. `apiKey: 'required'` answers a request
+   * without a valid key 401, as RFC 7644 §3.12 asks.
    */
   meta?: RouteMetaDefaults
+  /**
+   * The public base URL of the SCIM endpoint, for `meta.location` and the
+   * `Location` header — e.g. `https://api.example.com/api/scim/v2` behind a
+   * proxy that adds `/api`. A function gets the request (a tenant on its own
+   * domain). Default: built from `X-Forwarded-Host`/`Host` plus `prefix`.
+   */
+  baseUrl?: string | ((request: HttpRequest) => string)
 }
 
 const SCIM_CONTENT_TYPE = 'application/scim+json; charset=utf-8'
@@ -109,7 +117,7 @@ async function respond(reply: HttpReply, run: () => Promise<{ status: number; bo
   }
 }
 
-const baseUrl = (request: HttpRequest, prefix: string): string => {
+const requestBaseUrl = (request: HttpRequest, prefix: string): string => {
   const host = request.headers['x-forwarded-host'] ?? request.headers['host']
   const proto = String(request.headers['x-forwarded-proto'] ?? 'https').split(',')[0]!.trim()
   return host ? `${proto}://${String(host).split(',')[0]!.trim()}${prefix}` : prefix
@@ -229,6 +237,14 @@ const idParams = z.object({ id: z.string().min(1).max(MAX_ID) })
 export function scimRoutes(options: ScimRoutesOptions = {}): BasaltRoute[] {
   const prefix = trimSlashes(options.prefix ?? '/scim/v2')
   const body = z.unknown()
+  const configured = options.baseUrl
+  const baseUrl = (request: HttpRequest, path: string): string => {
+    if (configured === undefined) return requestBaseUrl(request, path)
+    const value = typeof configured === 'function' ? configured(request) : configured
+    let end = value.length
+    while (end > 0 && value[end - 1] === '/') end--
+    return value.slice(0, end)
+  }
 
   const routes: BasaltRoute[] = [
     route({
@@ -453,7 +469,7 @@ export function scimRoutes(options: ScimRoutesOptions = {}): BasaltRoute[] {
     }),
   ]
 
-  return withRouteMeta(routes, { scopes: ['scim:provision'], ...options.meta })
+  return withRouteMeta(routes, { scopes: ['scim:provision'], apiKey: 'required', ...options.meta })
 }
 
 const withTenant = (): { tenantId?: string } => {

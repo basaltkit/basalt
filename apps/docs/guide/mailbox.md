@@ -97,7 +97,9 @@ Folders are keyed by their Graph id, with the inbox and sent folder marked, so
 the default folder choice works unchanged. `message.serverId` is the Graph
 message id (`uid` is `0`), `\Seen` mirrors `isRead`. An expired delta (HTTP 410)
 re-reads the folder and reports `reset`. Only links on the Graph host are
-followed, so a tampered cursor cannot send the token elsewhere.
+followed, so a tampered cursor cannot send the token elsewhere. After a 401 the
+driver calls `getAccessToken({ forceRefresh: true })` once and retries; only a
+second refusal is `MailboxAuthRequiredError`.
 
 ### When the account must be reconnected {#auth-required}
 

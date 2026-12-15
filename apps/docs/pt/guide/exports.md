@@ -326,7 +326,8 @@ O `readXlsx` do `@basaltkit/exports-xlsx` transforma uma folha de um `.xlsx` em
 registos que o `readImport` e o `inspectImport` recebem tal como um CSV. Números
 e datas guardados como tal na folha são lidos de forma canónica, seja qual for o
 `locale` da importação — uma folha de cálculo guarda `1250.5`, não o que mostra,
-`1 250,50`. Sem dependências e com limites contra zip bombs.
+`1 250,50`. Uma célula com formato de hora (`h:mm`, `[h]:mm:ss`) lê-se como
+`HH:MM:SS`, não como data. Sem dependências e com limites contra zip bombs.
 
 ```ts
 import { readXlsx } from '@basaltkit/exports-xlsx'

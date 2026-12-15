@@ -2794,6 +2794,25 @@ export function inboundWebhookParitySuite(adapter: string, driver: ParityDriver)
       expect(bad.status).toBe(401)
     })
 
+    it('checks the challenge with a function: one token per tenant (LexFirma round 4)', async () => {
+      const hash = (t: string) => createHash('sha256').update(t).digest('hex')
+      const stored = new Set([hash('acme-token-0001'), hash('globex-token-02')])
+      send = await driver.boot(
+        inboundWebhookRoutes({
+          path: '/webhooks/meta',
+          verify: metaSignature(APP_SECRET),
+          challenge: { verifyToken: async (token) => stored.has(hash(token)) },
+          handle: () => undefined,
+        }),
+        [],
+      )
+      const ok = await send({ method: 'GET', url: '/webhooks/meta?hub.mode=subscribe&hub.verify_token=globex-token-02&hub.challenge=777' })
+      expect(ok.status).toBe(200)
+      expect(ok.bytes.toString()).toBe('777')
+      const bad = await send({ method: 'GET', url: '/webhooks/meta?hub.mode=subscribe&hub.verify_token=unknown-token&hub.challenge=777' })
+      expect(bad.status).toBe(401)
+    })
+
     it('verifies a Twilio form post', async () => {
       send = await driver.boot(routes, [])
       const form = 'To=%2B244900000001&From=%2B244911111111&Body=Ol%C3%A1'

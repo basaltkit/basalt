@@ -1047,6 +1047,9 @@ const routes = [
   (`ttlMs`) responde `{ received: true, duplicate: true }` sem correr o handler. O
   store por defeito é por processo; partilha um (`consume(key, ttlMs)`) entre
   réplicas.
+- **Desafio de subscrição**: o `challenge.verifyToken` é um token, ou uma função
+  `(token) => boolean` para um token por tenant — procura-o pelo hash, para a
+  comparação nunca depender dos caracteres do token.
 - O payload é JSON, ou os campos de um corpo `application/x-www-form-urlencoded`;
   o `parse` substitui isso. Os corpos têm limite de 1 MiB (`maxBytes`).
 

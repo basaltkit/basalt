@@ -1017,6 +1017,9 @@ const routes = [
   (`ttlMs`) answers `{ received: true, duplicate: true }` without running the
   handler. The default store is per process; share one (`consume(key, ttlMs)`)
   across replicas.
+- **Subscription challenge**: `challenge.verifyToken` is one token, or a
+  function `(token) => boolean` for one token per tenant — look it up by its
+  hash, so the comparison never depends on the token's characters.
 - The payload is JSON, or the form fields of a `application/x-www-form-urlencoded`
   body; `parse` overrides it. Bodies are capped at 1 MiB (`maxBytes`).
 

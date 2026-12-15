@@ -1246,7 +1246,15 @@ samlPlugin({
   devolve os endpoints e o issuer já verificados — guarda-os com as definições
   do tenant e constrói o provider com `oidcProvider(stored)`. Junta
   `issuers: [...]` para um IdP que assina com mais de um `iss` (tokens v1 e v2
-  de um tenant Entra ID).
+  de um tenant Entra ID). Para verificar um issuer antes de o cliente criar o
+  client, o `discoverOidcEndpoints({ issuer })` devolve só os endpoints e o
+  issuer.
+- MFA por escritório: `mfa: 'skip'` num fornecedor (`oidcProvider({ …, mfa: 'skip' })`,
+  `SamlProvider.mfa`) confia no segundo fator do próprio IdP, por cima do `mfa`
+  do plugin. Vê [MFA depois de um login SSO](#sso-mfa).
+- A cache é por tenant. O `providersKey: () => …` junta mais do pedido — o host,
+  para um escritório servido no seu próprio domínio (ACS e entity id próprios),
+  ou a versão das definições. O `invalidate(tenantId)` larga todas as variantes.
 - Fixa cada IdP SAML: o `idpIssuer` (o entity id dele) recusa uma resposta
   emitida por outro, e o `audience` (por defeito o `issuer` do teu SP) o
   `AudienceRestriction` da asserção. O `samlSpMetadata({ issuer, callbackUrl })`

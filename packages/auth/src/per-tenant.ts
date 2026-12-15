@@ -14,6 +14,12 @@ export interface PerTenantOptions {
   /** Most tenants kept at once (least recently used dropped). Default 1000. */
   max?: number
   now?: () => number
+  /**
+   * More of the request in the cache key, besides the tenant: the host (a firm
+   * served on its own domain gets its own ACS / entity id), or the version of
+   * its SSO settings. Read inside the request; `undefined` adds nothing.
+   */
+  key?: () => string | undefined
 }
 
 /**
@@ -26,6 +32,7 @@ export class PerTenant<T> {
   private readonly ttlMs: number
   private readonly max: number
   private readonly now: () => number
+  private readonly extraKey: (() => string | undefined) | undefined
 
   constructor(
     private readonly build: (tenantId: string | undefined) => Promise<T>,
@@ -34,16 +41,19 @@ export class PerTenant<T> {
     this.ttlMs = options.ttlMs ?? 60_000
     this.max = options.max ?? 1000
     this.now = options.now ?? Date.now
+    this.extraKey = options.key
   }
 
   /** The service for the current request's tenant. */
   current(): Promise<T> {
     const id = (tryCtx() as { tenant?: { id?: unknown } } | undefined)?.tenant?.id
-    return this.for(typeof id === 'string' && id !== '' ? id : undefined)
+    return this.for(typeof id === 'string' && id !== '' ? id : undefined, this.extraKey?.())
   }
 
-  for(tenantId: string | undefined): Promise<T> {
-    const key = tenantId === undefined ? '\u0000apex' : `t:${tenantId}`
+  /** The service for `tenantId` (and, with the `key` option, that extra key). */
+  for(tenantId: string | undefined, extra?: string): Promise<T> {
+    const base = tenantId === undefined ? '\u0000apex' : `t:${tenantId}`
+    const key = extra === undefined ? base : `${base}\u0000${extra}`
     const now = this.now()
     const hit = this.entries.get(key)
     if (hit && hit.until > now) {
@@ -69,7 +79,11 @@ export class PerTenant<T> {
 
   /** Drop a tenant's cached service (after its IdP settings changed), or every one. */
   invalidate(tenantId?: string): void {
-    if (tenantId === undefined) this.entries.clear()
-    else this.entries.delete(`t:${tenantId}`)
+    if (tenantId === undefined) {
+      this.entries.clear()
+      return
+    }
+    const base = `t:${tenantId}`
+    for (const key of [...this.entries.keys()]) if (key === base || key.startsWith(`${base}\u0000`)) this.entries.delete(key)
   }
 }

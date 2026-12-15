@@ -14,9 +14,9 @@ import { MemoryScimDirectory, SCIM_SCHEMAS, scimPlugin, scimRoutes } from '../sr
  */
 type Live = { base: string; keys: { full: string; narrow: string }; events: string[]; close: () => Promise<void> }
 
-async function boot(kind: 'fastify' | 'express' | 'hono'): Promise<Live> {
+async function boot(kind: 'fastify' | 'express' | 'hono', options: Parameters<typeof scimRoutes>[0] = {}): Promise<Live> {
   const events: string[] = []
-  const routes = scimRoutes()
+  const routes = scimRoutes(options)
   const adapter: BasaltPlugin =
     kind === 'fastify' ? fastifyPlugin({ routes }) : kind === 'express' ? expressPlugin({ routes }) : honoPlugin({ routes })
   const app = createApp({ plugins: [apiKeysPlugin(), scimPlugin({ directory: new MemoryScimDirectory(), maxResults: 2 }), adapter] })
@@ -74,9 +74,28 @@ for (const kind of ['fastify', 'express', 'hono'] as const) {
       return { status: response.status, type: response.headers.get('content-type') ?? '', location: response.headers.get('location'), json: text ? JSON.parse(text) : undefined }
     }
 
-    it('refuses a caller without the scim:provision scope', async () => {
-      expect((await call('GET', '/Users', undefined, null)).status).toBe(403)
+    it('answers 401 without a key and 403 without the scim:provision scope', async () => {
+      const anonymous = await fetch(`${live.base}/Users`)
+      expect(anonymous.status).toBe(401)
+      expect(anonymous.headers.get('www-authenticate')).toBe('Bearer')
+      expect(((await anonymous.json()) as { error: { code: string } }).error.code).toBe('AUTH_APIKEY_REQUIRED')
       expect((await call('GET', '/Users', undefined, live.keys.narrow)).status).toBe(403)
+    })
+
+    it('builds meta.location from the configured baseUrl (behind a proxy that adds /api)', async () => {
+      const proxied = await boot(kind, { baseUrl: 'https://api.example.com/api/scim/v2/' })
+      try {
+        const res = await fetch(`${proxied.base}/Users`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${proxied.keys.full}`, 'content-type': 'application/scim+json' },
+          body: JSON.stringify({ schemas: [SCIM_SCHEMAS.user], userName: 'rui@firm.ao' }),
+        })
+        const json = (await res.json()) as { id: string; meta: { location: string } }
+        expect(res.headers.get('location')).toBe(`https://api.example.com/api/scim/v2/Users/${json.id}`)
+        expect(json.meta.location).toBe(`https://api.example.com/api/scim/v2/Users/${json.id}`)
+      } finally {
+        await proxied.close()
+      }
     })
 
     it('runs the provisioning conversation', async () => {

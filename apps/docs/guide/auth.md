@@ -1230,7 +1230,15 @@ samlPlugin({
   returns the checked endpoints and issuer — save them with the tenant's
   settings and build the provider with `oidcProvider(stored)`. Add
   `issuers: [...]` for an IdP that signs with more than one `iss` (an Entra ID
-  tenant's v1 and v2 tokens).
+  tenant's v1 and v2 tokens). To check an issuer before the customer has
+  created the client, `discoverOidcEndpoints({ issuer })` returns only the
+  endpoints and issuer.
+- MFA per firm: `mfa: 'skip'` on a provider (`oidcProvider({ …, mfa: 'skip' })`,
+  `SamlProvider.mfa`) trusts that IdP's own second factor, over the plugin's
+  `mfa`. See [MFA after an SSO login](#sso-mfa).
+- The cache is keyed by tenant. `providersKey: () => …` adds more of the request
+  — the host, for a firm served on its own domain (its own ACS and entity id),
+  or the version of its settings. `invalidate(tenantId)` drops every variant.
 - Pin each SAML IdP: `idpIssuer` (its entity id) refuses a response issued by
   anyone else, and `audience` (default: your SP `issuer`) the assertion's
   `AudienceRestriction`. `samlSpMetadata({ issuer, callbackUrl })` writes the SP

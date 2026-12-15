@@ -748,6 +748,8 @@ export interface SamlPluginOptions extends SamlOptions {
   providers: ProvidersSource<SamlProvider>
   /** How long a tenant's providers are reused, ms. Default 60 s. Only for per-tenant providers. */
   providersTtlMs?: number
+  /** More of the request in the per-tenant cache key — the host (a firm on its own domain), a settings version. */
+  providersKey?: () => string | undefined
 }
 
 /**
@@ -757,7 +759,7 @@ export interface SamlPluginOptions extends SamlOptions {
  * Register it after `authPlugin`.
  */
 export function samlPlugin(options: SamlPluginOptions) {
-  const { providers, providersTtlMs, ...rest } = options
+  const { providers, providersTtlMs, providersKey, ...rest } = options
   return definePlugin({
     name: 'basalt:auth:saml',
     register({ container }) {
@@ -779,7 +781,7 @@ export function samlPlugin(options: SamlPluginOptions) {
         }
         return new PerTenant<Saml>(
           async (tenantId) => new Saml(c.get(AUTH), await providers({ tenantId }), shared),
-          providersTtlMs !== undefined ? { ttlMs: providersTtlMs } : {},
+          { ...(providersTtlMs !== undefined ? { ttlMs: providersTtlMs } : {}), ...(providersKey ? { key: providersKey } : {}) },
         )
       })
     },
