@@ -3,6 +3,7 @@ import { BasaltError, ctx, type Container } from '@basaltkit/core'
 import type { TokenPair } from './auth.js'
 import type { PublicUser } from './stores.js'
 import { AUTH } from './plugin.js'
+import { stripTrailingSlashes } from './oauth.js'
 
 /**
  * How a federated login (OAuth, SAML) reaches the page it redirects to:
@@ -55,7 +56,7 @@ export async function resolveCallbackBase(base: CallbackBase, headers: Record<st
     resolved = await base({ host, tenantId: typeof tenantId === 'string' ? tenantId : undefined })
   }
   if (typeof resolved !== 'string' || !/^https?:\/\/[^/]/i.test(resolved)) throw new CallbackHostRefusedError()
-  return resolved.replace(/\/+$/, '')
+  return stripTrailingSlashes(resolved)
 }
 
 /**
