@@ -400,6 +400,13 @@ migration (`basalt prisma:sync`, then `prisma migrate dev`); SQLite adds them in
 stores the client `ip` and `userAgent`. The IP is PII: with
 `createPiiMinimizingRedactor({ key })` it is stored as a pseudonym.
 
+**A domain word that looks like a secret.** The default redactor masks keys made
+of words such as `auth`, `mfa`, `otp` or `token` — so `mfaWaived` is stored as
+`[redacted]`. Keep the keys you have checked readable with
+`auditPlugin({ redact: createAuditRedactor({ allowKeys: ['mfaWaived'] }) })` (or a
+predicate); every other secret-looking key is still masked.
+`createPiiMinimizingRedactor({ key, allowKeys })` takes the same option.
+
 SQLite migrates the new columns automatically; for Prisma, add them to the model
 and migrate first (the [`@basaltkit/audit-prisma` README](https://github.com/basaltkit/basalt/tree/main/packages/audit-prisma#upgrading-from-11)
 has the SQL). Then make the database enforce append-only too:

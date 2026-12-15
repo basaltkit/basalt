@@ -621,6 +621,7 @@ eles. `totalSize` é o caminho quente da quota, por isso indexa `(tenantId)`. V�
 | `maxTotalBytes` | `number` | ilimitado | Quota embutida por tenant, verificada contra `store.totalSize()` antes de cada upload. Os uploads com quota de um tenant correm um de cada vez no processo, e o total é reverificado depois da inserção (um excesso causado por outra instância é revertido) |
 | `checkQuota` | `(tenantId, size) => void \| Promise<void>` | — | Quota personalizada — lança para rejeitar. Liga-a a uma feature de plano em `@basaltkit/subscriptions`. Corre *depois* de `maxTotalBytes` |
 | `requireScan` | `boolean` | `false` | Quarentena: `download`/`temporaryUrl` lançam `423 FILE_NOT_SCANNED` até `markScanned` reportar o ficheiro limpo, `403 FILE_INFECTED` depois de uma análise falhada. Vê [Quarentena até à análise](#quarentena-ate-a-analise-requirescan) |
+| `verifyDownloads` | `boolean` | `false` | Calcula o hash de cada download e compara-o com o SHA-256 registado no upload. Uma diferença lança `500 FILE_INTEGRITY_FAILED` (`download`) ou parte a stream no fim (`downloadStream`, e portanto a rota) — nunca um ficheiro errado em silêncio — e emite `file:integrity-failed`. Por chamada: `{ verify }` |
 
 O serviço `Files` aceita as mesmas opções mais `hooks` (o `HookBus`, injetado
 pelo plugin) e `now` (um relógio injetável para testes); constrói-o diretamente
@@ -663,8 +664,9 @@ a disposição `attachment`.
 | `upload(content, input)` | O pipeline. `content` é um `Buffer`/`Uint8Array`, um `Readable` do Node, um `AsyncIterable<Uint8Array>` ou um `ReadableStream` web; `input` é `{ name, contentType, tenantId?, uploadedBy?, metadata?, contentLength? }`. Um stream vai diretamente para o backend quando o driver suporta `putStream`; `contentLength` é o tamanho declarado pelo cliente (uma pista — o real é sempre medido) |
 | `get(id, tenantId?)` | `FileRecord \| null` — não lança se não encontrar |
 | `list(tenantId?)` | Todos os registos do tenant |
-| `download(id, tenantId?, { bypassQuarantine? })` | `{ record, content }`; lança `FileNotFoundError`, e com `requireScan` `FileNotScannedError` / `FileInfectedError` salvo `bypassQuarantine` (só para o scanner) |
-| `downloadStream(id, tenantId?, { bypassQuarantine? })` | `{ record, stream }` — o mesmo contrato do `download`, quarentena incluída, sem buffer. Quem chama tem de consumir ou fazer `destroy()` da stream; precisa de um driver com `getStream` |
+| `download(id, tenantId?, { bypassQuarantine?, verify? })` | `{ record, content }`; lança `FileNotFoundError`, e com `requireScan` `FileNotScannedError` / `FileInfectedError` salvo `bypassQuarantine` (só para o scanner). Com `verify` (ou `verifyDownloads`), `FileIntegrityError` quando os bytes já não correspondem ao SHA-256 do upload |
+| `verify(id, tenantId?)` | `{ status: 'ok' \| 'mismatch' \| 'unverifiable', expected, actual? }` — relê (em stream quando possível) e compara com o SHA-256 registado, para uma verificação de integridade agendada; emite `file:integrity-failed` numa diferença |
+| `downloadStream(id, tenantId?, { bypassQuarantine?, verify? })` | `{ record, stream }` — o mesmo contrato do `download`, quarentena incluída, sem buffer. Quem chama tem de consumir ou fazer `destroy()` da stream; precisa de um driver com `getStream` |
 | `canStreamDownloads()` | `true` quando o driver do disco implementa `getStream` (local, S3, Azure, GCS) — segue o caminho em stream onde existe, e usa buffer onde não existe |
 | `temporaryUrl(id, expiresIn, tenantId?, { disposition? })` | URL assinado; `attachment` por predefinição. Sujeito a `requireScan` como o `download` |
 | `delete(id, tenantId?)` | Remove objeto + registo, emite `file:deleted`; idempotente |
@@ -721,6 +723,7 @@ a disposição `attachment`.
 | `file:uploaded` | `{ file }` — despacha aqui o job de análise/miniatura |
 | `file:deleted` | `{ tenantId, id }` |
 | `file:scanned` | `{ file }` — emitido por `markScanned` |
+| `file:integrity-failed` | `{ file, actual }` — um download verificado ou o `verify()` leu bytes que não correspondem ao SHA-256 do upload |
 
 ## Ver também
 

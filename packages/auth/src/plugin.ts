@@ -43,6 +43,8 @@ declare module '@basaltkit/core' {
     'auth:register_refused': { email: string; tenantId?: string; source: 'register' | 'social' }
     'auth:login': { user: PublicUser }
     'auth:login_failed': { email: string }
+    /** The credentials were right but the `signInMethod` policy refused this way of signing in. */
+    'auth:method_refused': { userId: string; method: 'password' | 'social' | 'saml'; provider?: string }
     'auth:logout': { user: PublicUser }
     /** Email verification requested — the app emails the token as a link. */
     'auth:verify_requested': { user: PublicUser; token: string }

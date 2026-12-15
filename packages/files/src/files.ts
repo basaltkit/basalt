@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { Readable } from 'node:stream'
+import { Transform, type Readable } from 'node:stream'
 import { BasaltError, runWithContext, tryCtx, type DurationInput, type HookBus } from '@basaltkit/core'
 import { StorageContentLengthInvalidError, StorageContentLengthMismatchError, type Disk } from '@basaltkit/storage'
 import {
@@ -81,6 +81,30 @@ export class StorageQuotaExceededError extends BasaltError {
     super('FILE_QUOTA_EXCEEDED', 'Storage quota exceeded for this tenant.')
   }
 }
+
+/**
+ * The bytes read back do not hash to the checksum recorded at upload: the
+ * stored object was altered or corrupted. Never served as if it were the file.
+ */
+export class FileIntegrityError extends BasaltError {
+  readonly status = 500
+  constructor(
+    readonly fileId: string,
+    readonly expected: string,
+    readonly actual: string,
+  ) {
+    super('FILE_INTEGRITY_FAILED', 'The stored file does not match its checksum.')
+  }
+}
+
+/** What {@link Files.verify} found. `unverifiable`: the record has no SHA-256 to compare (an import from elsewhere). */
+export interface FileVerification {
+  status: 'ok' | 'mismatch' | 'unverifiable'
+  expected: string
+  actual?: string
+}
+
+const SHA256_HEX = /^[0-9a-f]{64}$/
 
 export class FileNotFoundError extends BasaltError {
   readonly status = 404
@@ -165,6 +189,14 @@ export interface FilesOptions {
    * Default `false` — scan results are recorded but do not gate access.
    */
   requireScan?: boolean
+  /**
+   * Hash every download and compare it with the SHA-256 recorded at upload.
+   * A mismatch throws {@link FileIntegrityError} (buffered `download`) or
+   * errors the stream at its end (`downloadStream` — the client sees a broken
+   * transfer, never a silently wrong file), and emits `file:integrity-failed`.
+   * Per call: `download(id, tenant, { verify })`. Default `false`.
+   */
+  verifyDownloads?: boolean
   now?: () => number
 }
 
@@ -300,6 +332,7 @@ export class Files {
   private readonly maxTotalBytes: number | undefined
   private readonly checkQuota: FilesOptions['checkQuota']
   private readonly requireScan: boolean
+  private readonly verifyDownloads: boolean
   private readonly now: () => number
   /** Per-scope tail of the upload chain — see {@link Files.serialized}. */
   private readonly quotaQueues = new Map<string, Promise<unknown>>()
@@ -323,6 +356,7 @@ export class Files {
     this.maxTotalBytes = options.maxTotalBytes
     this.checkQuota = options.checkQuota
     this.requireScan = options.requireScan === true
+    this.verifyDownloads = options.verifyDownloads === true
     this.now = options.now ?? Date.now
   }
 
@@ -623,14 +657,46 @@ export class Files {
   async download(
     id: string,
     tenantId?: string,
-    options: { bypassQuarantine?: boolean } = {},
+    options: { bypassQuarantine?: boolean; verify?: boolean } = {},
   ): Promise<{ record: FileRecord; content: Buffer }> {
     const resolved = this.tenant(tenantId)
     const record = await this.store.find(resolved ?? SINGLE_TENANT_SCOPE, id)
     if (!record) throw new FileNotFoundError()
     if (options.bypassQuarantine !== true) this.assertServable(record)
     const content = await this.inTenant(resolved, () => this.disk.get(record.path))
+    if ((options.verify ?? this.verifyDownloads) && SHA256_HEX.test(record.checksum)) {
+      const actual = createHash('sha256').update(content).digest('hex')
+      if (actual !== record.checksum) throw await this.integrityFailed(record, actual)
+    }
     return { record, content }
+  }
+
+  /**
+   * Re-reads a stored file and compares it with its recorded SHA-256 — for a
+   * periodic integrity sweep. Ignores quarantine (it only hashes), streams
+   * when the disk can, and emits `file:integrity-failed` on a mismatch.
+   */
+  async verify(id: string, tenantId?: string): Promise<FileVerification> {
+    const resolved = this.tenant(tenantId)
+    const record = await this.store.find(resolved ?? SINGLE_TENANT_SCOPE, id)
+    if (!record) throw new FileNotFoundError()
+    if (!SHA256_HEX.test(record.checksum)) return { status: 'unverifiable', expected: record.checksum }
+    const hash = createHash('sha256')
+    if (this.canStreamDownloads()) {
+      const source = await this.inTenant(resolved, () => this.disk.getStream(record.path))
+      for await (const chunk of source) hash.update(chunk as Buffer)
+    } else {
+      hash.update(await this.inTenant(resolved, () => this.disk.get(record.path)))
+    }
+    const actual = hash.digest('hex')
+    if (actual === record.checksum) return { status: 'ok', expected: record.checksum, actual }
+    await this.integrityFailed(record, actual)
+    return { status: 'mismatch', expected: record.checksum, actual }
+  }
+
+  private async integrityFailed(record: FileRecord, actual: string): Promise<FileIntegrityError> {
+    await this.hooks?.emit('file:integrity-failed', { file: record, actual })
+    return new FileIntegrityError(record.id, record.checksum, actual)
   }
 
   /**
@@ -661,14 +727,33 @@ export class Files {
   async downloadStream(
     id: string,
     tenantId?: string,
-    options: { bypassQuarantine?: boolean } = {},
+    options: { bypassQuarantine?: boolean; verify?: boolean } = {},
   ): Promise<{ record: FileRecord; stream: Readable }> {
     const resolved = this.tenant(tenantId)
     const record = await this.store.find(resolved ?? SINGLE_TENANT_SCOPE, id)
     if (!record) throw new FileNotFoundError()
     if (options.bypassQuarantine !== true) this.assertServable(record)
-    const stream = await this.inTenant(resolved, () => this.disk.getStream(record.path))
-    return { record, stream }
+    const source = await this.inTenant(resolved, () => this.disk.getStream(record.path))
+    if (!(options.verify ?? this.verifyDownloads) || !SHA256_HEX.test(record.checksum)) return { record, stream: source }
+    // Hash as the bytes pass; the last callback fails the stream on a
+    // mismatch, so the transfer breaks instead of completing with a wrong file.
+    const hash = createHash('sha256')
+    const checked = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        hash.update(chunk)
+        callback(null, chunk)
+      },
+      flush: (callback) => {
+        const actual = hash.digest('hex')
+        if (actual === record.checksum) return callback()
+        this.integrityFailed(record, actual).then(callback, callback)
+      },
+    })
+    source.on('error', (error) => checked.destroy(error))
+    checked.on('close', () => {
+      if (!source.destroyed) source.destroy()
+    })
+    return { record, stream: source.pipe(checked) }
   }
 
   /**

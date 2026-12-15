@@ -601,6 +601,7 @@ them. `totalSize` is the quota's hot path, so index `(tenantId)`. See
 | `maxTotalBytes` | `number` | unlimited | Built-in per-tenant quota, checked against `store.totalSize()` before each upload. Quota-checked uploads of one tenant run one at a time in the process, and the total is re-checked after the insert (an overrun made by another instance is rolled back) |
 | `checkQuota` | `(tenantId, size) => void \| Promise<void>` | — | Custom quota — throw to reject. Wire it to a plan feature in `@basaltkit/subscriptions`. Runs *after* `maxTotalBytes` |
 | `requireScan` | `boolean` | `false` | Quarantine: `download`/`temporaryUrl` throw `423 FILE_NOT_SCANNED` until `markScanned` reports the file clean, `403 FILE_INFECTED` after a failed scan. See [Quarantine until scanned](#quarantine-until-scanned-requirescan) |
+| `verifyDownloads` | `boolean` | `false` | Hash every download and compare it with the SHA-256 recorded at upload. A mismatch throws `500 FILE_INTEGRITY_FAILED` (`download`) or breaks the stream at its end (`downloadStream`, so the route) — never a silently wrong file — and emits `file:integrity-failed`. Per call: `{ verify }` |
 
 The `Files` service takes the same options plus `hooks` (the `HookBus`, injected
 by the plugin) and `now` (an injectable clock for tests); construct it directly
@@ -644,8 +645,9 @@ the `attachment` disposition.
 | `upload(content, input)` | The pipeline. `content` is a `Buffer`/`Uint8Array`, a Node `Readable`, an `AsyncIterable<Uint8Array>` or a web `ReadableStream`; `input` is `{ name, contentType, tenantId?, uploadedBy?, metadata?, contentLength? }`. A stream goes straight to the backend when the driver supports `putStream`; `contentLength` is the client's declared size (a hint — the real one is always measured) |
 | `get(id, tenantId?)` | `FileRecord \| null` — no throw for a miss |
 | `list(tenantId?)` | Every record for the tenant |
-| `download(id, tenantId?, { bypassQuarantine? })` | `{ record, content }`; throws `FileNotFoundError`, and with `requireScan` `FileNotScannedError` / `FileInfectedError` unless `bypassQuarantine` (for the scanner only) |
-| `downloadStream(id, tenantId?, { bypassQuarantine? })` | `{ record, stream }` — the same contract as `download`, quarantine included, without buffering. The caller must consume or `destroy()` the stream; needs a driver with `getStream` |
+| `download(id, tenantId?, { bypassQuarantine?, verify? })` | `{ record, content }`; throws `FileNotFoundError`, and with `requireScan` `FileNotScannedError` / `FileInfectedError` unless `bypassQuarantine` (for the scanner only). With `verify` (or `verifyDownloads`), `FileIntegrityError` when the bytes no longer match the upload's SHA-256 |
+| `verify(id, tenantId?)` | `{ status: 'ok' \| 'mismatch' \| 'unverifiable', expected, actual? }` — re-reads (streamed where possible) and compares with the recorded SHA-256, for a scheduled integrity sweep; emits `file:integrity-failed` on a mismatch |
+| `downloadStream(id, tenantId?, { bypassQuarantine?, verify? })` | `{ record, stream }` — the same contract as `download`, quarantine included, without buffering. The caller must consume or `destroy()` the stream; needs a driver with `getStream` |
 | `canStreamDownloads()` | `true` when the disk's driver implements `getStream` (local, S3, Azure, GCS) — take the streaming path where it exists, buffer where it does not |
 | `temporaryUrl(id, expiresIn, tenantId?, { disposition? })` | Signed URL; `attachment` by default. Gated by `requireScan` like `download` |
 | `delete(id, tenantId?)` | Removes object + record, emits `file:deleted`; idempotent |
@@ -700,6 +702,7 @@ the `attachment` disposition.
 | `file:uploaded` | `{ file }` — dispatch the scan/thumbnail job here |
 | `file:deleted` | `{ tenantId, id }` |
 | `file:scanned` | `{ file }` — emitted by `markScanned` |
+| `file:integrity-failed` | `{ file, actual }` — a verified download or `verify()` read bytes that do not match the upload's SHA-256 |
 
 ## See also
 

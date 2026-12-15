@@ -559,13 +559,13 @@ job) ficam com o tenant do `tenancy.run` à volta.
 ### Contas desactivadas: `canSignIn` {#can-sign-in}
 
 Uma conta suspensa, de um aluno já formado ou bloqueada deve deixar de
-funcionar logo, não quando os tokens expirarem. Dá ao `createAuth` uma política
+funcionar logo, não quando os tokens expirarem. Dá ao `authPlugin` uma política
 `canSignIn`:
 
 ```ts
-const auth = createAuth({
-  store,
-  jwtSecret: env.JWT_SECRET,
+authPlugin({
+  users,
+  secret: env.JWT_SECRET,
   canSignIn: (user) => user.status === 'active',
 })
 ```
@@ -579,6 +579,27 @@ lê o `PublicUser` que o teu store devolve: guarda no store o campo que ela
 verifica, para que uma alteração se veja no pedido seguinte. O
 `auth.canSignIn(user)` e o `auth.assertCanSignIn(user)` correm a mesma
 verificação a partir do teu código.
+
+### Exigir SSO: `signInMethod` {#sign-in-method}
+
+O `canSignIn` responde *se* uma conta pode ser usada; o `signInMethod` responde
+*como* pode entrar. É perguntado uma vez, no login, depois de as credenciais
+estarem certas — por isso um escritório que ligou o SSO pode recusar passwords:
+
+```ts
+authPlugin({
+  users,
+  secret: env.JWT_SECRET,
+  signInMethod: async (user, { method }) =>
+    method !== 'password' || !(await firms.requiresSso(user.email)),
+})
+```
+
+O `method` é `'password'` (`auth.login`), `'social'` (OAuth/OIDC, com o nome do
+`provider`) ou `'saml'`. Uma recusa é `403 AUTH_METHOD_NOT_ALLOWED`
+(`SignInMethodNotAllowedError`, `details: { method }`) e o hook
+`auth:method_refused`. Um login com passkey acaba na tua própria chamada a
+`createSession()` — verifica a política aí se permitires passkeys.
 
 ## Proteger rotas e ler o utilizador
 

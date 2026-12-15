@@ -633,18 +633,39 @@ function toJsonForm(value: unknown): unknown {
   return value
 }
 
+/**
+ * Keys the secret heuristic must leave alone — `mfaWaived`, `authorName`, a
+ * domain word that happens to contain `auth` or `mfa`. Exact key names, or a
+ * predicate. Prototype keys (`__proto__`, …) are masked regardless.
+ */
+export type AuditAllowKeys = readonly string[] | ((key: string) => boolean)
+
+export interface SensitiveRedactionOptions {
+  allowKeys?: AuditAllowKeys | undefined
+}
+
+function allowed(key: string, allowKeys: AuditAllowKeys | undefined): boolean {
+  if (allowKeys === undefined) return false
+  return typeof allowKeys === 'function' ? allowKeys(key) === true : allowKeys.includes(key)
+}
+
+/** Whether a key is masked: prototype keys always, secret-looking keys unless allowed. */
+function masked(key: string, allowKeys: AuditAllowKeys | undefined): boolean {
+  return PROTO_KEYS.has(key) || (isSensitiveKey(key) && !allowed(key, allowKeys))
+}
+
 /** Recursively masks sensitive fields so secrets/PII never reach the trail. */
-export function redactSensitive(value: unknown, depth = 0): unknown {
+export function redactSensitive(value: unknown, depth = 0, options: SensitiveRedactionOptions = {}): unknown {
   // Past the depth bound the subtree is dropped, NOT passed through: event
   // payloads are arbitrary, and returning the raw value here let a secret nested
   // deeper than the limit reach the trail in cleartext.
   value = toJsonForm(value)
   if (value === null || typeof value !== 'object') return value
   if (depth > MAX_REDACT_DEPTH) return TRUNCATED
-  if (Array.isArray(value)) return value.map((v) => redactSensitive(v, depth + 1))
+  if (Array.isArray(value)) return value.map((v) => redactSensitive(v, depth + 1, options))
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(value)) {
-    setOwn(out, k, PROTO_KEYS.has(k) || isSensitiveKey(k) ? REDACTED : redactSensitive(v, depth + 1))
+    setOwn(out, k, masked(k, options.allowKeys) ? REDACTED : redactSensitive(v, depth + 1, options))
   }
   return out
 }
@@ -653,6 +674,15 @@ export type AuditRedactor = (payload: unknown, event: string) => unknown
 
 /** Default payload scrubber: masks common secret keys, ignoring the event name. */
 export const defaultAuditRedactor: AuditRedactor = (payload) => redactSensitive(payload)
+
+/**
+ * The default scrubber with exceptions: `auditPlugin({ redact: createAuditRedactor({ allowKeys: ['mfaWaived'] }) })`
+ * keeps those keys readable while every other secret-looking key is still masked.
+ * Keep the list to domain words you have checked — an allowed key is stored as is.
+ */
+export function createAuditRedactor(options: SensitiveRedactionOptions = {}): AuditRedactor {
+  return (payload) => redactSensitive(payload, 0, options)
+}
 
 /** Object keys that commonly carry direct PII and can be pseudonymized on request. */
 const PII_KEY = /e[-_]?mail|phone|msisdn|ssn|nif|taxid|passport/i
@@ -740,6 +770,8 @@ export function pseudonymize(value: string, key?: PseudonymizationKey): string {
 export interface PiiRedactionOptions {
   /** Secret used to key pseudonyms (>= 128 bits). Without it, see {@link pseudonymize}. */
   key?: PseudonymizationKey
+  /** Secret-looking keys to keep readable — see {@link AuditAllowKeys}. PII keys are still pseudonymized. */
+  allowKeys?: AuditAllowKeys
 }
 
 /**
@@ -761,7 +793,7 @@ export function redactSensitiveAndPii(value: unknown, depth = 0, options: PiiRed
   if (Array.isArray(value)) return value.map((v) => redactSensitiveAndPii(v, depth + 1, options))
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(value)) {
-    if (PROTO_KEYS.has(k) || isSensitiveKey(k)) setOwn(out, k, REDACTED)
+    if (masked(k, options.allowKeys)) setOwn(out, k, REDACTED)
     else if (PII_KEY.test(k) || IP_KEY.test(k)) setOwn(out, k, pseudonymizeAll(v, depth + 1, options))
     else setOwn(out, k, redactSensitiveAndPii(v, depth + 1, options))
   }
@@ -783,7 +815,7 @@ function pseudonymizeAll(value: unknown, depth: number, options: PiiRedactionOpt
   if (Array.isArray(value)) return value.map((v) => pseudonymizeAll(v, depth + 1, options))
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(value)) {
-    setOwn(out, k, PROTO_KEYS.has(k) || isSensitiveKey(k) ? REDACTED : pseudonymizeAll(v, depth + 1, options))
+    setOwn(out, k, masked(k, options.allowKeys) ? REDACTED : pseudonymizeAll(v, depth + 1, options))
   }
   return out
 }
