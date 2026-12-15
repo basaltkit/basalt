@@ -1,5 +1,11 @@
 # @basaltkit/ai
 
+## 1.9.1
+
+### Patch Changes
+
+- 2d9f690: `ai:doctor` knows the new `PushSubscription` model of `@basaltkit/notifications-prisma` (keyed by recipient, untenanted by design) and does not flag it as a model missing `tenantId`.
+
 ## 1.9.0
 
 ### Minor Changes

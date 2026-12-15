@@ -1,5 +1,23 @@
 # @basaltkit/hono
 
+## 3.3.0
+
+### Minor Changes
+
+- 2d9f690: Edge routes can declare meta. `HTTP_SERVER.addRoute(method, url, handler, meta?)` takes a fourth argument; with it the route is an ordinary route on every adapter — it runs the request pipeline (enrichers, guards, tenancy), its guard keys are checked at boot, and it is listed in `http:routes` (`basalt routes`). Without it nothing changes: the route is mounted bare, as probes need. `openapiPlugin({ meta })` and `metricsPlugin({ meta })` pass it through, so `/openapi.json` or `/metrics` can sit behind `{ auth: true }`.
+- 2d9f690: Errors can be mapped to responses, and the toolkit's messages translated. `httpErrorsPlugin({ map, messages })`: `map` turns an error with no status (a driver's, a library's) into a toolkit error, before the mappers packages add to the new `HTTP_ERROR_MAPPERS` bucket; `messages` rewrites the client-facing message of any code (`NOT_FOUND`, `HTTP_VALIDATION`, `AUTH_REQUIRED`, …) with a string or a function of the body. It applies on Fastify, Express and Hono alike — in a route, before it (a pre-hook), to the 404 of an unknown path — and to `@basaltkit/mcp` tool results; the reporter still gets the original error. `errorResponderFor(container)` is what the adapters call.
+  
+  `prismaPlugin` registers `prismaErrorMapper` by default (`httpErrors: false` turns it off): a unique violation `P2002` answers 409 `DB_UNIQUE_VIOLATION` with `details.fields`, a foreign key `P2003` 409 `DB_FOREIGN_KEY_VIOLATION`, `P2025` 404 `DB_RECORD_NOT_FOUND`, an unreachable database 503 `DB_UNREACHABLE` — all previously 500. Other Prisma errors stay 500, and the driver's text never reaches the client.
+
+### Patch Changes
+
+- Updated dependencies [2d9f690]
+- Updated dependencies [2d9f690]
+- Updated dependencies [2d9f690]
+- Updated dependencies [2d9f690]
+  - @basaltkit/core@1.7.1
+  - @basaltkit/http@3.3.0
+
 ## 3.2.0
 
 ### Minor Changes

@@ -1,5 +1,20 @@
 # @basaltkit/permissions
 
+## 5.3.0
+
+### Minor Changes
+
+- 2d9f690: Meta on routes you did not write. `withRouteMeta(routes, meta, { override? })` in `@basaltkit/http` adds meta to a package's routes **as defaults**: a key the route declares itself is kept, so `{ tenant: false }` over `authRoutes()` cannot silently open a route the package later adds with `tenant: true` — which is what mapping the array and spreading `meta` by hand did. A function `(route) => meta | undefined` decides per route. `authRoutes`, `mfaRoutes`, `apiKeyRoutes`, `teamRoutes` and `accessRoutes` take the same thing as `{ meta }`.
+
+### Patch Changes
+
+- Updated dependencies [2d9f690]
+- Updated dependencies [2d9f690]
+- Updated dependencies [2d9f690]
+- Updated dependencies [2d9f690]
+  - @basaltkit/core@1.7.1
+  - @basaltkit/http@3.3.0
+
 ## 5.2.0
 
 ### Minor Changes

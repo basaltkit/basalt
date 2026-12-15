@@ -1,5 +1,20 @@
 # @basaltkit/files
 
+## 6.2.0
+
+### Minor Changes
+
+- 2d9f690: A scanner for the quarantine, and the type helpers made public. `filesPlugin({ scanner })` scans every upload as it lands and records the verdict; `clamavScanner()` is a `FileScanner` over ClamAV's daemon (`zINSTREAM`, no client library); `scanFile()` rescans one stored file. A scanner that cannot judge never fails the upload and never marks it clean — the file stays unscanned and `file:scan-failed` is emitted. `isCompatibleType` and `isSignatureType`, the rules the sniffer applies, are now exported.
+
+### Patch Changes
+
+- Updated dependencies [2d9f690]
+- Updated dependencies [2d9f690]
+- Updated dependencies [2d9f690]
+- Updated dependencies [2d9f690]
+  - @basaltkit/core@1.7.1
+  - @basaltkit/http@3.3.0
+
 ## 6.1.1
 
 ### Patch Changes
