@@ -3,14 +3,17 @@ import { BasaltError, createToken, ctx, definePlugin, ensureMetadata, parseDurat
 import { STORAGE, type Disk } from '@basaltkit/storage'
 import { route, stream, upload, type BasaltRoute } from '@basaltkit/http'
 import { z } from 'zod'
-import { Files, type FileValidation, type FilesOptions } from './files.js'
+import { Files, SINGLE_TENANT_SCOPE, type FileValidation, type FilesOptions } from './files.js'
 import type { FileMetadata, FileRecord, FileStore } from './store.js'
+import { scanFile, type FileScanner } from './scan.js'
 
 declare module '@basaltkit/core' {
   interface BasaltHooks {
     'file:uploaded': { file: FileRecord }
     'file:deleted': { tenantId: string; id: string }
     'file:scanned': { file: FileRecord }
+    /** The `scanner` could not judge an upload; the file stays unscanned (quarantined under `requireScan`). */
+    'file:scan-failed': { file: FileRecord; error: unknown }
   }
 }
 
@@ -25,6 +28,14 @@ export interface FilesPluginOptions {
   checkQuota?: FilesOptions['checkQuota']
   /** Quarantine until scanned — see {@link FilesOptions.requireScan}. Default `false`. */
   requireScan?: boolean
+  /**
+   * Scans every upload as it lands (e.g. `clamavScanner()`), recording the
+   * verdict with `markScanned`. The upload itself never fails on the scanner:
+   * when it cannot judge (daemon down, timeout) the file stays unscanned —
+   * quarantined under `requireScan` — and `file:scan-failed` is emitted, so
+   * a job can retry with `scanFile()`.
+   */
+  scanner?: FileScanner
 }
 
 export function filesPlugin(options: FilesPluginOptions) {
@@ -46,6 +57,18 @@ export function filesPlugin(options: FilesPluginOptions) {
           ...(options.requireScan !== undefined ? { requireScan: options.requireScan } : {}),
         }, () => metadata.get('tenancy:active').length > 0)
       })
+      const scanner = options.scanner
+      if (scanner) {
+        hooks.on('file:uploaded', async ({ file }) => {
+          try {
+            // The record's own tenant: the hook may fire outside a request (a job
+            // uploading with an explicit tenantId), where ctx() has none.
+            await scanFile(container.get(FILES), scanner, file.id, file.tenantId === SINGLE_TENANT_SCOPE ? undefined : file.tenantId)
+          } catch (error) {
+            await hooks.emit('file:scan-failed', { file, error })
+          }
+        })
+      }
     },
   })
 }
