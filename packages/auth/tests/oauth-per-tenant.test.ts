@@ -185,3 +185,74 @@ describe.each(availableAdapters)('OAuth login of an MFA account (%s)', (adapter)
     expect(ok.body.accessToken).toEqual(expect.any(String))
   })
 })
+
+/** LexFirma E25b · tenants on their own domains, and a login handed over without tokens in a URL. */
+describe.each(availableAdapters)('OAuth callback per host, delivery: code (%s)', (adapter) => {
+  const domains: Record<string, string> = { 'escritorio-a.ao': 'https://escritorio-a.ao', 'acme.lexfirma.test': 'https://acme.lexfirma.test' }
+  const cookiesOf = (res: { headers: Record<string, unknown> }) => [res.headers['set-cookie']].flat().filter(Boolean).map((c) => String(c))
+  const value = (cookies: string[], name: string) => cookies.find((c) => c.startsWith(`${name}=`))?.split(';')[0]
+
+  const start = async (host: string) => {
+    const started = await harness!.call({ method: 'GET', url: '/auth/oauth/entra', headers: { 'x-forwarded-host': host } })
+    return started
+  }
+
+  it('builds the redirect_uri from the request host, and refuses a host the function rejects', async () => {
+    harness = await boot(
+      adapter,
+      [authPlugin({ users: new MemoryUserSource(), secret, hasher: fastHasher }), oauthPlugin({ secret, fetch: tokenFetch, providers: [provider('apex')] })],
+      oauthRoutes({ callbackBaseUrl: ({ host }) => (host ? domains[host] : undefined) }),
+    )
+    const own = await start('escritorio-a.ao')
+    expect(own.status).toBe(302)
+    expect(new URL(String(own.headers['location'])).searchParams.get('redirect_uri')).toBe('https://escritorio-a.ao/auth/oauth/entra/callback')
+    const refused = await start('evil.example')
+    expect(refused.status).toBe(400)
+    expect(refused.body.error.code).toBe('AUTH_CALLBACK_HOST_REFUSED')
+  })
+
+  it("delivery: 'code' redirects with a single-use #login_code bound to the browser; POST /auth/login/redeem trades it once", async () => {
+    harness = await boot(
+      adapter,
+      [authPlugin({ users: new MemoryUserSource(), secret, hasher: fastHasher }), oauthPlugin({ secret, fetch: tokenFetch, providers: [provider('apex')] })],
+      [
+        ...authRoutes(),
+        ...oauthRoutes({ callbackBaseUrl: ({ host }) => (host ? domains[host] : undefined), successRedirect: '/sso/done', delivery: 'code', bindingCookie: { secure: false } }),
+      ],
+    )
+    const started = await start('acme.lexfirma.test')
+    const state = new URL(String(started.headers['location'])).searchParams.get('state')!
+    const oauthCookie = value(cookiesOf(started), 'basalt_oauth')!
+    const done = await harness!.call({
+      method: 'GET',
+      url: `/auth/oauth/entra/callback?code=c&state=${encodeURIComponent(state)}`,
+      headers: { cookie: oauthCookie, 'x-forwarded-host': 'acme.lexfirma.test' },
+    })
+    expect(done.status).toBe(302)
+    const target = new URL(String(done.headers['location']))
+    // A path target stays on the tenant's own host; no token anywhere in the URL.
+    expect(target.origin + target.pathname).toBe('https://acme.lexfirma.test/sso/done')
+    expect(target.hash).not.toMatch(/access_token|refresh_token/)
+    const code = new URLSearchParams(target.hash.slice(1)).get('login_code')!
+    expect(code).toBeTruthy()
+    const cookies = cookiesOf(done)
+    expect(cookies.some((c) => c.startsWith('basalt_oauth=;'))).toBe(true) // the login's binding, cleared
+    const handoff = value(cookies, 'basalt_login')!
+    expect(cookies.find((c) => c.startsWith('basalt_login='))).toMatch(/HttpOnly/)
+
+    // Another browser (no binding cookie) cannot redeem it.
+    const stolen = await harness!.call({ method: 'POST', url: '/auth/login/redeem', payload: { code } })
+    expect(stolen.status).toBe(400)
+    expect(stolen.body.error.code).toBe('AUTH_TOKEN_INVALID')
+    const ok = await harness!.call({ method: 'POST', url: '/auth/login/redeem', payload: { code }, headers: { cookie: handoff } })
+    expect(ok.status).toBe(200)
+    expect(ok.body.user.email).toBe('ana@apex.ao')
+    expect(ok.body.accessToken).toEqual(expect.any(String))
+    // Single use.
+    const again = await harness!.call({ method: 'POST', url: '/auth/login/redeem', payload: { code }, headers: { cookie: handoff } })
+    expect(again.status).toBe(400)
+    // A forged code.
+    const forged = await harness!.call({ method: 'POST', url: '/auth/login/redeem', payload: { code: `${code.slice(0, -4)}AAAA` }, headers: { cookie: handoff } })
+    expect(forged.status).toBe(400)
+  })
+})

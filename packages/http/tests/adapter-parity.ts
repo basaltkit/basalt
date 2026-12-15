@@ -2468,6 +2468,22 @@ export function routeHeadersParitySuite(adapter: string, driver: ParityDriver): 
       })
     })
 
+    it('two Set-Cookie headers from one handler both reach the client', async () => {
+      const send = await driver.boot(
+        [
+          route({
+            method: 'GET',
+            url: '/two-cookies',
+            handler: ({ reply }) => reply.header('set-cookie', 'a=1; Path=/').header('set-cookie', 'b=2; Path=/').send('ok'),
+          }),
+        ],
+        [],
+      )
+      const res = await send.raw({ method: 'GET', url: '/two-cookies' })
+      expect(res.status).toBe(200)
+      expect(res.headers.getSetCookie()).toEqual(['a=1; Path=/', 'b=2; Path=/'])
+    })
+
     it('the old meta.headers name is app-owned data: it boots and is never sent', async () => {
       const send = await driver.boot(
         [route({ method: 'GET', url: '/old-name', meta: { headers: { 'x-a': 'b', 'Set-Cookie': 'a=1' } }, handler: () => 'x' })],

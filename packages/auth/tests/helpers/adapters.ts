@@ -97,7 +97,7 @@ export async function boot(
           headers: { ...(payload !== undefined ? { 'content-type': 'application/json' } : {}), ...headers },
           ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
         })
-        return { status: res.status, body: parse(await res.text()), headers: Object.fromEntries(res.headers) }
+        return { status: res.status, body: parse(await res.text()), headers: withCookies(res.headers) }
       },
       close: () => app.shutdown(),
     }
@@ -119,11 +119,19 @@ export async function boot(
         headers: { ...(payload !== undefined ? { 'content-type': 'application/json' } : {}), ...headers },
         ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
       })
-      return { status: res.status, body: parse(await res.text()), headers: Object.fromEntries(res.headers) }
+      return { status: res.status, body: parse(await res.text()), headers: withCookies(res.headers) }
     },
     close: async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()))
       await app.shutdown()
     },
   }
+}
+
+/** Every header, with each Set-Cookie kept (a plain object would keep only the last). */
+function withCookies(headers: Headers): Record<string, string | string[] | undefined> {
+  const out: Record<string, string | string[] | undefined> = Object.fromEntries(headers)
+  const cookies = headers.getSetCookie()
+  if (cookies.length > 0) out['set-cookie'] = cookies.length === 1 ? cookies[0] : cookies
+  return out
 }

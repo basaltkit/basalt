@@ -366,7 +366,10 @@ class HonoReply implements HttpReply {
   header(name: string, value: string): this {
     // Accumulate on the Hono context so headers set in a pre-hook survive to
     // the final response (a separate reply instance builds it).
-    this.context.header(name, value)
+    // Each Set-Cookie is its own header line: a second cookie must not replace
+    // the first (Fastify appends them too).
+    if (name.toLowerCase() === 'set-cookie') this.context.header(name, value, { append: true })
+    else this.context.header(name, value)
     return this
   }
   send(payload: unknown): this {
