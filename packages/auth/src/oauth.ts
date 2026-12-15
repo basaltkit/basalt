@@ -89,6 +89,12 @@ export interface OAuthProvider {
    * {@link allowAnyEmailDomain}) or the {@link OAuth} service refuses to start.
    */
   enterprise?: boolean
+  /**
+   * MFA for this provider's logins, over {@link OAuthOptions.mfa}: `'skip'`
+   * trusts this IdP's own second factor — for a customer whose IdP enforces
+   * MFA, decided per firm when providers come from the tenant's settings.
+   */
+  mfa?: 'required' | 'skip'
 }
 
 interface ProviderKeys {
@@ -189,6 +195,8 @@ export interface OidcConfig extends ProviderKeys {
   allowedEmailDomains?: string[]
   /** See {@link OAuthProvider.allowAnyEmailDomain}. */
   allowAnyEmailDomain?: true
+  /** See {@link OAuthProvider.mfa}. */
+  mfa?: 'required' | 'skip'
 }
 
 /**
@@ -212,6 +220,7 @@ export function oidcProvider(config: OidcConfig): OAuthProvider {
     clientSecret: config.clientSecret,
     scopes: config.scopes ?? ['openid', 'email', 'profile'],
     enterprise: true,
+    ...(config.mfa ? { mfa: config.mfa } : {}),
     ...(config.issuer !== undefined ? { issuer: config.issuer } : {}),
     ...(config.allowedEmailDomains !== undefined ? { allowedEmailDomains: config.allowedEmailDomains } : {}),
     ...(config.allowAnyEmailDomain === true ? { allowAnyEmailDomain: true as const } : {}),
@@ -284,6 +293,34 @@ export interface OidcDiscoveryInput {
  * discovery round-trip per login.
  */
 export async function discoverOidcConfig(config: OidcDiscoveryInput): Promise<OidcConfig> {
+  const endpoints = await discoverOidcEndpoints(config)
+  return {
+    ...(config.name ? { name: config.name } : {}),
+    ...endpoints,
+    clientId: config.clientId,
+    clientSecret: config.clientSecret,
+    ...(config.scopes ? { scopes: config.scopes } : {}),
+    ...(config.allowedEmailDomains !== undefined ? { allowedEmailDomains: config.allowedEmailDomains } : {}),
+    ...(config.allowAnyEmailDomain === true ? { allowAnyEmailDomain: true as const } : {}),
+  }
+}
+
+/** The endpoints and issuer(s) of an IdP, checked — what {@link discoverOidcEndpoints} returns. */
+export interface OidcEndpoints {
+  authorizeUrl: string
+  tokenUrl: string
+  userInfoUrl: string
+  issuer: string | string[]
+}
+
+/**
+ * Only the checked endpoints and issuer of an IdP (the rules of
+ * {@link discoverOidcConfig}), no client credentials — for an admin screen that
+ * validates an issuer before the customer has created the client.
+ */
+export async function discoverOidcEndpoints(
+  config: Pick<OidcDiscoveryInput, 'issuer' | 'issuers' | 'fetch' | 'timeoutMs'>,
+): Promise<OidcEndpoints> {
   const doFetch = config.fetch ?? globalThis.fetch
   const url = `${stripTrailingSlashes(config.issuer)}/.well-known/openid-configuration`
   let res: Response
@@ -313,16 +350,10 @@ export async function discoverOidcConfig(config: OidcDiscoveryInput): Promise<Oi
     throw new OAuthExchangeError('OIDC discovery document lists a non-https endpoint')
   }
   return {
-    ...(config.name ? { name: config.name } : {}),
     authorizeUrl: meta.authorization_endpoint,
     tokenUrl: meta.token_endpoint,
     userInfoUrl: meta.userinfo_endpoint,
     issuer: config.issuers && config.issuers.length > 0 ? [meta.issuer, ...config.issuers] : meta.issuer,
-    clientId: config.clientId,
-    clientSecret: config.clientSecret,
-    ...(config.scopes ? { scopes: config.scopes } : {}),
-    ...(config.allowedEmailDomains !== undefined ? { allowedEmailDomains: config.allowedEmailDomains } : {}),
-    ...(config.allowAnyEmailDomain === true ? { allowAnyEmailDomain: true as const } : {}),
   }
 }
 
@@ -555,7 +586,7 @@ export class OAuth {
     return this.auth.socialLogin(email, {
       emailVerified: profile.emailVerified === true,
       identity: { provider: p.name, subject },
-      ...(this.options.mfa ? { mfa: this.options.mfa } : {}),
+      ...((p.mfa ?? this.options.mfa) ? { mfa: p.mfa ?? this.options.mfa } : {}),
       ...(this.options.subjectConflict ? { subjectConflict: this.options.subjectConflict } : {}),
     })
   }

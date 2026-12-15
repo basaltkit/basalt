@@ -5,7 +5,7 @@ import { AUTH } from './plugin.js'
 import { MfaRequiredError } from './auth.js'
 import { ACCOUNT_META, DEFAULT_AUTH_RATE_LIMIT } from './routes.js'
 import { OAuth, OAuthProviderConfigError, type OAuthOptions, type OAuthProvider, stripTrailingSlashes } from './oauth.js'
-import { PerTenant, type ProvidersSource } from './per-tenant.js'
+import { PerTenant, type PerTenantOptions, type ProvidersSource } from './per-tenant.js'
 
 /** The OAuth service, when providers are a fixed list. With per-tenant providers use {@link OAUTH_SERVICES}. */
 export const OAUTH = createToken<OAuth>('auth.oauth')
@@ -27,6 +27,8 @@ export interface OAuthPluginOptions extends Omit<OAuthOptions, 'stateScope'> {
   providers: ProvidersSource<OAuthProvider>
   /** How long a tenant's providers are reused, ms. Default 60 s. Only for per-tenant providers. */
   providersTtlMs?: number
+  /** More of the request in the per-tenant cache key — the host, a settings version. See {@link PerTenantOptions.key}. */
+  providersKey?: () => string | undefined
 }
 
 /**
@@ -35,7 +37,7 @@ export interface OAuthPluginOptions extends Omit<OAuthOptions, 'stateScope'> {
  * both AFTER `authPlugin` — the service resolves `AUTH` to log users in.
  */
 export function oauthPlugin(options: OAuthPluginOptions) {
-  const { providers, providersTtlMs, ...oauthOptions } = options
+  const { providers, providersTtlMs, providersKey, ...oauthOptions } = options
   return definePlugin({
     name: 'basalt:auth:oauth',
     register({ container }) {
@@ -58,7 +60,7 @@ export function oauthPlugin(options: OAuthPluginOptions) {
               { ...oauthOptions, stateScope: tenantId ?? '' },
               { consumedStates },
             ),
-          providersTtlMs !== undefined ? { ttlMs: providersTtlMs } : {},
+          { ...(providersTtlMs !== undefined ? { ttlMs: providersTtlMs } : {}), ...(providersKey ? { key: providersKey } : {}) },
         )
       })
     },

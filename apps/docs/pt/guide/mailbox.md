@@ -99,7 +99,9 @@ marcados, por isso a escolha de pastas por defeito funciona igual. O
 `message.serverId` é o id da mensagem no Graph (o `uid` é `0`) e `\Seen`
 espelha o `isRead`. Um delta expirado (HTTP 410) relê a pasta e reporta `reset`.
 Só se seguem links do host Graph, por isso um cursor adulterado não consegue
-enviar o token para outro lado.
+enviar o token para outro lado. Depois de um 401 o driver chama
+`getAccessToken({ forceRefresh: true })` uma vez e repete; só uma segunda recusa
+é `MailboxAuthRequiredError`.
 
 ### Quando a conta tem de ser religada {#auth-required}
 

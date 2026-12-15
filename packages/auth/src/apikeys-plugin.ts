@@ -77,8 +77,13 @@ declare module '@basaltkit/http' {
      * `false` makes the route session-only: requests authenticated with an API
      * key are refused (403 `AUTH_APIKEY_NOT_ALLOWED`), whatever the key's scopes.
      * Key management and MFA routes declare it.
+     *
+     * `'required'` is the opposite: only an API key will do, and a request with
+     * none (or one that did not verify) is answered 401 `AUTH_APIKEY_REQUIRED`
+     * with a `WWW-Authenticate: Bearer` challenge — what machine clients such as
+     * a SCIM identity provider expect, instead of a 403 for a missing scope.
      */
-    apiKey?: boolean
+    apiKey?: boolean | 'required'
   }
 }
 
@@ -111,6 +116,14 @@ export class ApiKeyInvalidError extends BasaltError {
   readonly status = 401
   constructor() {
     super('AUTH_APIKEY_INVALID', 'The API key is invalid, revoked or expired.')
+  }
+}
+
+/** The route takes only an API key (`meta.apiKey: 'required'`) and the request carried none that verified. */
+export class ApiKeyRequiredError extends BasaltError {
+  readonly status = 401
+  constructor() {
+    super('AUTH_APIKEY_REQUIRED', 'An API key is required.')
   }
 }
 
@@ -265,9 +278,13 @@ export function apiKeysPlugin(options: ApiKeysPluginOptions = {}) {
       // Guard (runs after every enricher, so ctx().tenant is resolved): binds the
       // key to its tenant, refuses keys on session-only routes, and enforces
       // meta.scopes as an upper bound on what a key may reach.
-      const guard: RouteGuard = async ({ route, context }) => {
+      const guard: RouteGuard = async ({ route, context, reply }) => {
         const key = context.apiKey
         const meta = route.meta as Record<string, unknown> | undefined
+        if (!key && meta?.['apiKey'] === 'required') {
+          reply?.header('WWW-Authenticate', 'Bearer')
+          throw new ApiKeyRequiredError()
+        }
         // A verified key refused: the catch-all event, then the attributable
         // one the audit records by default.
         const refuse = async (id: string, reason: 'tenant_mismatch' | 'not_allowed' | 'scope'): Promise<void> => {

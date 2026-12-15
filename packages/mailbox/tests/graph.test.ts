@@ -94,4 +94,34 @@ describe('graphDriver', () => {
     const r = await driver.fetch({ folder: 'INBOX-ID', limit: 10, maxMessageBytes: 20 })
     expect(r.entries[0]).toMatchObject({ status: 'too-large', serverId: 'm1' })
   })
+
+  it('asks for a fresh token once after a 401, and writes the $filter with %20', async () => {
+    const urls: string[] = []
+    const auths: string[] = []
+    const fetch = (async (input: string, init?: { headers?: Record<string, string> }) => {
+      urls.push(input)
+      const auth = init?.headers?.['authorization'] ?? ''
+      auths.push(auth)
+      if (auth !== 'Bearer fresh') return new Response('{}', { status: 401 })
+      return new Response(JSON.stringify({ value: [], '@odata.deltaLink': `${BASE}/me/mailFolders/INBOX-ID/messages/delta?$deltatoken=d` }), { status: 200 })
+    }) as unknown as typeof globalThis.fetch
+    const asked: Array<boolean | undefined> = []
+    const driver = graphDriver({
+      fetch,
+      getAccessToken: async (o) => {
+        asked.push(o?.forceRefresh)
+        return o?.forceRefresh ? 'fresh' : 'stale'
+      },
+    })
+    const r = await driver.fetch({ folder: 'INBOX-ID', since: new Date('2026-12-01T00:00:00Z'), limit: 10, maxMessageBytes: 1e6 })
+    expect(r.entries).toEqual([])
+    expect(asked).toEqual([undefined, true])
+    expect(auths).toEqual(['Bearer stale', 'Bearer fresh'])
+    expect(urls[0]).toContain('%24filter=receivedDateTime%20ge%202026-12-01T00%3A00%3A00.000Z')
+    expect(urls[0]).not.toContain('+')
+
+    // Still refused with the fresh token: reconnect.
+    const never = graphDriver({ fetch: (async () => new Response('{}', { status: 401 })) as unknown as typeof globalThis.fetch, getAccessToken: async () => 't' })
+    await expect(never.listFolders()).rejects.toBeInstanceOf(MailboxAuthRequiredError)
+  })
 })

@@ -53,6 +53,22 @@ function textOf(fragment: string): string {
 
 /** Built-in number formats that display a date or time. */
 const DATE_FORMAT_IDS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47])
+/** Of those, the ones that show only a time of day or a duration (`h:mm`, `[h]:mm:ss`…). */
+const TIME_FORMAT_IDS = new Set([18, 19, 20, 21, 45, 46, 47])
+
+/** Whether a date/time format shows only a time: hours or seconds, and no day or year. */
+function isTimeFormat(code: string): boolean {
+  const bare = code.replace(/"[^"]*"/g, '').replace(/\[(?!h|m|s)[^\]]*\]/gi, '').replace(/\\./g, '')
+  return /[hs]/i.test(bare) && !/[dy]/i.test(bare)
+}
+
+/** Excel serial → `HH:MM:SS`: the time of day, or the elapsed hours of a duration over a day. */
+function serialToTime(serial: number): string | undefined {
+  if (!Number.isFinite(serial) || serial < 0) return undefined
+  const total = Math.round(serial * 86_400)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(Math.floor(total / 3600))}:${pad(Math.floor((total % 3600) / 60))}:${pad(total % 60)}`
+}
 
 /** Whether a custom number format displays a date: d/m/y/h/s outside quotes and brackets. */
 function isDateFormat(code: string): boolean {
@@ -92,7 +108,8 @@ function serialToIso(serial: number, date1904: boolean): string | undefined {
  * ```
  *
  * Cell values come as text: shared and inline strings as written, numbers as
- * `String(n)` and dates (numbers with a date format) as ISO `yyyy-mm-dd` — both
+ * `String(n)`, dates (numbers with a date format) as ISO `yyyy-mm-dd` and times
+ * (a time-only format such as `h:mm`) as `HH:MM:SS` — all
  * marked `typed`, so `readImport` reads them canonically whatever the import's
  * locale. Formulas give their cached value. Trailing empty cells are dropped and
  * rows are padded to the header's width; wholly empty rows are skipped. Zero
@@ -138,6 +155,7 @@ function read(data: Buffer, options: ReadXlsxOptions): XlsxSheet {
   if (sst) for (const m of sst.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)) shared.push(textOf(m[1]!))
 
   const dateStyles = new Set<number>()
+  const timeStyles = new Set<number>()
   const styles = zip.read('xl/styles.xml')?.toString('utf8')
   if (styles) {
     const custom = new Map<number, string>()
@@ -151,7 +169,10 @@ function read(data: Buffer, options: ReadXlsxOptions): XlsxSheet {
     for (const m of xfs.matchAll(/<xf\b[^>]*?(?:\/>|>)/g)) {
       const id = Number(attr(m[0], 'numFmtId') ?? 0)
       const code = custom.get(id)
-      if (DATE_FORMAT_IDS.has(id) || (code !== undefined && isDateFormat(code))) dateStyles.add(index)
+      if (DATE_FORMAT_IDS.has(id) || (code !== undefined && isDateFormat(code))) {
+        dateStyles.add(index)
+        if (code !== undefined ? isTimeFormat(code) : TIME_FORMAT_IDS.has(id)) timeStyles.add(index)
+      }
       index += 1
     }
   }
@@ -184,7 +205,7 @@ function read(data: Buffer, options: ReadXlsxOptions): XlsxSheet {
       else if (v !== undefined) {
         const n = Number(decode(v))
         const style = Number(attr(head, 's') ?? 0)
-        const iso = dateStyles.has(style) ? serialToIso(n, date1904) : undefined
+        const iso = timeStyles.has(style) ? serialToTime(n) : dateStyles.has(style) ? serialToIso(n, date1904) : undefined
         if (iso !== undefined) {
           text = iso
           isTyped = true

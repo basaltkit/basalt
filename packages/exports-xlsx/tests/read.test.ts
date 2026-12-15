@@ -76,6 +76,18 @@ describe('readXlsx', () => {
     expect(readXlsx(workbook(sheet2)).name).toBe('Resumo')
   })
 
+  it('reads time-formatted cells as HH:MM:SS, not as a date (LexFirma round 4)', () => {
+    const styles =
+      '<styleSheet><numFmts><numFmt numFmtId="164" formatCode="h:mm"/><numFmt numFmtId="165" formatCode="[h]:mm:ss"/><numFmt numFmtId="166" formatCode="dd/mm/yyyy hh:mm"/></numFmts>' +
+      '<cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="20"/><xf numFmtId="166"/></cellXfs></styleSheet>'
+    const sheet =
+      '<worksheet><sheetData><row r="1">' +
+      '<c r="A1" s="1"><v>0.0625</v></c><c r="B1" s="2"><v>1.5</v></c><c r="C1" s="3"><v>0.75</v></c><c r="D1" s="4"><v>46053.5</v></c>' +
+      '</row></sheetData></worksheet>'
+    const read = readXlsx(workbook(sheet, { 'xl/styles.xml': styles }), { sheet: 'Clientes & Co' })
+    expect(read.records[0]!.cells).toEqual(['01:30:00', '36:00:00', '18:00:00', '2026-01-31T12:00:00.000Z'])
+  })
+
   it('feeds readImport, typed cells read canonically under a comma-decimal locale', async () => {
     const clients = defineImport<{ nif: string; name: string; fee: number | null; since: Date | null }>({
       name: 'clients',

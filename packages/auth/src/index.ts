@@ -156,6 +156,7 @@ export {
   ApiKeyNotAllowedError,
   ApiKeyAmbiguousError,
   ApiKeyInvalidError,
+  ApiKeyRequiredError,
   type ApiKeysPluginOptions,
 } from './apikeys-plugin.js'
 export {
@@ -178,6 +179,8 @@ export {
   oidcProvider,
   discoverOidcProvider,
   discoverOidcConfig,
+  discoverOidcEndpoints,
+  type OidcEndpoints,
   type OidcConfig,
   type OidcDiscoveryInput,
   stripTrailingSlashes,

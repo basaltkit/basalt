@@ -161,8 +161,13 @@ export interface InboundWebhookOptions<P = unknown> {
   /**
    * Meta-style subscription check: `GET <path>?hub.mode=subscribe&hub.verify_token=…&hub.challenge=…`
    * answered with the challenge when the token matches.
+   *
+   * `verifyToken` is a fixed token (≥ 8 characters), or a function given the
+   * token the provider sent that resolves whether it is one of yours — one per
+   * tenant, looked up by its hash. A function must answer in constant time
+   * itself (compare hashes, never the raw strings).
    */
-  challenge?: { verifyToken: string }
+  challenge?: { verifyToken: string | ((token: string) => boolean | Promise<boolean>) }
   /** Extra route meta (rate limit…). Default `{ tenant: false }`. */
   meta?: RouteMetaDefaults
 }
@@ -230,8 +235,8 @@ export function inboundWebhookRoutes<P = unknown>(options: InboundWebhookOptions
   ]
   if (options.challenge) {
     const verifyToken = options.challenge.verifyToken
-    if (typeof verifyToken !== 'string' || verifyToken.length < 8) {
-      throw new TypeError('inboundWebhookRoutes: `challenge.verifyToken` must be at least 8 characters')
+    if (typeof verifyToken !== 'function' && (typeof verifyToken !== 'string' || verifyToken.length < 8)) {
+      throw new TypeError('inboundWebhookRoutes: `challenge.verifyToken` must be at least 8 characters, or a function')
     }
     routes.push(
       route({
@@ -239,9 +244,13 @@ export function inboundWebhookRoutes<P = unknown>(options: InboundWebhookOptions
         url: options.path,
         query: z.object({ 'hub.mode': z.string().max(32), 'hub.verify_token': z.string().max(512), 'hub.challenge': z.string().max(512) }),
         handler: async ({ query, reply }) => {
-          const given = Buffer.from(query['hub.verify_token'])
-          const expected = Buffer.from(verifyToken)
-          if (query['hub.mode'] !== 'subscribe' || !sameBytes(given, expected)) throw new InboundWebhookUnverifiedError()
+          if (query['hub.mode'] !== 'subscribe') throw new InboundWebhookUnverifiedError()
+          const token = query['hub.verify_token']
+          const ok =
+            typeof verifyToken === 'function'
+              ? token !== '' && (await verifyToken(token)) === true
+              : sameBytes(Buffer.from(token), Buffer.from(verifyToken))
+          if (!ok) throw new InboundWebhookUnverifiedError()
           return reply.code(200).header('content-type', 'text/plain; charset=utf-8').send(query['hub.challenge'])
         },
       }),
