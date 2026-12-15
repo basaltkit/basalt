@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { BasaltError, isProductionEnvironment, parseDuration, tryCtx, type DurationInput, type HookBus } from '@basaltkit/core'
 import { ScryptPasswordHasher, type PasswordHasher } from './hashing.js'
 import { LoginThrottle, type ThrottleStore } from './throttle.js'
@@ -133,6 +133,8 @@ export class MfaEnrollmentRequiredError extends BasaltError {
 }
 
 const MFA_CHALLENGE_TTL = '5m'
+/** How long a federated login's hand-off code can be redeemed (`delivery: 'code'`). */
+const LOGIN_HANDOFF_TTL = '60s'
 
 /** What a federated login still has to do once its MFA code is in. */
 interface MfaChallengeState {
@@ -887,6 +889,64 @@ export class Auth {
   }
 
   /** Key of the challenge JWTs: derived, so a challenge can never pass as an access token. */
+  /**
+   * Hands a finished federated login to the page it redirects to, without the
+   * tokens ever travelling in a URL: the result is sealed (AES-256-GCM, a key
+   * derived from the auth secret) into a single-use code that lives 60 s, and
+   * that only the browser holding `binding` (an HttpOnly cookie the callback
+   * sets) can redeem — with {@link Auth.redeemLoginHandoff}, from
+   * `POST /auth/login/redeem`. A code read from a log or a Referer is useless
+   * elsewhere. One live code per user: a second login within the minute
+   * replaces the first's.
+   */
+  async createLoginHandoff(result: { user: PublicUser; tokens: TokenPair; amr?: string[] }, binding: string): Promise<string> {
+    if (typeof binding !== 'string' || binding.length < 16) throw new TypeError('createLoginHandoff needs the browser binding')
+    const jti = await this.issueOneTimeToken(result.user.id, 'login_handoff', LOGIN_HANDOFF_TTL)
+    const payload = JSON.stringify({
+      jti,
+      exp: Date.now() + parseDuration(LOGIN_HANDOFF_TTL),
+      b: createHash('sha256').update(binding).digest('base64url'),
+      user: result.user,
+      tokens: result.tokens,
+      ...(result.amr ? { amr: result.amr } : {}),
+    })
+    const iv = randomBytes(12)
+    const cipher = createCipheriv('aes-256-gcm', this.loginHandoffKey(), iv)
+    const sealed = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()])
+    return Buffer.concat([iv, cipher.getAuthTag(), sealed]).toString('base64url')
+  }
+
+  /**
+   * Redeems a {@link Auth.createLoginHandoff} code, once, from the browser
+   * that holds its binding. Anything else — a wrong or missing binding, a
+   * spent or expired code, a forged one — is {@link AuthTokenInvalidError}.
+   */
+  async redeemLoginHandoff(code: string, binding: string | undefined): Promise<{ user: PublicUser; tokens: TokenPair; amr?: string[] }> {
+    let state: { jti?: unknown; exp?: unknown; b?: unknown; user?: PublicUser; tokens?: TokenPair; amr?: string[] }
+    try {
+      const raw = Buffer.from(code, 'base64url')
+      if (raw.length < 29) throw new Error('short')
+      const decipher = createDecipheriv('aes-256-gcm', this.loginHandoffKey(), raw.subarray(0, 12), { authTagLength: 16 })
+      decipher.setAuthTag(raw.subarray(12, 28))
+      state = JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8'))
+    } catch {
+      throw new AuthTokenInvalidError()
+    }
+    if (typeof state.jti !== 'string' || typeof state.exp !== 'number' || Date.now() >= state.exp || typeof state.b !== 'string' || !state.user || !state.tokens) {
+      throw new AuthTokenInvalidError()
+    }
+    const presented = Buffer.from(createHash('sha256').update(binding ?? '').digest('base64url'))
+    const expected = Buffer.from(state.b)
+    if (binding === undefined || presented.length !== expected.length || !timingSafeEqual(presented, expected)) throw new AuthTokenInvalidError()
+    const record = await this.consumeToken(state.jti, 'login_handoff')
+    if (record.userId !== state.user.id) throw new AuthTokenInvalidError()
+    return { user: state.user, tokens: state.tokens, ...(state.amr ? { amr: state.amr } : {}) }
+  }
+
+  private loginHandoffKey(): Buffer {
+    return createHmac('sha256', this.secret).update('basalt-login-handoff').digest()
+  }
+
   private mfaChallengeKey(): string {
     return createHmac('sha256', this.secret).update('basalt-mfa-challenge').digest('base64url')
   }

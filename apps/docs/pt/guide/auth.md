@@ -280,6 +280,8 @@ fastifyPlugin({ routes: [...appRoutes, ...authRoutes(), ...mfaRoutes(), ...apiKe
 | --- | --- | --- |
 | `POST /auth/register` | `{ email, password }` | Sempre `202 { ok: true }` — à prova de enumeração (ver abaixo). Com `register: 'closed'`, `404`; ver [Política de registo](#registration-policy) |
 | `POST /auth/login` | `{ email, password, mfaCode? }` | → `{ user, accessToken, refreshToken }` |
+| `POST /auth/login/mfa` | `{ challenge, code }` | o segundo passo de um login SSO de uma conta com MFA ([detalhes](#sso-mfa)) |
+| `POST /auth/login/redeem` | `{ code }` | troca o `#login_code` de uso único de um login SSO (`delivery: 'code'`), a partir do browser que tem o cookie → `{ user, accessToken, refreshToken }` ([detalhes](#sso-domains-handoff)) |
 | `POST /auth/refresh` | `{ refreshToken }` | novo par de tokens; mata a família em caso de reutilização |
 | `POST /auth/logout` | `{ refreshToken? }` (corpo opcional) | `204`; revoga a família de refresh quando é dado, e termina a sessão do cookie / `x-session-id` e expira o cookie. Uma SPA só com cookie não envia corpo. Um logout cross-site só com cookie é recusado (`403 AUTH_CSRF_REJECTED`) |
 | `GET /auth/me` | — | `meta.auth` — requer `Authorization: Bearer <jwt>` |
@@ -1286,6 +1288,40 @@ Um IdP que impõe o seu próprio segundo fator pode dispensar isto por
 fornecedor: `mfa: 'skip'` num `SamlProvider` (e no `oauthPlugin`, para todos os
 seus fornecedores).
 
+### Tenants com domínio próprio, e nenhum token num URL {#sso-domains-handoff}
+
+Um escritório que entra pelo seu próprio domínio (`escritorio-a.ao`) precisa do
+callback nesse domínio. Passa o `callbackBaseUrl` como função do host do pedido
+e do tenant resolvido. A função devolve a base para este pedido, depois de
+confirmar que o host é um dos domínios desse tenant, ou `undefined` para recusar
+com `400 AUTH_CALLBACK_HOST_REFUSED`. As duas pernas do login resolvem-na da
+mesma maneira, por isso o `redirect_uri` coincide. Regista o callback de cada
+domínio no fornecedor. No SAML, o ACS é o `callbackUrl` do próprio provider, que
+um `providers({ tenantId })` por tenant já pode definir por domínio.
+
+O `successRedirect` e o `mfaRedirect` podem ser caminhos (`/sso/done`). Um
+caminho fica no host para onde o login voltou, por isso uma só configuração
+serve todos os domínios.
+
+O `delivery: 'code'` tira os tokens de todos os URLs. O browser chega ao
+`successRedirect` com `#login_code=…`: um código de uso único que dura 60
+segundos e fica preso a esse browser por um cookie HttpOnly. A página envia-o
+para `POST /auth/login/redeem` (parte do `authRoutes()`) e recebe
+`{ user, accessToken, refreshToken }` e uma sessão, como no `POST /auth/login`.
+Um código lido de um log ou de um Referer não serve noutro browser, e uma
+segunda troca dá `400 AUTH_TOKEN_INVALID`.
+
+```ts
+const domains = await tenantDomains() // os teus dados: host → https://host, por tenant
+oauthRoutes({
+  callbackBaseUrl: ({ host, tenantId }) => (host && domains.of(tenantId)?.has(host) ? `https://${host}` : undefined),
+  successRedirect: '/sso/done',
+  mfaRedirect: '/sso/code',
+  delivery: 'code',
+})
+samlRoutes({ successRedirect: '/sso/done', mfaRedirect: '/sso/code', delivery: 'code' })
+```
+
 ## Reposição de password (ponta a ponta)
 
 O módulo nunca envia email — emite um hook que transporta um token de uso único
@@ -1792,8 +1828,9 @@ ambos.
 | `mfa` | `'required' \| 'skip'` | `'required'` | Uma conta existente com MFA ativo é recusada (`AUTH_MFA_REQUIRED`); `'skip'` só para um IdP que impõe o seu próprio MFA |
 | `timeoutMs` | `number` | `10_000` | Prazo de cada pedido a um fornecedor (token endpoint, userinfo) |
 | `subjectConflict` | `'refuse' \| 'link'` | `'refuse'` | Um subject diferente de um fornecedor que afirme o email de uma conta já ligada a esse fornecedor: recusado (`AUTH_ACCOUNT_LINK_CONFLICT`), ou também ligado (`'link'`, só para um IdP que reemite subjects) |
-| `callbackBaseUrl` (rotas) | `string` | — (obrigatório) | URL base pública da tua app; o redirect URI é `${callbackBaseUrl}/auth/oauth/:provider/callback` e tem de ser registado em cada fornecedor |
-| `successRedirect` (rotas) | `string` | — (resposta JSON) | Devolve o browser para aqui com `#access_token=…&refresh_token=…` em vez de responder JSON — o fluxo para SPA |
+| `callbackBaseUrl` (rotas) | `string \| ({ host, tenantId }) => string \| undefined` | — (obrigatório) | URL base pública da tua app; o redirect URI é `${callbackBaseUrl}/auth/oauth/:provider/callback` e tem de ser registado em cada fornecedor. Uma função serve tenants com domínio próprio ([detalhes](#sso-domains-handoff)) |
+| `successRedirect` (rotas) | `string` | — (resposta JSON) | Devolve o browser para aqui (um URL, ou um caminho no host do callback) em vez de responder JSON — o fluxo para SPA |
+| `delivery` (rotas) | `'fragment' \| 'code'` | `'fragment'` | `'fragment'`: `#access_token=…&refresh_token=…`. `'code'`: um `#login_code=…` de uso único, preso ao browser, trocado em `POST /auth/login/redeem` |
 | `bindingCookie` (rotas) | `{ secure?, maxAgeSeconds? }` | secure salvo com `NODE_ENV` `development`/`test`, 15 min | O cookie HttpOnly que liga o fluxo ao browser (`__Host-basalt_oauth` quando secure) |
 | `rateLimit` (rotas) | `{ limit, windowMs } \| false` | 10 / min por ip e rota | `meta.rateLimit` nas duas rotas (aplicado pelo `securityPlugin` do http) |
 

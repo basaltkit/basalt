@@ -5,6 +5,7 @@ import { AUTH, CsrfRejectedError, isCsrfRejected } from './plugin.js'
 import { RegistrationClosedError, type RegisterPolicy } from './auth.js'
 import { API_KEYS } from './apikeys-plugin.js'
 import { ApiKeyNotFoundError } from './apikeys.js'
+import { loginHandoffCookie, loginHandoffCookieName } from './login-delivery.js'
 
 /**
  * How strong a password has to be.
@@ -186,6 +187,28 @@ export function authRoutes(options: AuthRoutesOptions = {}): BasaltRoute[] {
       async handler({ body, reply }) {
         const { user, tokens, amr } = await auth().completeMfaChallenge(body.challenge, body.code)
         const session = await auth().createSession(user.id, { amr })
+        const sessionCookie = auth().sessionCookieHeader(session.id)
+        if (sessionCookie) reply.header('set-cookie', sessionCookie)
+        return { user, ...tokens }
+      },
+    }),
+
+    route({
+      method: 'POST',
+      url: '/auth/login/redeem',
+      meta: { ...account, ...limit },
+      // The page an OAuth/SAML login redirected to with `#login_code=…`
+      // (`delivery: 'code'`) trades it here, from the browser that holds the
+      // binding cookie the callback set.
+      body: z.object({ code: z.string().min(1).max(8192) }),
+      async handler({ body, request, reply }) {
+        const cookies = request.headers.cookie
+        const binding = readCookieValue(cookies, loginHandoffCookieName(true)) ?? readCookieValue(cookies, loginHandoffCookieName(false))
+        const secure = readCookieValue(cookies, loginHandoffCookieName(true)) !== undefined
+        // Single-use, whatever the outcome.
+        reply.header('set-cookie', loginHandoffCookie(secure, '', 0))
+        const { user, tokens, amr } = await auth().redeemLoginHandoff(body.code, binding)
+        const session = await auth().createSession(user.id, amr ? { amr } : {})
         const sessionCookie = auth().sessionCookieHeader(session.id)
         if (sessionCookie) reply.header('set-cookie', sessionCookie)
         return { user, ...tokens }
@@ -477,4 +500,20 @@ export function mfaRoutes(options: PackageRoutesOptions = {}): BasaltRoute[] {
       },
     }),
   ], options.meta)
+}
+
+/** One cookie's value from a `Cookie` header. */
+function readCookieValue(header: unknown, name: string): string | undefined {
+  if (typeof header !== 'string') return undefined
+  for (const part of header.split(';')) {
+    const [key, ...rest] = part.trim().split('=')
+    if (key === name && rest.length > 0) {
+      try {
+        return decodeURIComponent(rest.join('='))
+      } catch {
+        return undefined
+      }
+    }
+  }
+  return undefined
 }

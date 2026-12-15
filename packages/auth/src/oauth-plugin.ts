@@ -6,6 +6,7 @@ import { MfaRequiredError } from './auth.js'
 import { ACCOUNT_META, DEFAULT_AUTH_RATE_LIMIT } from './routes.js'
 import { OAuth, OAuthProviderConfigError, type OAuthOptions, type OAuthProvider, stripTrailingSlashes } from './oauth.js'
 import { PerTenant, type PerTenantOptions, type ProvidersSource } from './per-tenant.js'
+import { deliverLogin, isPath, resolveCallbackBase, resolveTarget, type CallbackBase, type LoginDelivery } from './login-delivery.js'
 
 /** The OAuth service, when providers are a fixed list. With per-tenant providers use {@link OAUTH_SERVICES}. */
 export const OAUTH = createToken<OAuth>('auth.oauth')
@@ -72,14 +73,28 @@ export interface OAuthRoutesOptions {
    * Base URL of your deployed app. The provider redirect_uri is built as
    * `${callbackBaseUrl}/auth/oauth/:provider/callback` and must be registered
    * with each provider.
+   *
+   * Tenants on their own domains: pass a function of the request's `host` and
+   * resolved `tenantId` that returns the base for this request — after
+   * checking the host is one of that tenant's domains — or `undefined` to
+   * refuse (400 `AUTH_CALLBACK_HOST_REFUSED`). Both legs of a login resolve it
+   * the same way, so the redirect_uri matches.
    */
-  callbackBaseUrl: string
+  callbackBaseUrl: CallbackBase
   /**
-   * When set, the callback redirects the browser here after a successful login
-   * with `#access_token=…&refresh_token=…` in the fragment (for SPA flows).
-   * When omitted, the callback responds with JSON `{ user, accessToken, refreshToken }`.
+   * When set, the callback redirects the browser here after a successful
+   * login (for SPA flows); how the result travels is `delivery`. A path
+   * (`/after-login`) stays on the callback's own host. When omitted, the
+   * callback responds with JSON `{ user, accessToken, refreshToken }`.
    */
   successRedirect?: string
+  /**
+   * How the login reaches `successRedirect`: `'fragment'` (default) puts the
+   * tokens in `#access_token=…&refresh_token=…`; `'code'` puts a single-use,
+   * browser-bound `#login_code=…` there instead, which the page exchanges at
+   * `POST /auth/login/redeem` (from `authRoutes`) — no token in any URL.
+   */
+  delivery?: LoginDelivery
   /**
    * Where to send the browser when the account has MFA: the callback cannot
    * take a code, so it redirects here with `#mfa_challenge=…` in the fragment;
@@ -109,13 +124,21 @@ export interface OAuthRoutesOptions {
  * result is the page to send the browser to, with the challenge in the
  * fragment. Shared with the SAML routes.
  */
-export async function federatedLogin<T>(target: string | undefined, login: () => Promise<T>): Promise<T | { mfaRedirect: string }> {
+export async function federatedLogin<T>(
+  target: string | undefined,
+  login: () => Promise<T>,
+  /** Resolves a path `target` (`/mfa`) on this host; without it, `target` must be absolute. */
+  base?: string,
+): Promise<T | { mfaRedirect: string }> {
   try {
     return await login()
   } catch (err) {
     if (target === undefined || !(err instanceof MfaRequiredError) || err.challenge === undefined) throw err
-    const url = new URL(target)
-    url.hash = new URLSearchParams({ mfa_challenge: err.challenge }).toString()
+    const fragment = new URLSearchParams({ mfa_challenge: err.challenge }).toString()
+    // A path with no base stays relative: the browser keeps the request's host.
+    if (base === undefined && isPath(target)) return { mfaRedirect: `${target.split('#')[0]}#${fragment}` }
+    const url = base !== undefined ? resolveTarget(target, base) : new URL(target)
+    url.hash = fragment
     return { mfaRedirect: url.toString() }
   }
 }
@@ -142,8 +165,9 @@ const readCookie = (header: unknown, name: string): string | undefined => {
  */
 export function oauthRoutes(options: OAuthRoutesOptions): BasaltRoute[] {
   const oauth = () => (ctx().container as Container).get(OAUTH_SERVICES).current()
-  const base = stripTrailingSlashes(options.callbackBaseUrl)
-  const redirectUri = (provider: string): string => `${base}/auth/oauth/${provider}/callback`
+  const fixedBase = typeof options.callbackBaseUrl === 'string' ? stripTrailingSlashes(options.callbackBaseUrl) : undefined
+  const baseFor = async (headers: Record<string, unknown>): Promise<string> => fixedBase ?? (await resolveCallbackBase(options.callbackBaseUrl, headers))
+  const redirectUri = (base: string, provider: string): string => `${base}/auth/oauth/${provider}/callback`
   const secure = options.bindingCookie?.secure ?? isProductionEnvironment()
   const cookieName = secure ? '__Host-basalt_oauth' : 'basalt_oauth'
   const maxAge = options.bindingCookie?.maxAgeSeconds ?? 15 * 60
@@ -158,8 +182,9 @@ export function oauthRoutes(options: OAuthRoutesOptions): BasaltRoute[] {
       url: '/auth/oauth/:provider',
       meta: { ...ACCOUNT_META, ...limit },
       params: z.object({ provider: z.string() }),
-      async handler({ params, reply }) {
-        const { url, binding } = (await oauth()).authorize(params.provider, redirectUri(params.provider))
+      async handler({ params, request, reply }) {
+        const base = await baseFor(request.headers as Record<string, unknown>)
+        const { url, binding } = (await oauth()).authorize(params.provider, redirectUri(base, params.provider))
         return reply.code(302).header('set-cookie', cookie(binding, maxAge)).header('location', url).send()
       },
     }),
@@ -172,23 +197,24 @@ export function oauthRoutes(options: OAuthRoutesOptions): BasaltRoute[] {
       async handler({ params, query, request, reply }) {
         // Single-use: the binding cookie is cleared whatever the outcome.
         reply.header('set-cookie', cookie('', 0))
-        const result = await federatedLogin(options.mfaRedirect, async () =>
-          (await oauth()).callback(params.provider, {
-            code: query.code,
-            state: query.state,
-            redirectUri: redirectUri(params.provider),
-            binding: readCookie(request.headers.cookie, cookieName),
-          }),
+        const base = await baseFor(request.headers as Record<string, unknown>)
+        const result = await federatedLogin(
+          options.mfaRedirect,
+          async () =>
+            (await oauth()).callback(params.provider, {
+              code: query.code,
+              state: query.state,
+              redirectUri: redirectUri(base, params.provider),
+              binding: readCookie(request.headers.cookie, cookieName),
+            }),
+          base,
         )
         if ('mfaRedirect' in result) return reply.code(302).header('location', result.mfaRedirect).send()
         const { user, tokens } = result
         if (options.successRedirect) {
-          const url = new URL(options.successRedirect)
-          url.hash = new URLSearchParams({
-            access_token: tokens.accessToken,
-            refresh_token: tokens.refreshToken,
-          }).toString()
-          return reply.code(302).header('location', url.toString()).send()
+          const delivered = await deliverLogin(result, { successRedirect: options.successRedirect, delivery: options.delivery, base, secure })
+          if (delivered.cookie) reply.header('set-cookie', delivered.cookie)
+          return reply.code(302).header('location', delivered.location).send()
         }
         return { user, ...tokens }
       },

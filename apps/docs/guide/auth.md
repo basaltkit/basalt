@@ -276,6 +276,8 @@ fastifyPlugin({ routes: [...appRoutes, ...authRoutes(), ...mfaRoutes(), ...apiKe
 | --- | --- | --- |
 | `POST /auth/register` | `{ email, password }` | Always `202 { ok: true }` — enumeration-safe (see below). With `register: 'closed'`, `404`; see [Registration policy](#registration-policy) |
 | `POST /auth/login` | `{ email, password, mfaCode? }` | → `{ user, accessToken, refreshToken }` |
+| `POST /auth/login/mfa` | `{ challenge, code }` | the second step of an SSO login of an MFA account ([details](#sso-mfa)) |
+| `POST /auth/login/redeem` | `{ code }` | trades an SSO login's single-use `#login_code` (`delivery: 'code'`) from the browser holding its cookie → `{ user, accessToken, refreshToken }` ([details](#sso-domains-handoff)) |
 | `POST /auth/refresh` | `{ refreshToken }` | new token pair; kills the family on reuse |
 | `POST /auth/logout` | `{ refreshToken? }` (body optional) | `204`; revokes the refresh family when given, and ends the cookie / `x-session-id` session and expires the cookie. A cookie-only SPA sends no body. A cross-site cookie-only logout is refused (`403 AUTH_CSRF_REJECTED`) |
 | `GET /auth/me` | — | `meta.auth` — requires `Authorization: Bearer <jwt>` |
@@ -1268,6 +1270,39 @@ right one spends it. In code: `auth.completeMfaChallenge(challenge, code)`.
 An IdP that enforces its own second factor can skip this per provider:
 `mfa: 'skip'` on a `SamlProvider` (and on `oauthPlugin`, for all its providers).
 
+### Tenants on their own domains, and no tokens in a URL {#sso-domains-handoff}
+
+A firm that signs in on its own domain (`escritorio-a.ao`) needs the callback on
+that domain. Pass `callbackBaseUrl` as a function of the request's host and
+resolved tenant. It returns the base for this request, after checking that the
+host is one of that tenant's domains, or `undefined` to refuse with
+`400 AUTH_CALLBACK_HOST_REFUSED`. Both legs of the login resolve it the same
+way, so the `redirect_uri` matches. Register each domain's callback with the
+provider. For SAML, the ACS is the provider's own `callbackUrl`, which a
+per-tenant `providers({ tenantId })` can already set per domain.
+
+`successRedirect` and `mfaRedirect` may be paths (`/sso/done`). A path stays on
+the host the login came back to, so one configuration serves every domain.
+
+`delivery: 'code'` keeps the tokens out of every URL. The browser lands on
+`successRedirect` with `#login_code=…`: a single-use code that lives 60 seconds
+and is bound to that browser by an HttpOnly cookie. The page posts it to
+`POST /auth/login/redeem` (part of `authRoutes()`) and gets
+`{ user, accessToken, refreshToken }` and a session, like `POST /auth/login`. A
+code read from a log or a Referer is useless in another browser, and a second
+redeem is `400 AUTH_TOKEN_INVALID`.
+
+```ts
+const domains = await tenantDomains() // your data: host → https://host, per tenant
+oauthRoutes({
+  callbackBaseUrl: ({ host, tenantId }) => (host && domains.of(tenantId)?.has(host) ? `https://${host}` : undefined),
+  successRedirect: '/sso/done',
+  mfaRedirect: '/sso/code',
+  delivery: 'code',
+})
+samlRoutes({ successRedirect: '/sso/done', mfaRedirect: '/sso/code', delivery: 'code' })
+```
+
 ## Password reset (end-to-end)
 
 The module never sends email — it emits a hook carrying a single-use token
@@ -1769,8 +1804,9 @@ synchronous; with an async one they return promises — `Auth` awaits both.
 | `mfa` | `'required' \| 'skip'` | `'required'` | An existing account with MFA enabled is refused (`AUTH_MFA_REQUIRED`); `'skip'` only for an IdP that enforces its own MFA |
 | `timeoutMs` | `number` | `10_000` | Deadline for every request to a provider (token endpoint, userinfo) |
 | `subjectConflict` | `'refuse' \| 'link'` | `'refuse'` | A different subject of a provider asserting the email of an account already linked to that provider: refused (`AUTH_ACCOUNT_LINK_CONFLICT`), or also linked (`'link'`, only for an IdP that re-issues subjects) |
-| `callbackBaseUrl` (routes) | `string` | — (required) | Public base URL of your app; the redirect URI is `${callbackBaseUrl}/auth/oauth/:provider/callback` and must be registered with each provider |
-| `successRedirect` (routes) | `string` | — (JSON response) | Bounce the browser here with `#access_token=…&refresh_token=…` instead of returning JSON — the SPA flow |
+| `callbackBaseUrl` (routes) | `string \| ({ host, tenantId }) => string \| undefined` | — (required) | Public base URL of your app; the redirect URI is `${callbackBaseUrl}/auth/oauth/:provider/callback` and must be registered with each provider. A function serves tenants on their own domains ([details](#sso-domains-handoff)) |
+| `successRedirect` (routes) | `string` | — (JSON response) | Bounce the browser here (a URL, or a path on the callback's host) instead of returning JSON — the SPA flow |
+| `delivery` (routes) | `'fragment' \| 'code'` | `'fragment'` | `'fragment'`: `#access_token=…&refresh_token=…`. `'code'`: a single-use, browser-bound `#login_code=…` traded at `POST /auth/login/redeem` |
 | `bindingCookie` (routes) | `{ secure?, maxAgeSeconds? }` | secure unless `NODE_ENV` is `development`/`test`, 15 min | The HttpOnly cookie binding the flow to the browser (`__Host-basalt_oauth` when secure) |
 | `rateLimit` (routes) | `{ limit, windowMs } \| false` | 10 / min per ip and route | `meta.rateLimit` on both routes (enforced by the http `securityPlugin`) |
 

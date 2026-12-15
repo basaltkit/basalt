@@ -2,7 +2,7 @@ import { createHash, generateKeyPairSync } from 'node:crypto'
 import { inflateRawSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createApp } from '@basaltkit/core'
-import { Auth, MemoryUserSource, authPlugin } from '@basaltkit/auth'
+import { Auth, MemoryUserSource, authPlugin, authRoutes } from '@basaltkit/auth'
 import { signSamlPost } from '@node-saml/node-saml/lib/saml-post-signing.js'
 import {
   Saml,
@@ -172,13 +172,13 @@ describe.skipIf(!fastifyModule)('FA-057 · samlRoutes set and require the bindin
     generateServiceProviderMetadata: () => '<x/>',
   }
 
-  async function bootApp() {
+  async function bootApp(routes: Parameters<typeof samlRoutes>[0] = { bindingCookie: { secure: true } }, extra: unknown[] = []) {
     const { fastifyPlugin, FASTIFY } = fastifyModule!
     const app = await createApp({
       plugins: [
         authPlugin({ users: new MemoryUserSource(), secret: 'x'.repeat(32) }),
         samlPlugin({ providers: [acme], createClient: () => client }),
-        fastifyPlugin({ routes: samlRoutes({ bindingCookie: { secure: true } }) }),
+        fastifyPlugin({ routes: [...samlRoutes(routes), ...(extra as never[])] }),
       ] as never,
     }).boot()
     shutdown = () => app.shutdown()
@@ -225,6 +225,30 @@ describe.skipIf(!fastifyModule)('FA-057 · samlRoutes set and require the bindin
     expect(boom.json().error.code).toBe('AUTH_SAML_RESPONSE_INVALID')
     const long = await f.inject({ method: 'POST', url: '/auth/saml/acme/acs', payload: { SAMLResponse: STUB, RelayState: 'r'.repeat(2000) } })
     expect(long.statusCode).toBe(400)
+  })
+
+  it("delivery: 'code' with a path successRedirect: #login_code on the ACS host, redeemed once (E25b)", async () => {
+    const f = await bootApp({ bindingCookie: { secure: true }, successRedirect: '/sso/done', delivery: 'code' }, authRoutes())
+    const login = await f.inject({ method: 'GET', url: '/auth/saml/acme/login' })
+    const binding = decodeURIComponent(/^__Host-basalt_saml=([^;]+)/.exec(String(login.headers['set-cookie']))![1]!)
+    const acs = await f.inject({
+      method: 'POST',
+      url: '/auth/saml/acme/acs',
+      headers: { cookie: `__Host-basalt_saml=${encodeURIComponent(binding)}` },
+      payload: { SAMLResponse: STUB, RelayState: samlRelayStateFor(binding) },
+    })
+    expect(acs.statusCode).toBe(302)
+    const location = String(acs.headers['location'])
+    expect(location).toMatch(/^\/sso\/done#login_code=/) // relative: the browser keeps the host the IdP posted to
+    expect(location).not.toMatch(/access_token/)
+    const code = new URLSearchParams(location.split('#')[1]).get('login_code')!
+    const cookies = ([] as string[]).concat(acs.headers['set-cookie'] as unknown as string[])
+    const handoff = cookies.find((c) => c.startsWith('__Host-basalt_login='))!
+    expect(handoff).toMatch(/HttpOnly; SameSite=Lax; Max-Age=120; Secure$/)
+    const redeemed = await f.inject({ method: 'POST', url: '/auth/login/redeem', headers: { cookie: handoff.split(';')[0] }, payload: { code } })
+    expect(redeemed.statusCode).toBe(200)
+    const again = await f.inject({ method: 'POST', url: '/auth/login/redeem', headers: { cookie: handoff.split(';')[0] }, payload: { code } })
+    expect(again.statusCode).toBe(400)
   })
 
   it('the login and ACS routes are rate-limited by default', () => {

@@ -85,7 +85,10 @@ class ExpressReply implements HttpReply {
     return this
   }
   header(name: string, value: string): this {
-    this.res.setHeader(name, value)
+    // Each Set-Cookie is its own header line: a second cookie must not replace
+    // the first (Fastify appends them too).
+    if (name.toLowerCase() === 'set-cookie') this.res.append('set-cookie', value)
+    else this.res.setHeader(name, value)
     return this
   }
   send(payload: unknown): this {

@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { BasaltError, createToken, ctx, definePlugin, isProductionEnvironment, type Container } from '@basaltkit/core'
-import { AUTH, federatedLogin, PerTenant, type Auth, type ProvidersSource, type PublicUser, type TokenPair } from '@basaltkit/auth'
+import { AUTH, deliverLogin, federatedLogin, PerTenant, type Auth, type LoginDelivery, type ProvidersSource, type PublicUser, type TokenPair } from '@basaltkit/auth'
 import { route, type BasaltRoute } from '@basaltkit/http'
 import { z } from 'zod'
 import { generateServiceProviderMetadata, SAML } from '@node-saml/node-saml'
@@ -790,10 +790,18 @@ export function samlPlugin(options: SamlPluginOptions) {
 
 export interface SamlRoutesOptions {
   /**
-   * When set, the ACS redirects the browser here after login with
-   * `#access_token=…&refresh_token=…`. Omitted → JSON `{ user, accessToken, refreshToken }`.
+   * When set, the ACS redirects the browser here after login; how the result
+   * travels is `delivery`. A path (`/after-login`) stays on the host the IdP
+   * posted to — the tenant's own domain when its provider's `callbackUrl` is.
+   * Omitted → JSON `{ user, accessToken, refreshToken }`.
    */
   successRedirect?: string
+  /**
+   * `'fragment'` (default): `#access_token=…&refresh_token=…`. `'code'`: a
+   * single-use, browser-bound `#login_code=…` the page exchanges at
+   * `POST /auth/login/redeem` (from `authRoutes`) — no token in any URL.
+   */
+  delivery?: LoginDelivery
   /**
    * Where to send the browser when the account has MFA: the ACS cannot take a
    * code, so it redirects here with `#mfa_challenge=…`; the page asks for the
@@ -890,12 +898,14 @@ export function samlRoutes(options: SamlRoutesOptions = {}): BasaltRoute[] {
         if ('mfaRedirect' in result) return reply.code(302).header('location', result.mfaRedirect).send()
         const { user, tokens } = result
         if (options.successRedirect) {
-          const url = new URL(options.successRedirect)
-          url.hash = new URLSearchParams({
-            access_token: tokens.accessToken,
-            refresh_token: tokens.refreshToken,
-          }).toString()
-          return reply.code(302).header('location', url.toString()).send()
+          const delivered = await deliverLogin(result, {
+            successRedirect: options.successRedirect,
+            delivery: options.delivery,
+            base: undefined,
+            secure,
+          })
+          if (delivered.cookie) reply.header('set-cookie', delivered.cookie)
+          return reply.code(302).header('location', delivered.location).send()
         }
         return { user, ...tokens }
       },
