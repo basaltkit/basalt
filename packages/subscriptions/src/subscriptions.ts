@@ -29,18 +29,21 @@ export class NotSubscribedError extends BasaltError {
 
 export class FeatureUnavailableError extends BasaltError {
   readonly status = 403
-  constructor(feature: string) {
-    super('BILLING_FEATURE_UNAVAILABLE', `The feature "${feature}" is not available on this plan.`)
+  constructor(readonly feature: string) {
+    // `details` carries the feature, so a translated message (`httpErrorsPlugin({ messages })`) can name it.
+    super('BILLING_FEATURE_UNAVAILABLE', `The feature "${feature}" is not available on this plan.`, { details: { feature } })
   }
 }
 
 export class QuotaExceededError extends BasaltError {
   readonly status = 402
-  constructor(feature: string, remaining: number) {
-    super(
-      'BILLING_QUOTA_EXCEEDED',
-      `Quota exceeded for "${feature}" (remaining: ${remaining}).`,
-    )
+  constructor(
+    readonly feature: string,
+    readonly remaining: number,
+  ) {
+    super('BILLING_QUOTA_EXCEEDED', `Quota exceeded for "${feature}" (remaining: ${remaining}).`, {
+      details: { feature, remaining },
+    })
   }
 }
 

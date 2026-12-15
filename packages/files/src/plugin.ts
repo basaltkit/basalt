@@ -14,6 +14,8 @@ declare module '@basaltkit/core' {
     'file:scanned': { file: FileRecord }
     /** The `scanner` could not judge an upload; the file stays unscanned (quarantined under `requireScan`). */
     'file:scan-failed': { file: FileRecord; error: unknown }
+    /** A download or `files.verify()` read bytes that do not match the upload's SHA-256. */
+    'file:integrity-failed': { file: FileRecord; actual: string }
   }
 }
 
@@ -36,6 +38,8 @@ export interface FilesPluginOptions {
    * a job can retry with `scanFile()`.
    */
   scanner?: FileScanner
+  /** Check every download against the upload's SHA-256 — see {@link FilesOptions.verifyDownloads}. Default `false`. */
+  verifyDownloads?: boolean
 }
 
 export function filesPlugin(options: FilesPluginOptions) {
@@ -55,6 +59,7 @@ export function filesPlugin(options: FilesPluginOptions) {
           ...(options.maxTotalBytes !== undefined ? { maxTotalBytes: options.maxTotalBytes } : {}),
           ...(options.checkQuota ? { checkQuota: options.checkQuota } : {}),
           ...(options.requireScan !== undefined ? { requireScan: options.requireScan } : {}),
+          ...(options.verifyDownloads !== undefined ? { verifyDownloads: options.verifyDownloads } : {}),
         }, () => metadata.get('tenancy:active').length > 0)
       })
       const scanner = options.scanner

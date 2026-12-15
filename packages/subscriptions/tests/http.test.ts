@@ -77,6 +77,7 @@ describe('subscription guards over HTTP', () => {
     })
     expect(freeFeature.statusCode).toBe(403)
     expect(freeFeature.json().error.code).toBe('BILLING_FEATURE_UNAVAILABLE')
+    expect(freeFeature.json().error.details).toEqual({ feature: 'api' })
 
     await subscriptions.subscribe('acme', 'pro')
     const withPlan = await server.inject({

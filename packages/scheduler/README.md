@@ -401,6 +401,22 @@ schedulerPlugin({
 })
 ```
 
+### Ready-made locks
+
+You rarely write one: two ship with the package and take the client you already have.
+
+```ts
+import { redisScheduleLock, scheduleLockTableSql, sqlScheduleLock } from '@basaltkit/scheduler'
+
+schedulerPlugin({ lock: redisScheduleLock(redis) }) // ioredis: SET … PX … NX, compare-and-delete release
+
+// No Redis — a table (create it once: scheduleLockTableSql()), one atomic upsert per acquire
+schedulerPlugin({ lock: sqlScheduleLock({ execute: (sql, params) => prisma.$executeRawUnsafe(sql, ...params) }) })
+```
+
+Both are also a `ReconcilerLock` (`release` frees only a key this process still holds). `sqlScheduleLock`
+takes `dialect: 'postgres' | 'sqlite'` (default `postgres`) and `table` (default `basalt_schedule_locks`).
+
 ### The `ScheduleLock` contract
 
 ```ts

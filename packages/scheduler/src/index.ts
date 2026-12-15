@@ -5,6 +5,16 @@ import { cronMatches, cronToString, parseCron, type CronFields } from './cron.js
 export { CronParseError, cronMatches, parseCron, fieldMatches, zonedParts } from './cron.js'
 export type { CronFields, ZonedParts } from './cron.js'
 export { defineReconciler } from './reconciler.js'
+export {
+  redisScheduleLock,
+  sqlScheduleLock,
+  scheduleLockTableSql,
+  type DistributedLock,
+  type RedisLockClient,
+  type RedisScheduleLockOptions,
+  type SqlExecute,
+  type SqlScheduleLockOptions,
+} from './locks.js'
 export type {
   Reconciler,
   ReconcilerLock,

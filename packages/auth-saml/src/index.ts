@@ -653,7 +653,7 @@ export class Saml {
     } else if (!bound) {
       throw new SamlResponseInvalidError('the assertion has no identifier to enforce single use')
     }
-    return this.auth.socialLogin(email, { emailVerified: true })
+    return this.auth.socialLogin(email, { emailVerified: true, via: { method: 'saml', provider: provider.name } })
   }
 
   /** SP metadata XML (hand this to the IdP admin to register the SP). */

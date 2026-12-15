@@ -128,23 +128,52 @@ intervalos `a-b`, listas com vírgulas; nomes como `MON` são rejeitados com um
 horizontalmente cada réplica tem o seu próprio scheduler, por isso uma entrada
 `daily()` simples corre em todos os pods — N× a tua reconciliação de billing.
 Marca a entrada com `.onOneServer()` e dá ao plugin um lock atómico entre
-réplicas (qualquer store com set-if-absent + TTL; Redis como exemplo):
+réplicas. Há dois prontos a usar, sobre o cliente que já tens — sem dependências
+novas:
 
 ```ts
-import { schedulerPlugin, type ScheduleLock } from '@basaltkit/scheduler'
+import { schedulerPlugin, redisScheduleLock, sqlScheduleLock } from '@basaltkit/scheduler'
 
+schedulerPlugin({
+  lock: redisScheduleLock(redis), // um cliente ioredis
+  define: (schedule) => {
+    schedule.job(ReconcileBilling).daily().at('03:00').onOneServer()
+  },
+})
+```
+
+Sem Redis? Usa a base de dados. O `sqlScheduleLock` faz um upsert atómico numa
+tabela pequena — cria-a uma vez numa migração com `scheduleLockTableSql()`:
+
+```ts
+import { scheduleLockTableSql, sqlScheduleLock } from '@basaltkit/scheduler'
+
+// migração: CREATE TABLE IF NOT EXISTS basalt_schedule_locks (key, owner, expires_at)
+await prisma.$executeRawUnsafe(scheduleLockTableSql())
+
+schedulerPlugin({
+  lock: sqlScheduleLock({ execute: (sql, params) => prisma.$executeRawUnsafe(sql, ...params) }),
+  define,
+})
+```
+
+O `execute` corre uma instrução e devolve o número de linhas afetadas — com `pg` é
+`(sql, params) => pool.query(sql, params).then((r) => r.rowCount ?? 0)`; passa
+`dialect: 'sqlite'` para `node:sqlite` numa só máquina. A expiração compara os
+relógios das réplicas, por isso mantém-nos em NTP.
+
+Os dois locks servem também o `defineReconciler({ lock })`: implementam `release`,
+e só libertam uma chave que este processo ainda detém — uma execução que passou o
+TTL nunca liberta o lock que um novo detentor tomou.
+
+Qualquer outro store também serve — implementa tu o `ScheduleLock`:
+
+```ts
 const lock: ScheduleLock = {
   async acquire(key, ttlMs) {
     return (await redis.set(key, '1', 'PX', ttlMs, 'NX')) === 'OK'
   },
 }
-
-schedulerPlugin({
-  lock,
-  define: (schedule) => {
-    schedule.job(ReconcileBilling).daily().at('03:00').onOneServer()
-  },
-})
 ```
 
 O contrato `ScheduleLock` é um método — `acquire(key, ttlMs)` — e tem de ser

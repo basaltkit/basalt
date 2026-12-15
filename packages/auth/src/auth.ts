@@ -219,6 +219,27 @@ export class AccountDisabledError extends BasaltError {
   }
 }
 
+/**
+ * The credentials were right, but the `signInMethod` policy does not let this
+ * account sign in this way — e.g. a firm that requires SSO refuses passwords.
+ * Raised only after the credentials checked out.
+ */
+export class SignInMethodNotAllowedError extends BasaltError {
+  readonly status = 403
+  constructor(readonly method: SignInMethod) {
+    super('AUTH_METHOD_NOT_ALLOWED', 'This account cannot sign in this way.', { details: { method } })
+  }
+}
+
+/** How a login proved who the user is: `password` ({@link Auth.login}), `social` (OAuth/OIDC) or `saml`. */
+export type SignInMethod = 'password' | 'social' | 'saml'
+
+/** What {@link AuthOptions.signInMethod} is told about a login. `provider` is the OAuth/SAML provider name. */
+export interface SignInAttempt {
+  method: SignInMethod
+  provider?: string
+}
+
 export class RegistrationClosedError extends BasaltError {
   readonly status = 404
   constructor() {
@@ -483,6 +504,16 @@ export interface AuthOptions {
    * Default: every account may sign in.
    */
   canSignIn?: (user: PublicUser) => boolean | Promise<boolean>
+  /**
+   * Whether this account may sign in THIS way — consulted once, at login, after
+   * the credentials checked out (unlike `canSignIn`, which runs on every
+   * request). Return `false` to refuse with `403 AUTH_METHOD_NOT_ALLOWED`:
+   * `(user, { method }) => method !== 'password' || !ssoRequiredFor(user)`.
+   * Covers {@link Auth.login} (`password`), OAuth/OIDC (`social`, with the
+   * provider) and SAML (`saml`). A passkey login is the app's own
+   * `createSession` call: check it there. Default: every method.
+   */
+  signInMethod?: (user: PublicUser, attempt: SignInAttempt) => boolean | Promise<boolean>
   /** Store for verification/reset tokens. Default: in-memory. */
   tokens?: AuthTokenStore
   /** Email-verification link lifetime. Default 24h. */
@@ -571,6 +602,7 @@ export class Auth {
   private readonly enumerationSafeRegister: boolean
   private readonly registerPolicy: RegisterPolicy | undefined
   private readonly canSignInPolicy: ((user: PublicUser) => boolean | Promise<boolean>) | undefined
+  private readonly signInMethodPolicy: AuthOptions['signInMethod']
   private readonly tokenClaims: TokenClaimsFn | undefined
 
   constructor(options: AuthOptions) {
@@ -626,6 +658,7 @@ export class Auth {
     this.enumerationSafeRegister = options.enumerationSafeRegister ?? true
     this.registerPolicy = options.registerPolicy
     this.canSignInPolicy = options.canSignIn
+    this.signInMethodPolicy = options.signInMethod
     this.tokenClaims = options.tokenClaims
   }
 
@@ -727,6 +760,12 @@ export class Auth {
        */
       subjectConflict?: 'refuse' | 'link'
       /**
+       * How the provider authenticated the user, for the `signInMethod` policy.
+       * Default `{ method: 'social', provider: identity?.provider }`; the SAML
+       * plugin passes `{ method: 'saml', provider }`.
+       */
+      via?: SignInAttempt
+      /**
        * The tenant this login happens on, for the {@link RegisterPolicy}.
        * Default: the current request's `ctx().tenant?.id`.
        */
@@ -739,6 +778,7 @@ export class Auth {
       if (!isLinkPart(identity.provider) || !isLinkPart(identity.subject)) throw new SocialLinkRefusedError()
     }
     const amr = ['fed']
+    const via: SignInAttempt = options.via ?? { method: 'social', ...(identity ? { provider: identity.provider } : {}) }
 
     // 1. A known provider account: the link decides, not the email.
     if (identity) {
@@ -747,7 +787,7 @@ export class Auth {
         const linked = await this.users.findById(link.userId)
         if (linked) {
           await this.requireMfaForSocial(linked, options, amr)
-          return this.finishSocialLogin(linked, false, amr)
+          return this.finishSocialLogin(linked, false, amr, via)
         }
         // The account is gone: the stale link must not block a fresh start.
         await this.accountLinks.remove(identity.provider, identity.subject)
@@ -794,7 +834,7 @@ export class Auth {
       }
     }
     if (identity) await this.linkIdentity(identity, user, email)
-    return this.finishSocialLogin(user, created, amr)
+    return this.finishSocialLogin(user, created, amr, via)
   }
 
   /** Records the link; a concurrent first login that bound the subject elsewhere wins. */
@@ -826,8 +866,10 @@ export class Auth {
     user: AuthUser,
     created: boolean,
     amr: string[],
+    via: SignInAttempt,
   ): Promise<{ user: PublicUser; tokens: TokenPair; created: boolean; amr: string[] }> {
     await this.assertCanSignIn(user)
+    await this.assertSignInMethod(user, via)
     const claims = await this.customClaims(user, 'social', amr)
     const tokens = await this.issueTokens(user.id, undefined, amr, claims)
     await this.hooks?.emit('auth:login', { user: publicUser(user) })
@@ -973,6 +1015,7 @@ export class Auth {
     }
     // After the password, so only the account's owner learns it is disabled.
     await this.assertCanSignIn(user)
+    await this.assertSignInMethod(user, { method: 'password' })
 
     const amr = ['pwd']
     if (await this.isMfaEnabled(user.id)) {
@@ -1188,6 +1231,14 @@ export class Auth {
   async canSignIn(user: AuthUser | PublicUser): Promise<boolean> {
     if (!this.canSignInPolicy) return true
     return (await this.canSignInPolicy(publicUser(user as AuthUser))) === true
+  }
+
+  /** Throws {@link SignInMethodNotAllowedError} when the `signInMethod` policy refuses this login. */
+  private async assertSignInMethod(user: AuthUser, attempt: SignInAttempt): Promise<void> {
+    if (!this.signInMethodPolicy) return
+    if ((await this.signInMethodPolicy(publicUser(user), attempt)) === true) return
+    await this.hooks?.emit('auth:method_refused', { userId: user.id, method: attempt.method, ...(attempt.provider !== undefined ? { provider: attempt.provider } : {}) })
+    throw new SignInMethodNotAllowedError(attempt.method)
   }
 
   /** Throws {@link AccountDisabledError} when `canSignIn` refuses `user`. */

@@ -410,6 +410,13 @@ existente acrescenta-os na próxima migração (`basalt prisma:sync`, depois
 e guarda o `ip` e o `userAgent` do cliente. O IP é dado pessoal: com
 `createPiiMinimizingRedactor({ key })` é guardado como pseudónimo.
 
+**Uma palavra do domínio que parece um segredo.** O redactor por defeito mascara
+chaves feitas de palavras como `auth`, `mfa`, `otp` ou `token` — por isso
+`mfaDispensado`/`mfaWaived` fica `[redacted]`. Mantém legíveis as chaves que
+verificaste com `auditPlugin({ redact: createAuditRedactor({ allowKeys: ['mfaWaived'] }) })`
+(ou um predicado); todas as outras chaves com ar de segredo continuam mascaradas.
+O `createPiiMinimizingRedactor({ key, allowKeys })` aceita a mesma opção.
+
 O SQLite migra as novas colunas automaticamente; no Prisma, adiciona-as ao modelo
 e migra primeiro (o [README do `@basaltkit/audit-prisma`](https://github.com/basaltkit/basalt/tree/main/packages/audit-prisma#upgrading-from-11)
 tem o SQL). Depois, faz a base de dados impor também o append-only:

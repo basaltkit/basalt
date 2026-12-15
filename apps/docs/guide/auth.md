@@ -553,12 +553,12 @@ the tenant of the surrounding `tenancy.run`.
 ### Disabled accounts: `canSignIn` {#can-sign-in}
 
 An account that is suspended, graduated or blocked should stop working at
-once, not when its tokens expire. Give `createAuth` a `canSignIn` policy:
+once, not when its tokens expire. Give `authPlugin` a `canSignIn` policy:
 
 ```ts
-const auth = createAuth({
-  store,
-  jwtSecret: env.JWT_SECRET,
+authPlugin({
+  users,
+  secret: env.JWT_SECRET,
   canSignIn: (user) => user.status === 'active',
 })
 ```
@@ -571,6 +571,27 @@ the old refresh token cannot be replayed later. The policy reads the
 `PublicUser` your store returns: keep the field it checks in the store, so a
 change is seen on the next request. `auth.canSignIn(user)` and
 `auth.assertCanSignIn(user)` run the same check from your own code.
+
+### Requiring SSO: `signInMethod` {#sign-in-method}
+
+`canSignIn` answers *whether* an account may be used; `signInMethod` answers
+*how* it may sign in. It is asked once, at login, after the credentials checked
+out — so a firm that has switched on SSO can refuse passwords:
+
+```ts
+authPlugin({
+  users,
+  secret: env.JWT_SECRET,
+  signInMethod: async (user, { method }) =>
+    method !== 'password' || !(await firms.requiresSso(user.email)),
+})
+```
+
+`method` is `'password'` (`auth.login`), `'social'` (OAuth/OIDC, with the
+`provider` name) or `'saml'`. A refusal is `403 AUTH_METHOD_NOT_ALLOWED`
+(`SignInMethodNotAllowedError`, `details: { method }`) and the
+`auth:method_refused` hook. A passkey login ends in your own `createSession()`
+call — check the policy there if passkeys are allowed.
 
 ## Guarding routes and reading the user
 
