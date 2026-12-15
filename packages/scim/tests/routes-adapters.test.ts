@@ -79,6 +79,11 @@ for (const kind of ['fastify', 'express', 'hono'] as const) {
       expect(anonymous.status).toBe(401)
       expect(anonymous.headers.get('www-authenticate')).toBe('Bearer')
       expect(((await anonymous.json()) as { error: { code: string } }).error.code).toBe('AUTH_APIKEY_REQUIRED')
+      // A key that does not verify says so, on this route only (no global rejectInvalid).
+      const dead = await fetch(`${live.base}/Users`, { headers: { authorization: 'Bearer mk_dead_0000000000000000000000000000' } })
+      expect(dead.status).toBe(401)
+      expect(dead.headers.get('www-authenticate')).toContain('invalid_token')
+      expect(((await dead.json()) as { error: { code: string } }).error.code).toBe('AUTH_APIKEY_INVALID')
       expect((await call('GET', '/Users', undefined, live.keys.narrow)).status).toBe(403)
     })
 
