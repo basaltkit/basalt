@@ -3,9 +3,9 @@ import { BasaltError, createToken, ctx, definePlugin, ensureMetadata, parseDurat
 import { STORAGE, type Disk } from '@basaltkit/storage'
 import { route, stream, upload, type BasaltRoute } from '@basaltkit/http'
 import { z } from 'zod'
-import { Files, SINGLE_TENANT_SCOPE, type FileValidation, type FilesOptions } from './files.js'
+import { Files, type FileValidation, type FilesOptions } from './files.js'
 import type { FileMetadata, FileRecord, FileStore } from './store.js'
-import { scanFile, type FileScanner } from './scan.js'
+import type { FileScanner } from './scan.js'
 
 declare module '@basaltkit/core' {
   interface BasaltHooks {
@@ -31,11 +31,14 @@ export interface FilesPluginOptions {
   /** Quarantine until scanned (or from a date, `{ since }`) — see {@link FilesOptions.requireScan}. Default `false`. */
   requireScan?: FilesOptions['requireScan']
   /**
-   * Scans every upload as it lands (e.g. `clamavScanner()`), recording the
-   * verdict with `markScanned`. The upload itself never fails on the scanner:
-   * when it cannot judge (daemon down, timeout) the file stays unscanned —
-   * quarantined under `requireScan` — and `file:scan-failed` is emitted, so
-   * a job can retry with `scanFile()`.
+   * Scans every upload before `upload()` returns (e.g. `clamavScanner()`),
+   * recording the verdict with `markScanned`; the record returned carries it.
+   * By default the upload never fails on the scanner: when it cannot judge
+   * (daemon down, timeout) the file stays unscanned — quarantined under
+   * `requireScan` — and `file:scan-failed` is emitted, so a job can retry with
+   * `scanFile()`. Per upload, `scan: 'reject'` refuses an infected or
+   * unscannable file (nothing kept) and `scan: 'skip'` exempts bytes the
+   * server produced — see `UploadInput.scan`.
    */
   scanner?: FileScanner
   /**
@@ -67,29 +70,10 @@ export function filesPlugin(options: FilesPluginOptions) {
           ...(options.checkQuota ? { checkQuota: options.checkQuota } : {}),
           ...(options.requireScan !== undefined ? { requireScan: options.requireScan } : {}),
           ...(options.verifyDownloads !== undefined ? { verifyDownloads: options.verifyDownloads } : {}),
+          ...(options.scanner ? { scanner: options.scanner } : {}),
+          ...(options.scanFailure !== undefined ? { scanFailure: options.scanFailure } : {}),
         }, () => metadata.get('tenancy:active').length > 0)
       })
-      const scanner = options.scanner
-      if (scanner) {
-        hooks.on('file:uploaded', async ({ file }) => {
-          try {
-            // The record's own tenant: the hook may fire outside a request (a job
-            // uploading with an explicit tenantId), where ctx() has none.
-            await scanFile(container.get(FILES), scanner, file.id, file.tenantId === SINGLE_TENANT_SCOPE ? undefined : file.tenantId)
-          } catch (error) {
-            let deleted = false
-            if (options.scanFailure === 'delete') {
-              try {
-                await container.get(FILES).delete(file.id, file.tenantId === SINGLE_TENANT_SCOPE ? undefined : file.tenantId)
-                deleted = true
-              } catch {
-                // Kept after all: still unscanned, still quarantined under requireScan.
-              }
-            }
-            await hooks.emit('file:scan-failed', { file, error, ...(deleted ? { deleted } : {}) })
-          }
-        })
-      }
     },
   })
 }
@@ -116,6 +100,13 @@ export interface FileRouteUser {
 }
 
 export interface FileRoutesOptions {
+  /**
+   * `'reject'`: `POST /files` refuses an upload the `scanner` reports not clean
+   * (422 `FILE_INFECTED`) or cannot scan (503 `FILE_SCAN_UNAVAILABLE`), keeping
+   * nothing — see `UploadInput.scan`. Needs `filesPlugin({ scanner })`.
+   * Default: stored and judged, served only once clean under `requireScan`.
+   */
+  scan?: 'reject'
   /**
    * Decides whether `user` may perform `action` on `record`. `GET /files` keeps
    * only the records this allows for `'read'`. Replaces the default policy.
@@ -390,6 +381,7 @@ export function fileRoutes(options: FileRoutesOptions = {}): BasaltRoute[] {
                 contentType: file.declaredType,
                 uploadedBy: user.id,
                 ...(file.declaredLength !== undefined ? { contentLength: file.declaredLength } : {}),
+                ...(options.scan === 'reject' ? { scan: 'reject' as const } : {}),
               }),
             )
           }
