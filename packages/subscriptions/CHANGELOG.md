@@ -1,5 +1,16 @@
 # @basaltkit/subscriptions
 
+## 6.1.0
+
+### Minor Changes
+
+- b0226cd: `FeatureUnavailableError` and `QuotaExceededError` put the feature (and `remaining`) in `details` and as properties (LexFirma E18), so a translated message — `httpErrorsPlugin({ messages: { BILLING_FEATURE_UNAVAILABLE: … } })` — can name the feature: the HTTP body now carries `error.details: { feature }`.
+
+### Patch Changes
+
+- Updated dependencies [0c88a29]
+  - @basaltkit/http@3.4.0
+
 ## 6.0.0
 
 ### Major Changes
