@@ -1,5 +1,11 @@
 # @basaltkit/http
 
+## 3.4.1
+
+### Patch Changes
+
+- 6fdc0fa: The global rate limiter's `429 RATE_LIMITED` is answered through the error responder, so `httpErrorsPlugin({ messages: { RATE_LIMITED } })` translates it like any other code (LexFirma round 3). It used to skip the app's messages because it answers before routing.
+
 ## 3.4.0
 
 ### Minor Changes
