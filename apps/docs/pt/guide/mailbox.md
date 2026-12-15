@@ -78,6 +78,37 @@ A ligação é TLS na porta 993. `secure: false` lança erro a não ser que tamb
 passes `allowInsecure: true`, porque sem TLS a password pode atravessar a rede
 em claro. Obter, guardar e cifrar as credenciais é trabalho da app.
 
+### Microsoft 365 sem IMAP: o driver Graph {#graph}
+
+Muitos tenants Microsoft 365 desligam o IMAP. O `graphDriver` lê a mesma caixa
+pela API Graph — uma consulta `delta` por pasta, com o MIME de cada mensagem
+obtido tal como está, por isso o `parse()` vê o que o IMAP teria dado:
+
+```ts
+import { graphDriver } from '@basaltkit/mailbox/graph'
+
+const driver = graphDriver({
+  getAccessToken: () => tokens.forAccount(account), // Mail.Read; renova-o aqui
+  // user: 'ana@firm.ao',                           // permissão de aplicação em vez de 'me'
+})
+await syncMailbox({ driver, account, store, onMessage })
+```
+
+As pastas são identificadas pelo id Graph, com a caixa de entrada e os enviados
+marcados, por isso a escolha de pastas por defeito funciona igual. O
+`message.serverId` é o id da mensagem no Graph (o `uid` é `0`) e `\Seen`
+espelha o `isRead`. Um delta expirado (HTTP 410) relê a pasta e reporta `reset`.
+Só se seguem links do host Graph, por isso um cursor adulterado não consegue
+enviar o token para outro lado.
+
+### Quando a conta tem de ser religada {#auth-required}
+
+Um consentimento revogado, um refresh token expirado ou uma password mudada não
+são erros passageiros. Os dois drivers lançam `MailboxAuthRequiredError`
+(código `MAILBOX_AUTH_REQUIRED`) nesse caso, e o `syncMailbox` deixa-o passar
+sem o embrulhar: apanha-o, marca a conta como "religar" e deixa de a agendar até
+o utilizador voltar a entrar.
+
 ## Pôr a correr
 
 Uma sincronização por conta de cada vez — duas execuções sobrepostas lêem as
@@ -93,6 +124,9 @@ certo.
 - **Reinício de pasta.** Quando o servidor renumera uma pasta (`UIDVALIDITY` do
   IMAP), a pasta volta a ler-se desde o início e o resultado diz `reset: true`.
   As mensagens ficam com ids novos: deduplica também pelo `messageId`.
+- **Páginas vazias.** Um lote sem mensagens que ainda diz `more` é seguido
+  enquanto o cursor avança (uma ronda delta do Graph faz isto), até
+  `maxEmptyPages` (20) seguidas.
 - **Mensagens grandes.** Acima de `maxMessageBytes` (25 MiB por omissão) a
   mensagem não é descarregada; vai uma vez para `onSkipped` e a sincronização
   segue.

@@ -77,6 +77,36 @@ The connection is TLS on port 993. `secure: false` throws unless
 the network in clear. Obtaining, storing and encrypting the credentials is the
 app's job.
 
+### Microsoft 365 without IMAP: the Graph driver {#graph}
+
+Many Microsoft 365 tenants switch IMAP off. `graphDriver` reads the same
+mailbox over the Graph API — a `delta` query per folder, each message's MIME
+fetched as is, so `parse()` sees what IMAP would have given:
+
+```ts
+import { graphDriver } from '@basaltkit/mailbox/graph'
+
+const driver = graphDriver({
+  getAccessToken: () => tokens.forAccount(account), // Mail.Read; refresh it here
+  // user: 'ana@firm.ao',                           // application permission instead of 'me'
+})
+await syncMailbox({ driver, account, store, onMessage })
+```
+
+Folders are keyed by their Graph id, with the inbox and sent folder marked, so
+the default folder choice works unchanged. `message.serverId` is the Graph
+message id (`uid` is `0`), `\Seen` mirrors `isRead`. An expired delta (HTTP 410)
+re-reads the folder and reports `reset`. Only links on the Graph host are
+followed, so a tampered cursor cannot send the token elsewhere.
+
+### When the account must be reconnected {#auth-required}
+
+A revoked consent, an expired refresh token or a changed password is not a
+transient error. Both drivers throw `MailboxAuthRequiredError` (code
+`MAILBOX_AUTH_REQUIRED`) for it, and `syncMailbox` lets it through unwrapped:
+catch it, mark the account "reconnect", and stop scheduling it until the user
+signs in again.
+
 ## Running it
 
 Run one sync per account at a time — two overlapping runs read the same
@@ -92,6 +122,9 @@ tenant.
 - **Folder resets.** When the server renumbers a folder (IMAP `UIDVALIDITY`),
   the folder is read again from the start and its result says `reset: true`.
   The messages then have new ids: dedupe on the parsed `messageId` too.
+- **Empty pages.** A batch with no messages that still says `more` is followed
+  as long as its cursor moves (a Graph delta round does this), up to
+  `maxEmptyPages` (20) in a row.
 - **Large messages.** Over `maxMessageBytes` (25 MiB by default) a message is
   not downloaded; it goes to `onSkipped` once and the sync moves on.
 

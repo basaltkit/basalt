@@ -16,6 +16,10 @@
     "./imap": {
       "types": "./dist/imap.d.ts",
       "import": "./dist/imap.js"
+    },
+    "./graph": {
+      "types": "./dist/graph.d.ts",
+      "import": "./dist/graph.js"
     }
   },
   "files": [

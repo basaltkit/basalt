@@ -11,8 +11,10 @@ export interface MailboxFolder {
 interface MailboxEntryBase {
   /** Folder the message was read from. */
   folder: string
-  /** Server id of the message within the folder generation (IMAP UID). */
+  /** Server id of the message within the folder generation (IMAP UID); `0` for a server without numeric ids (Microsoft Graph — see {@link serverId}). */
   uid: number
+  /** The server's own id for the message: the IMAP UID as text, the Graph message id. */
+  serverId?: string
   /**
    * Stable key for this copy of the message: folder, folder generation and UID.
    * Use it to make the handler idempotent. After a folder reset the same mail
@@ -21,7 +23,7 @@ interface MailboxEntryBase {
   id: string
   /** Size in bytes the server reports. */
   size: number
-  /** IMAP flags (`\Seen`, `\Answered`…). Never changed by this package. */
+  /** IMAP-style flags (`\Seen`, `\Answered`…); other servers map theirs (Graph `isRead` → `\Seen`). Never changed by this package. */
   flags: string[]
   /** When the server received the message. */
   receivedAt?: Date
@@ -79,4 +81,20 @@ export interface MailboxDriver {
   listFolders(): Promise<MailboxFolder[]>
   fetch(input: MailboxFetchInput): Promise<MailboxFetchResult>
   close(): Promise<void>
+}
+
+/**
+ * The mailbox refused the credentials — a revoked OAuth consent, an expired
+ * refresh token, a changed password. Retrying will not help: show the user a
+ * "reconnect" prompt. Drivers throw it; `syncMailbox` lets it through as is.
+ */
+export class MailboxAuthRequiredError extends Error {
+  override readonly name = 'MailboxAuthRequiredError'
+  readonly code = 'MAILBOX_AUTH_REQUIRED'
+  constructor(
+    readonly driver: string,
+    options?: { cause?: unknown },
+  ) {
+    super(`the ${driver} mailbox refused the credentials: reconnect the account`, options)
+  }
 }

@@ -8,6 +8,8 @@ your own tables so mail can be filed against cases, clients or deals.
 - **Bounded.** `batchSize` per round trip, `maxMessagesPerRun` per call (a first sync of a large mailbox spreads over several runs), and messages over `maxMessageBytes` are reported without being downloaded.
 - **Bounded parsing.** `parse()` is `parseInbound` from [`@basaltkit/inbound-mail`](../inbound-mail/README.md): limits on size, depth, parts and attachments, sanitised filenames, SPF/DKIM/DMARC only from servers you trust.
 - **IMAP, Gmail and Microsoft 365.** `imapDriver` speaks IMAP with a password or an OAuth2 access token (XOAUTH2), over TLS. Plain text is refused unless you say otherwise.
+- **Microsoft 365 without IMAP.** `graphDriver` (`@basaltkit/mailbox/graph`) reads the same mailbox over the Graph API with delta queries — no extra dependency.
+- **Reconnect, not retry.** A refused credential (revoked consent, expired token) is `MailboxAuthRequiredError`, from either driver.
 
 No plugin, no routes, no storage of its own: you call `syncMailbox()` from a scheduled job and keep the cursors where you keep everything else.
 
