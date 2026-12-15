@@ -302,7 +302,7 @@ grants, live delegations (already narrowed to what the delegator holds) and the
 | `grants` | Each permission with its `source` — `'direct'`, `'role'` (+ `role`), `'temporary'` (+ `id`, `expiresAt`), `'delegation'` (+ `id`, `fromUserId`, `expiresAt?` — the earlier of the delegation's deadline and that of the delegator's temporary grant it rests on) or `'super-admin'` — and the `scope` it lives in. Refetch before the earliest `expiresAt`. |
 
 Not a security surface: the server still decides every request. Pass
-`accessRoutes({ store })` to answer from a store other than the Gate's — then
+`accessRoutes({ meta })` adds meta to the route as defaults (e.g. `{ tenant: false }`; see `withRouteMeta` in `@basaltkit/http`). `accessRoutes({ store })` to answer from a store other than the Gate's — then
 only standing grants (current + global scope) are reported. `path` renames the
 route.
 

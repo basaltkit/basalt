@@ -7,6 +7,7 @@ export {
   type HttpRequest,
   type HttpReply,
 } from './route.js'
+export { withRouteMeta, type RouteMetaDefaults, type WithRouteMetaOptions } from './route-defaults.js'
 export {
   EnrichersWithoutContainerError,
   GuardsWithoutContainerError,

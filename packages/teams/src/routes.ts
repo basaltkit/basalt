@@ -1,5 +1,5 @@
 import { ctx, BasaltError, type Container } from '@basaltkit/core'
-import { route, type BasaltRoute } from '@basaltkit/http'
+import { route, withRouteMeta, type BasaltRoute, type RouteMetaDefaults } from '@basaltkit/http'
 import { z } from 'zod'
 import { TEAMS } from './plugin.js'
 import { NotATeamMemberError, TeamInviteInvalidError } from './teams.js'
@@ -37,6 +37,11 @@ export class TeamEmailNotVerifiedError extends BasaltError {
 }
 
 export interface TeamRoutesOptions {
+  /**
+   * Meta added to every route, as defaults (`withRouteMeta`): a key a route
+   * declares itself is kept. E.g. `{ tenant: false }`; a function decides per route.
+   */
+  meta?: RouteMetaDefaults
   /**
    * Require `ctx().user.emailVerified === true` to accept an invitation.
    * Default true: acceptance is bound to the invited address, and that binding
@@ -84,7 +89,7 @@ const roleBody = z.object({ role: z.string().min(1) })
 export function teamRoutes(options: TeamRoutesOptions = {}): BasaltRoute[] {
   const requireVerifiedEmail = options.requireVerifiedEmail !== false
   const memberContacts = options.memberContacts === true
-  return [
+  return withRouteMeta([
     route({
       method: 'POST',
       url: '/team/invites',
@@ -179,5 +184,5 @@ export function teamRoutes(options: TeamRoutesOptions = {}): BasaltRoute[] {
         return reply.code(204).send()
       },
     }),
-  ]
+  ], options.meta)
 }

@@ -351,6 +351,23 @@ metrics, openapi by default) are not in the table. An edge route given meta —
 `addRoute(method, url, handler, meta)`, `openapiPlugin({ meta })`, `metricsPlugin({ meta })` —
 is an ordinary route: it runs the pipeline and its guards, and it is listed.
 
+### Meta on routes you did not write — `withRouteMeta`
+
+A package's route factory returns plain routes. To place them — `tenant: false`
+under a fail-closed `tenancyPlugin`, a rate limit, an OpenAPI tag — wrap the list:
+
+```ts
+import { withRouteMeta } from '@basaltkit/http'
+
+fastifyPlugin({ routes: [...withRouteMeta(billingRoutes(opts), { tenant: false }), ...appRoutes] })
+```
+
+The meta is a **default**: a key the route declares itself wins, so a route the
+package later adds with `tenant: true` is not opened by the app's blanket value.
+`{ override: true }` replaces declared keys (for your own routes); a function
+`(route) => meta | undefined` decides per route. Factories such as `authRoutes`,
+`mfaRoutes`, `apiKeyRoutes`, `teamRoutes` and `accessRoutes` take the same thing as `{ meta }`.
+
 ### Conditional GETs — `meta: { etag: true }`
 
 Opt a read route in and the shared pipeline hashes the serialized body into a strong

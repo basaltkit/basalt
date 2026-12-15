@@ -11,8 +11,10 @@ import {
   rawBodyOptionsOf,
   route,
   uploadOptionsOf,
+  withRouteMeta,
   type BasaltRoute,
   type HttpRequest,
+  type RouteMetaDefaults,
   type RouteGuard,
   type RouteMetaValidator,
   type RouteVisibilityCheck,
@@ -1452,10 +1454,10 @@ function isLiveDelegation(d: Delegation, userId: string, scope: string, now: num
  * ```
  */
 export function accessRoutes(
-  options: { path?: string; store?: AccessStore } = {},
+  options: { path?: string; store?: AccessStore; meta?: RouteMetaDefaults } = {},
 ): BasaltRoute[] {
   const empty = (): AccessReport => ({ roles: [], permissions: [], superAdmin: false, grants: [] })
-  return [
+  return withRouteMeta([
     route({
       method: 'GET',
       url: options.path ?? '/me/access',
@@ -1484,7 +1486,7 @@ export function accessRoutes(
         return new Gate({ store }).describeAccess(user)
       },
     }),
-  ]
+  ], options.meta)
 }
 
 export const GATE = createToken<Gate>('gate')
