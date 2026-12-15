@@ -150,6 +150,19 @@ searchPlugin({
 
 The driver talks directly to Meilisearch's REST API (no SDK). Each document gets a composite primary key (`_pk`), so ids never collide across tenants; and **every search is filtered by `tenantId`**, guaranteeing isolation. `defineIndex(...).filterable` is automatically declared as a filterable attribute in Meilisearch. A tenant-scoped `reindex()` deletes by filter (`tenantId = …`), which needs Meilisearch ≥ 1.2.
 
+### An index in each tenant's schema (`registerIndexes: 'per-tenant'`)
+
+With schema-per-tenant, the index can live in each tenant's own schema, for
+example `search-postgres` over a client that runs on the request's `db()`. Then
+`searchPlugin({ registerIndexes: 'per-tenant' })` registers nothing at boot,
+where there is no tenant. A tenant's indexes are registered inside its context
+the first time it uses search in the process, and a failure is retried on the
+next call. `search.registerIndexes()` does it on demand, for example in a
+provisioning hook inside `tenancy.run(id, …)`.
+
+To index the text inside uploaded PDFs and Word files, see
+[`@basaltkit/text-extract`](https://www.npmjs.com/package/@basaltkit/text-extract).
+
 ## Production with Postgres or Elasticsearch
 
 No separate search service? `@basaltkit/search-postgres` uses Postgres' native full-text search (`tsvector` / `ts_rank`) on the `pg` client you already have:

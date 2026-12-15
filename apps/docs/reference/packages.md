@@ -77,6 +77,7 @@ works on its own; together they form the framework. Each package is versioned in
 | `@basaltkit/realtime-client` | Zero-dep browser client for `@basaltkit/realtime` — subscribe channels, auto-reconnect |
 | `@basaltkit/search` | Tenant-scoped full-text search — in-memory (dev) & Meilisearch drivers built in, Postgres/Elasticsearch driver packages, auto-sync from events |
 | `@basaltkit/search-postgres` | PostgreSQL full-text driver (`tsvector`/`ts_rank`) for `@basaltkit/search` |
+| `@basaltkit/text-extract` | Plain text from PDF/DOCX/ODT/RTF/text, for indexing documents (PDF via the optional `unpdf`, in a worker with time and memory ceilings) |
 | `@basaltkit/search-elasticsearch` | Elasticsearch / OpenSearch driver (`multi_match` relevance) for `@basaltkit/search` |
 | `@basaltkit/files` | Upload pipeline over storage — type/size validation, per-tenant quota, metadata, scan hooks |
 | `@basaltkit/comments` | Per-resource comment threads — @mentions, resolve/reopen, events for realtime & notifications |

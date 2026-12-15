@@ -77,6 +77,7 @@ Cada um funciona por si só; juntos formam o framework. Cada pacote é versionad
 | `@basaltkit/realtime-client` | Cliente de browser zero-dep para `@basaltkit/realtime` — subscrever canais, reconexão automática |
 | `@basaltkit/search` | Pesquisa full-text com âmbito de tenant — drivers em memória (dev) e Meilisearch incluídos, pacotes de driver Postgres/Elasticsearch, sincronização automática a partir de eventos |
 | `@basaltkit/search-postgres` | Driver full-text PostgreSQL (`tsvector`/`ts_rank`) para `@basaltkit/search` |
+| `@basaltkit/text-extract` | Texto simples de PDF/DOCX/ODT/RTF/texto, para indexar documentos (PDF com o `unpdf` opcional, numa thread com tectos de tempo e memória) |
 | `@basaltkit/search-elasticsearch` | Driver Elasticsearch / OpenSearch (relevância `multi_match`) para `@basaltkit/search` |
 | `@basaltkit/files` | Pipeline de upload sobre o storage — validação de tipo/tamanho, quota por tenant, metadados, hooks de scan |
 | `@basaltkit/comments` | Threads de comentários por recurso — @mentions, resolver/reabrir, eventos para realtime e notificações |

@@ -1173,6 +1173,18 @@ more than one provider this is **required** at boot (`AUTH_SAML_PROVIDER_CONFIG`
 set `allowAnyEmailDomain: true` only on an IdP you fully control. The package also
 refuses to boot on `@node-saml/node-saml` < 5.1.0 (signature-bypass CVEs).
 
+**Single logout.** A provider with `logoutUrl` (the IdP's SLO URL),
+`logoutCallbackUrl` (this app's `…/auth/saml/:provider/slo`) and `privateKey`
+(to sign this app's logout messages) gets two more routes:
+- `POST /auth/saml/:provider/logout` ends every session of the signed-in account here, then sends the browser to the IdP with a signed LogoutRequest.
+- `GET|POST /auth/saml/:provider/slo` receives the IdP's messages:
+  - a **LogoutRequest** (someone signed out at the IdP or in another app) ends every session and refresh token of the account it names, then sends the browser back with the LogoutResponse;
+  - the IdP's **LogoutResponse** to our request goes to `samlRoutes({ logoutRedirect })`, or answers 204.
+
+Every logout message must be signed. On the Redirect binding, node-saml on its
+own accepts a message without a signature; this package refuses it. The
+`allowedEmailDomains` check applies as at login.
+
 ```ts
 samlPlugin({
   providers: [

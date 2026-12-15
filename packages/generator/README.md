@@ -209,6 +209,22 @@ After writing the files, `make:resource` tries to:
 
 It is **idempotent** (running it twice doesn't duplicate anything) and **all-or-nothing**: if `src/app.ts` doesn't exist, is already wired, or doesn't have the shape `fastifyPlugin({ routes: [...] })`, it changes nothing and explains why — in that case, wire it up by hand.
 
+### Adding a field later: `make:field`
+
+```bash
+pnpm basalt make:field Task dueDate:datetime?
+pnpm basalt make:field Task priority:int --module=work
+```
+
+One field, everywhere `make:resource` put the entity:
+- the Zod entity and create schemas (update follows through `.partial()`);
+- the Prisma repository's row type and `toTask` mapper;
+- the model in `prisma/schema.prisma`, followed by the `prisma migrate dev` command to run.
+
+Types are `string`, `text`, `int`, `float`, `boolean` and `datetime`. A trailing `?` makes the field optional: `null` in the database, optional in the input.
+
+A required field on a table that already has rows needs a `@default(…)` in the model. When a file no longer has the shape the generator wrote, **nothing is written** and the places to edit by hand are listed. A model in a tenant schema or a multi-file schema gets its line printed for you to add. For SQLite resources, the manual steps are listed.
+
 ### Generating just one piece: `make:schema`, `make:repository`, …
 
 Each artifact type has its own command:

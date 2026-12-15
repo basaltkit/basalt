@@ -182,6 +182,28 @@ import { projects, source } from './resources'
 
 Inputs per field type: `string`/`unknown` → text `Input`; `number` → numeric `Input`; `date` → date `Input`; `boolean` → checkbox; `enum` → styled `<select>` with the options.
 
+### `RelatedList` — master-detail
+
+The rows of one relation (declared with `defineResource({ relations })`) for
+one master record, in a `Card`, with a form that adds one. The foreign key is neither shown
+nor asked for: it is the parent's id, set by `scopedDataSource`.
+
+```tsx
+<RelatedList
+  resource={teams}
+  relation="members"
+  parent={team}
+  source={membersSource}
+  addLabel="Add member"
+/>
+```
+
+Props: `resource`, `relation`, `parent`, `source` (the child's **unscoped**
+source), and optionally `onRowClick`, `emptyLabel`, `addLabel`, `submitLabel`
+and `readOnly`. The building blocks are usable on their own too:
+- `DataTable` takes `hiddenColumns`.
+- `ResourceForm` takes `fixedValues`: values it does not ask for, always submits, and validates with the rest.
+
 ### shadcn primitives
 
 All accept the corresponding element's normal HTML props (including `className` to add Tailwind classes, merged via `cn`).

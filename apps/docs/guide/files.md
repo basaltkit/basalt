@@ -422,6 +422,12 @@ every file already stored. `requireScan: { since: new Date('2026-12-15') }`
 gates only files uploaded from then on; older ones are served until a scan
 reports them not clean — scan the backlog with `scanFile()` in a job.
 
+With a `scanner` configured, `requireScan: { since: 'scanner' }` does the same
+without a date for the app to keep. Every upload made while there is a scanner
+is marked `metadata.scan: { pending: true }` until its verdict, and is gated. A
+file stored before there was a scanner carries no mark, so it is served until a
+scan reports it not clean.
+
 **No unscanned file kept.** `scanFailure: 'delete'` removes an upload the
 scanner could not judge instead of keeping it quarantined; `file:scan-failed`
 says `deleted: true`, and the client uploads again.

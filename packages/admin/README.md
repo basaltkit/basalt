@@ -234,6 +234,35 @@ const apiSource: AdminDataSource<Project> = {
 
 For tests and prototypes use `memoryDataSource(seed)` — keeps everything in memory, supports free-text search on string fields, and pagination with `{ page, pageSize }`.
 
+### Master-detail — `relations` and `scopedDataSource`
+
+A team's members and a note's shares are rows that belong to **one** record
+of another resource. Declare them as a relation of the master:
+
+```ts
+const members = defineResource({ name: 'members', schema: MemberSchema, createSchema: CreateMemberSchema })
+const teams = defineResource({
+  name: 'teams',
+  schema: TeamSchema,
+  relations: { members: { resource: members, foreignKey: 'teamId', label: 'Members' } },
+})
+
+teams.relation('members')                  // { name, label, resource, foreignKey }
+teams.relationScope('members', team)       // { teamId: team.id }
+```
+
+`scopedDataSource(source, { teamId })` narrows the child's data source to one
+parent:
+- `list` sends the scope as `filters` and also drops any row outside it, so a backend that ignores the filter still shows no other team's members.
+- `create` sets `teamId`, and `update` keeps it: a row cannot be moved to another parent from the detail.
+- `get`, `update` and `remove` treat a row outside the scope as missing.
+
+It is a UI convenience, not authorization: the API still decides who may touch
+a team and its members. `ListParams.filters` holds exact-match filters, which
+`memoryDataSource` honours. Map them to your API's query string in your own
+source. `RelatedList` in `@basaltkit/admin-react` and `@basaltkit/admin-shadcn`
+renders the whole detail.
+
 ## API reference
 
 ### `defineResource(config): Resource`
