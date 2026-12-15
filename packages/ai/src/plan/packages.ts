@@ -138,6 +138,16 @@ export const ECOSYSTEM_PACKAGES: readonly EcosystemPackage[] = [
     example: "fastifyPlugin({ routes: [...inboundMailRoutes({ driver: signedDriver({ secret: env.INBOUND_SECRET }), routes: [{ address: '{tenant}@in.example.com', handler }] })] })",
   },
   {
+    name: '@basaltkit/scim', covers: 'SCIM 2.0 user provisioning from an identity provider (Entra ID, Okta, Google)',
+    plugin: 'scimPlugin', routes: 'scimRoutes', token: 'SCIM',
+    example: "scimPlugin({ directory: new MemoryScimDirectory() }) + fastifyPlugin({ routes: [...scimRoutes()] })  // the IdP calls with an API key holding the scim:provision scope",
+  },
+  {
+    name: '@basaltkit/signatures', covers: 'electronic signatures (send a document to sign, signing order, evidence, provider webhooks)',
+    plugin: 'signaturesPlugin', routes: 'signingRoutes', token: 'SIGNATURES',
+    example: "signaturesPlugin({ drivers: [linkDriver({ url: (token) => `https://app.example.com/sign/${token}` })], loadDocument }) + fastifyPlugin({ routes: [...signingRoutes()] })",
+  },
+  {
     name: '@basaltkit/realtime', covers: 'live updates over WebSocket/SSE, presence',
     plugin: 'realtimePlugin', token: 'REALTIME',
     example: "realtimePlugin({ bridge: [bridgeRule({ hook: 'note:created', channel: 'notes', event: 'created' })] })",
@@ -158,7 +168,7 @@ export const ECOSYSTEM_PACKAGES: readonly EcosystemPackage[] = [
     example: 'flagsPlugin(defineFlags({ newDashboard: { default: false, tenants: { acme: true } }, betaSearch: { default: false, rollout: 25 } }))',
   },
   {
-    name: '@basaltkit/exports', covers: 'CSV/JSON/XLSX exports and CSV import',
+    name: '@basaltkit/exports', covers: 'CSV/JSON/XLSX exports; CSV/XLSX import with column mapping, dry run and idempotent apply',
     plugin: 'exportsPlugin', token: 'EXPORTS',
     example: "exportsPlugin({ formatters: [createCsvFormatter({ delimiter: ';' })] })",
   },

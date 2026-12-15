@@ -143,6 +143,7 @@ export default defineConfig({
                 { text: 'Notificações', link: '/pt/guide/notifications' },
                 { text: 'Mail de entrada', link: '/pt/guide/inbound-mail' },
                 { text: 'Caixa de correio', link: '/pt/guide/mailbox' },
+                { text: 'Assinaturas eletrónicas', link: '/pt/guide/signatures' },
               ],
             },
             {
@@ -291,6 +292,7 @@ export default defineConfig({
             { text: 'Notifications', link: '/guide/notifications' },
             { text: 'Inbound mail', link: '/guide/inbound-mail' },
             { text: 'Mailbox sync', link: '/guide/mailbox' },
+            { text: 'Electronic signatures', link: '/guide/signatures' },
           ],
         },
         {

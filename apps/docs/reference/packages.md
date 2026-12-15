@@ -34,6 +34,7 @@ works on its own; together they form the framework. Each package is versioned in
 | `@basaltkit/mailer` | Typed declarative mails, SMTP/log/memory drivers, tenant sender |
 | `@basaltkit/inbound-mail` | Receive email: signed raw-byte deliveries from a relay, bounded MIME parsing with trusted A-R/ARC verdicts, address routing |
 | `@basaltkit/mailbox` | Read a mailbox: append-only IMAP sync (Gmail and Microsoft 365 over OAuth2) with a cursor per folder and at-least-once delivery |
+| `@basaltkit/signatures` | Electronic signatures: signing order, lifecycle hooks, provider drivers with verified webhooks, and a built-in link driver (one-time links, recorded evidence) |
 | `@basaltkit/scheduler` | Fluent cron: `schedule.job(X).daily().at('03:00')`; `defineReconciler` re-dispatches stuck work |
 
 ## Queues
@@ -58,6 +59,7 @@ works on its own; together they form the framework. Each package is versioned in
 | `@basaltkit/permissions-sqlite` · `@basaltkit/permissions-prisma` | Durable backends for the `@basaltkit/permissions` AccessStore — SQLite (zero-dep) and Prisma (Postgres/MySQL) |
 | `@basaltkit/teams` | Multi-user tenants — roles, email invitations, membership, `teamRole` guard |
 | `@basaltkit/teams-sqlite` · `@basaltkit/teams-prisma` | Durable backends for the `@basaltkit/teams` stores — SQLite (`node:sqlite`, zero-dep) and Prisma (Postgres/MySQL) |
+| `@basaltkit/scim` | SCIM 2.0 provisioning — `/Users` and `/Groups` for an identity provider (Entra ID, Okta, Google), filters, PATCH, scoped API key, your directory behind a small contract |
 | `@basaltkit/subscriptions` | Plans, trials, feature limits, gateway drivers, hosted Checkout & Portal, proration |
 | `@basaltkit/subscriptions-sqlite` · `@basaltkit/subscriptions-prisma` | Durable backends for the subscription, usage (atomic `consume`) and webhook stores — SQLite (zero-dep) and Prisma (Postgres/MySQL) |
 | `@basaltkit/flags` | Feature flags — per-tenant/user targeting, deterministic rollouts |
