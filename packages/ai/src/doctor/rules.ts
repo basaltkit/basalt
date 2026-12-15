@@ -460,6 +460,7 @@ export const FRAMEWORK_GLOBAL_MODELS: Readonly<Record<string, string>> = {
   AuthPasskey: 'auth_passkeys',
   InAppNotification: 'in_app_notifications',
   NotificationPreference: 'notification_preferences',
+  PushSubscription: 'push_subscriptions',
   PermUserRole: 'perm_user_roles',
   PermUserPermission: 'perm_user_permissions',
   PermRolePermission: 'perm_role_permissions',
