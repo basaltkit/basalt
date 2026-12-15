@@ -5,7 +5,7 @@ import {
   BasaltError,
   tryCtx,
 } from '@basaltkit/core'
-import { prismaErrorMapper } from './http-errors.js'
+import { createPrismaErrorMapper, UniqueIndexes } from './http-errors.js'
 import { TenantClientPool, type TenantClientLease } from './pool.js'
 import type { ShardRouter } from './sharding.js'
 import { schemaUrl, tenantSchema, assertSchemaPerTenantSupported } from './schema.js'
@@ -320,7 +320,13 @@ export function prismaPlugin<TClient = unknown>(options: PrismaPluginOptions<TCl
     register({ container, hooks }) {
       // The bucket @basaltkit/http's adapters read (`HTTP_ERROR_MAPPERS`),
       // named here so this package needs no runtime import of http.
-      if (options.httpErrors !== false) ensureMetadata(container).add('http:error-mappers', prismaErrorMapper)
+      // A P2002 that names only its index (PostgreSQL through a driver adapter)
+      // gets its fields back from the data model of the clients handed out.
+      const uniqueIndexes = new UniqueIndexes()
+      if (options.httpErrors !== false) {
+        ensureMetadata(container).add('http:error-mappers', createPrismaErrorMapper({ uniqueIndex: uniqueIndexes.lookup }))
+      }
+      uniqueIndexes.learn(options.client)
       // Schema-per-tenant is sugar over the per-tenant pool: build a client
       // whose URL carries the tenant's schema.
       const schemaConfig = options.schemaPerTenant
@@ -343,7 +349,11 @@ export function prismaPlugin<TClient = unknown>(options: PrismaPluginOptions<TCl
 
       const pool = createTenantClient
         ? new TenantClientPool<TClient>({
-            create: createTenantClient,
+            create: async (tenantId) => {
+              const client = await createTenantClient(tenantId)
+              uniqueIndexes.learn(client)
+              return client
+            },
             ...(options.destroy ? { destroy: options.destroy } : {}),
             ...(options.max !== undefined ? { max: options.max } : {}),
             // Requests and tenancy.run() lease their client for exactly their
@@ -384,7 +394,11 @@ export function prismaPlugin<TClient = unknown>(options: PrismaPluginOptions<TCl
         holdForLegacyWindow(await pool!.acquire(tenantId))
 
       const clientFor = async (tenantId: string | undefined): Promise<unknown> => {
-        if (resolveClient && tenantId !== undefined) return resolveClient(tenantId)
+        if (resolveClient && tenantId !== undefined) {
+          const client = await resolveClient(tenantId)
+          uniqueIndexes.learn(client)
+          return client
+        }
         if (pool) return tenantId === undefined ? options.client : heldClient(tenantId)
         return options.client
       }
@@ -559,7 +573,10 @@ export function prismaPlugin<TClient = unknown>(options: PrismaPluginOptions<TCl
 }
 export {
   prismaErrorMapper,
+  createPrismaErrorMapper,
+  UniqueIndexes,
   DbConflictError,
   DbRecordNotFoundError,
   DbUnreachableError,
 } from './http-errors.js'
+export type { UniqueIndexLookup } from './http-errors.js'
