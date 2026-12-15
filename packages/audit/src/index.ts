@@ -516,11 +516,36 @@ function setOwn(out: Record<string, unknown>, key: string, value: unknown): void
   Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true })
 }
 
+/**
+ * The JSON form of a value the trail is about to store. A `Date`, a Prisma
+ * `Decimal` or a `Buffer` is an object whose own enumerable keys say nothing
+ * (`Object.entries(new Date())` is empty), so walking it key by key stored
+ * `{}` — the date was lost. They carry `toJSON()`, which is what the store's
+ * `JSON.stringify` would have used: call it first. A `bigint` has no JSON form
+ * at all (`JSON.stringify` throws) and becomes its decimal string. An invalid
+ * date (`toJSON()` is `null`) stays `null`.
+ */
+function toJsonForm(value: unknown): unknown {
+  if (typeof value === 'bigint') return value.toString()
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    const toJSON = (value as { toJSON?: unknown }).toJSON
+    if (typeof toJSON === 'function') {
+      try {
+        return toJSON.call(value)
+      } catch {
+        return TRUNCATED
+      }
+    }
+  }
+  return value
+}
+
 /** Recursively masks sensitive fields so secrets/PII never reach the trail. */
 export function redactSensitive(value: unknown, depth = 0): unknown {
   // Past the depth bound the subtree is dropped, NOT passed through: event
   // payloads are arbitrary, and returning the raw value here let a secret nested
   // deeper than the limit reach the trail in cleartext.
+  value = toJsonForm(value)
   if (value === null || typeof value !== 'object') return value
   if (depth > MAX_REDACT_DEPTH) return TRUNCATED
   if (Array.isArray(value)) return value.map((v) => redactSensitive(v, depth + 1))
@@ -631,6 +656,7 @@ export interface PiiRedactionOptions {
  * entries correlatable.
  */
 export function redactSensitiveAndPii(value: unknown, depth = 0, options: PiiRedactionOptions = {}): unknown {
+  value = toJsonForm(value)
   if (value === null) return value
   // Bound the length before the regex: a real email is <= 254 chars (RFC 5321),
   // so only test plausibly-email-length strings — arbitrary logged values never
@@ -655,6 +681,7 @@ export function redactSensitiveAndPii(value: unknown, depth = 0, options: PiiRed
  * Every scalar leaf is pseudonymized; secret-looking keys are still masked.
  */
 function pseudonymizeAll(value: unknown, depth: number, options: PiiRedactionOptions): unknown {
+  if (typeof value === 'object' && value !== null) value = toJsonForm(value)
   if (value === null || value === undefined || typeof value === 'boolean') return value
   if (typeof value === 'string') return pseudonymize(value, options.key)
   if (typeof value === 'number' || typeof value === 'bigint') return pseudonymize(String(value), options.key)
