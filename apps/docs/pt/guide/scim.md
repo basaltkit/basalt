@@ -51,9 +51,13 @@ identidade de um escritório nunca provisiona outro. Muda a guarda com
 `scimRoutes({ meta })` (meta por omissão das rotas) e o ponto de montagem com
 `prefix`.
 
-Um pedido sem key, ou com uma que não é válida, recebe
-`401 AUTH_APIKEY_REQUIRED` com `WWW-Authenticate: Bearer`, como pede a RFC 7644
-(as rotas declaram `apiKey: 'required'`); uma key sem o scope recebe 403.
+Um pedido sem key recebe `401 AUTH_APIKEY_REQUIRED` com
+`WWW-Authenticate: Bearer`, como pede a RFC 7644 (as rotas declaram
+`apiKey: 'required'`). Um pedido com uma key que não é válida (desconhecida,
+revogada, expirada) recebe `401 AUTH_APIKEY_INVALID` com `error="invalid_token"`,
+para o fornecedor de identidade distinguir uma key morta de uma em falta. Vale só
+para estas rotas: não precisas do `rejectInvalid` global. Uma key sem o scope
+recebe 403.
 
 O `meta.location` e o cabeçalho `Location` são construídos a partir de
 `X-Forwarded-Host` / `Host` mais o `prefix`. Atrás de um proxy que acrescenta um

@@ -325,7 +325,8 @@ Um mapper devolve o substituto ou `undefined` (passa ao seguinte); um que lance
 ao balde `HTTP_ERROR_MAPPERS`. O mapeamento muda o que o **cliente** recebe: o
 reporter (`onError`) continua a receber o erro original, com o status mapeado.
 O `prismaPlugin` junta um por omissão — `P2002` → 409 `DB_UNIQUE_VIOLATION`
-(com `details.fields`), `P2003` → 409, `P2025` → 404, base inalcançável → 503
+(com `details.fields`, lidos do nome do índice quando um adaptador de driver só
+indica o índice), `P2003` → 409, `P2025` → 404, base inalcançável → 503
 (`prismaPlugin({ httpErrors: false })` desliga-o). Os `issues` da validação
 mantêm o texto do Zod: traduz o Zod com `z.config(z.locales.pt())`.
 
