@@ -1,5 +1,11 @@
 # @basaltkit/prisma
 
+## 4.5.1
+
+### Patch Changes
+
+- 6fdc0fa: `prismaErrorMapper` names the fields of a unique violation (`409 DB_UNIQUE_VIOLATION`, `details.fields`) with driver adapters too (`@prisma/adapter-pg`, …). They leave `meta.target` empty and report the columns under `meta.driverAdapterError.cause.constraint.fields` (LexFirma round 3).
+
 ## 4.5.0
 
 ### Minor Changes
