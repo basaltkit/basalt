@@ -1,0 +1,58 @@
+{
+  "name": "@basaltkit/text-extract",
+  "version": "0.0.0",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "description": "Plain text out of PDF, DOCX, ODT, RTF and text files, for search and indexing. PDF via the optional unpdf peer in a worker thread with time and memory ceilings; DOCX/ODT via a built-in ZIP reader with a decompression-bomb ceiling.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "unpdf": ">=1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "unpdf": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@basaltkit/tsconfig": "workspace:^",
+    "@types/node": "^26.6.5",
+    "typescript": "^7.0.2",
+    "unpdf": "^3.1.0",
+    "vitest": "^5.0.5"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/basaltkit/basalt.git",
+    "directory": "packages/text-extract"
+  },
+  "homepage": "https://github.com/basaltkit/basalt/tree/main/packages/text-extract#readme",
+  "bugs": "https://github.com/basaltkit/basalt/issues",
+  "keywords": [
+    "basalt",
+    "typescript",
+    "pdf",
+    "docx",
+    "text-extraction",
+    "search"
+  ]
+}
