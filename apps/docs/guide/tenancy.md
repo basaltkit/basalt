@@ -610,9 +610,14 @@ endpoint. Exempt them by path instead of giving up the guard everywhere:
 tenancyPlugin({
   source: tenants,
   resolvers: [headerResolver()],
-  required: { except: ['/', '/health', '/openapi.json', /^\/public\//] },
+  required: { except: ['/', '/health', /^\/public\//] },
 })
 ```
+
+The edge routes of `healthPlugin`, `metricsPlugin` and `openapiPlugin`
+(`/livez`, `/readyz`, `/metrics`, `/openapi.json`) never need an entry: they
+skip enrichers, tenancy included. Given `meta` (`openapiPlugin({ meta: { tenant: false } })`)
+they become ordinary routes and that meta decides.
 
 Entries are exact strings or regular expressions, matched against the path
 without its query string — so `/health` still covers `/health?probe=1`. A URL

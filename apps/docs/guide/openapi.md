@@ -31,6 +31,11 @@ await app.container.get(FASTIFY).listen({ port: 3000 })
 // serves GET /openapi.json  (pass `path` to change it)
 ```
 
+`/openapi.json` is mounted bare — no guards, no tenancy — so it answers on any
+host. To keep the document private, give its route meta:
+`openapiPlugin({ info, meta: { auth: true } })` runs it through the same guards
+as your own routes, on every adapter.
+
 The document is generated from the app's registered routes and their
 `body` / `query` / `params` / `response` schemas — so `openapiPlugin` needs
 `fastifyPlugin` (which publishes the routes) present. Route `meta: { auth: true }`

@@ -48,6 +48,7 @@ export {
   type PreHook,
   type AfterHook,
   type SimpleHandler,
+  type EdgeRoute,
 } from './server.js'
 
 // Framework-neutral edge plugins — run on any adapter (Fastify/Express/Hono).

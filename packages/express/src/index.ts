@@ -624,7 +624,17 @@ export function expressPlugin(options: ExpressPluginOptions = {}) {
           next()
         })
         registerRoutes(app, routes, container, enrichers, guards, onError)
-        for (const { method, url, handler } of collector.extraRoutes) {
+        // Edge routes that declared meta (`addRoute(…, meta)`) are ordinary
+        // routes: checked, piped through enrichers and guards, and listed.
+        const declared = collector.declaredRoutes()
+        if (declared.length > 0) {
+          assertRoutesGuarded(declared, container, options.allowUnguardedMeta)
+          registerRoutes(app, declared, container, enrichers, guards, onError)
+          for (const definition of declared) {
+            metadata.add('http:routes', { method: definition.method, url: definition.url, meta: definition.meta ?? {} })
+          }
+        }
+        for (const { method, url, handler } of collector.bareRoutes()) {
           router[method.toLowerCase()]!(url, async (req: Request, res: Response, next: NextFunction) => {
             try {
               const reply = new ExpressReply(res)

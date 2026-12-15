@@ -216,6 +216,16 @@ export function fastifyPlugin(options: FastifyPluginOptions = {}) {
       registerRoutes(instance, routes, container, enrichers, guards, onError)
       // Mount edge-plugin hooks/routes once every plugin has registered them.
       hooks.on('app:booted', () => {
+        // Edge routes that declared meta (`addRoute(…, meta)`) are ordinary
+        // routes: checked, piped through enrichers and guards, and listed.
+        const declared = collector.declaredRoutes()
+        if (declared.length > 0) {
+          assertRoutesGuarded(declared, container, options.allowUnguardedMeta)
+          registerRoutes(instance, declared, container, enrichers, guards, onError)
+          for (const definition of declared) {
+            metadata.add('http:routes', { method: definition.method, url: definition.url, meta: definition.meta ?? {} })
+          }
+        }
         mountCollector(instance, collector, onError)
         if (options.notFound !== false) {
           try {
@@ -565,7 +575,7 @@ function mountCollector(instance: FastifyInstance, collector: HttpServerCollecto
       return undefined
     })
   }
-  for (const { method, url, handler } of collector.extraRoutes) {
+  for (const { method, url, handler } of collector.bareRoutes()) {
     instance.route({
       method,
       url,

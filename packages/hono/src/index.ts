@@ -711,6 +711,16 @@ export function honoPlugin(options: HonoPluginOptions = {}) {
           return undefined
         })
         registerRoutes(app, routes, container, enrichers, guards, onError, getClientIp, bodyLimit)
+        // Edge routes that declared meta (`addRoute(…, meta)`) are ordinary
+        // routes: checked, piped through enrichers and guards, and listed.
+        const declared = collector.declaredRoutes()
+        if (declared.length > 0) {
+          assertRoutesGuarded(declared, container, options.allowUnguardedMeta)
+          registerRoutes(app, declared, container, enrichers, guards, onError, getClientIp, bodyLimit)
+          for (const definition of declared) {
+            metadata.add('http:routes', { method: definition.method, url: definition.url, meta: definition.meta ?? {} })
+          }
+        }
         // Neutral JSON 404 (an app's own later `notFound` call replaces it).
         if (options.notFound !== false) {
           app.notFound((context: Context) => context.json(NOT_FOUND_RESPONSE, 404))
@@ -737,7 +747,7 @@ export function honoPlugin(options: HonoPluginOptions = {}) {
             return toResponse(new HonoReply(context).code(status), body)
           })
         }
-        for (const { method, url, handler } of collector.extraRoutes) {
+        for (const { method, url, handler } of collector.bareRoutes()) {
           app.on(method, url, async (context: Context) => {
             const reply = new HonoReply(context)
             const result = await handler({

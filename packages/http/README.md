@@ -346,8 +346,10 @@ expect(findUnguardedRoutes(rows, { require: ['auth', 'can'], allow: (r) => r.url
 ```
 
 They read route **meta only**: an app-wide rate limit, URL-based tenancy, app hooks
-and the edge routes added through `HTTP_SERVER.addRoute()` (health, metrics, openapi)
-are not in the table.
+and the edge routes added through `HTTP_SERVER.addRoute()` **without meta** (health,
+metrics, openapi by default) are not in the table. An edge route given meta —
+`addRoute(method, url, handler, meta)`, `openapiPlugin({ meta })`, `metricsPlugin({ meta })` —
+is an ordinary route: it runs the pipeline and its guards, and it is listed.
 
 ### Conditional GETs — `meta: { etag: true }`
 
@@ -995,7 +997,7 @@ readonly field — it is a boot failure, never an HTTP response.
 | Export | Description |
 |---|---|
 | `HTTP_SERVER` | DI token for the neutral `HttpServer` surface that each adapter registers. |
-| `HttpServer` | `use(preHook)`, `after(afterHook)`, `addRoute(method, url, handler)`. |
+| `HttpServer` | `use(preHook)`, `after(afterHook)`, `addRoute(method, url, handler, meta?)` — without `meta` the route is mounted bare (no enrichers, guards or tenancy); with it, it is an ordinary route. |
 | `HttpServerCollector` | Implementation that accumulates hooks/routes for the adapter to mount at startup (`runPre`, `runAfter`). |
 | `PreHook` / `AfterHook` / `SimpleHandler` | Types for hooks and standalone routes. |
 

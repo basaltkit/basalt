@@ -23,6 +23,7 @@ import {
   crossCopyParitySuite,
   streamParitySuite,
   uploadParitySuite,
+  edgeRouteMetaParitySuite,
   type ParityDriver,
 } from '../../http/tests/adapter-parity.js'
 import { fileRoutesParitySuite } from '../../files/tests/route-parity.js'
@@ -57,6 +58,7 @@ const driver: ParityDriver = {
 }
 
 uploadParitySuite('express', driver)
+edgeRouteMetaParitySuite('express', driver)
 rawBodyParitySuite('express', driver)
 crossCopyParitySuite('express', driver)
 rateLimitKeyParitySuite('express', driver)

@@ -2568,3 +2568,62 @@ export function errorReportParitySuite(adapter: string, driver: ParityDriver): v
     })
   })
 }
+
+/**
+ * LexFirma B3: an edge route registered with `addRoute(…, meta)` is an ordinary
+ * route — its guards run and it is listed — while one without meta stays bare.
+ */
+export function edgeRouteMetaParitySuite(adapter: string, driver: ParityDriver): void {
+  describe(`${adapter}: edge routes with meta (LexFirma B3)`, () => {
+    afterEach(() => driver.close())
+
+    it('guards a declared edge route, leaves a bare one open, lists only the declared one', async () => {
+      let bucket: RouteTableEntry[] = []
+      const auth = definePlugin({
+        name: 'test:edge-auth',
+        register({ container }) {
+          const metadata = ensureMetadata(container)
+          metadata.add(GUARDED_META_BUCKET, 'auth')
+          metadata.add('http:guards', (({ route: r, request }) => {
+            if (r.meta?.['auth'] === true && request.headers['x-user'] === undefined) {
+              throw new HttpError(401, 'AUTH_REQUIRED', 'Authentication required.')
+            }
+          }) satisfies RouteGuard)
+        },
+        boot({ container, hooks }) {
+          const server = container.get(HTTP_SERVER)
+          server.addRoute('GET', '/edge/open', () => ({ open: true }))
+          server.addRoute('GET', '/edge/closed', () => ({ closed: true }), { auth: true })
+          hooks.on('app:booted', () => {
+            bucket = ensureMetadata(container).get<RouteTableEntry>('http:routes')
+          })
+        },
+      })
+      const send = await driver.boot([], [auth])
+      expect((await send({ method: 'GET', url: '/edge/open' })).json).toEqual({ open: true })
+      const refused = await send({ method: 'GET', url: '/edge/closed' })
+      expect(refused.status).toBe(401)
+      expect((refused.json as { error: { code: string } }).error.code).toBe('AUTH_REQUIRED')
+      const allowed = await send({ method: 'GET', url: '/edge/closed', headers: { 'x-user': 'u1' } })
+      expect(allowed.status).toBe(200)
+      expect(allowed.json).toEqual({ closed: true })
+      expect(bucket.map((r) => r.url)).toEqual(['/edge/closed'])
+    })
+
+    it('refuses the boot when a declared edge route carries guard meta nobody enforces', async () => {
+      const edge = definePlugin({
+        name: 'test:edge-unguarded',
+        boot({ container }) {
+          container.get(HTTP_SERVER).addRoute('GET', '/edge/x', () => ({}), { can: 'ops:read' })
+        },
+      })
+      const guarded = definePlugin({
+        name: 'test:edge-can-key',
+        register({ container }) {
+          ensureMetadata(container).add(GUARDED_META_BUCKET, 'auth')
+        },
+      })
+      await expect(driver.boot([], [guarded, edge])).rejects.toThrow(/can/)
+    })
+  })
+}
