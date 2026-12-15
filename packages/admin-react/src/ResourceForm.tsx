@@ -9,6 +9,11 @@ export interface ResourceFormProps {
   submitLabel?: string
   /** Placeholder of an unfilled select. Overridable for the same reason `submitLabel` is. */
   chooseLabel?: string
+  /**
+   * Values the form does not ask for and always submits — the parent's id in
+   * a detail form (`{ teamId: 't1' }`). Their fields are not rendered.
+   */
+  fixedValues?: Record<string, unknown>
 }
 
 /** A controlled form generated from a resource's fields, validated with its schema. */
@@ -19,8 +24,10 @@ export function ResourceForm({
   onSubmit,
   submitLabel = 'Save',
   chooseLabel = 'Select…',
+  fixedValues,
 }: ResourceFormProps) {
-  const view = formView(resource, initialValues, mode)
+  const full = formView(resource, initialValues, mode)
+  const view = fixedValues ? { ...full, fields: full.fields.filter((f) => !(f.name in fixedValues)) } : full
   const [values, setValues] = useState<Record<string, unknown>>(initialValues)
   const [errors, setErrors] = useState<Record<string, string>>({})
 
@@ -28,7 +35,7 @@ export function ResourceForm({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    const result = resource.validate(values, mode)
+    const result = resource.validate(fixedValues ? { ...values, ...fixedValues } : values, mode)
     if (!result.success) {
       setErrors(result.errors ?? {})
       return

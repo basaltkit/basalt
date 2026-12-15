@@ -23,6 +23,11 @@ export interface ListParams {
   pageSize?: number
   /** Free-text search across string fields. */
   search?: string
+  /**
+   * Exact-match filters, `{ teamId: 't1' }`. A data source over an API maps
+   * them to its query string; {@link scopedDataSource} sets them.
+   */
+  filters?: Record<string, string | number | boolean>
 }
 
 /**
@@ -44,6 +49,8 @@ export function memoryDataSource<T extends { id: string }>(seed: T[] = []): Admi
   return {
     async list(params) {
       let rows = [...items.values()]
+      const filters = Object.entries(params?.filters ?? {})
+      if (filters.length > 0) rows = rows.filter((row) => filters.every(([k, v]) => (row as Record<string, unknown>)[k] === v))
       if (params?.search) {
         const needle = params.search.toLowerCase()
         rows = rows.filter((row) =>
@@ -74,6 +81,52 @@ export function memoryDataSource<T extends { id: string }>(seed: T[] = []): Admi
     },
     async remove(id) {
       return items.delete(id)
+    },
+  }
+}
+
+/**
+ * A data source narrowed to the rows that match `scope` — the detail of one
+ * master record (`{ teamId: 't1' }`):
+ *
+ * - `list` passes the scope as `filters` AND drops any row outside it, so a
+ *   backend that ignores the filter still shows no other parent's rows;
+ * - `create` sets the scope's fields, whatever the input says;
+ * - `update` keeps them (a row cannot be moved to another parent from here);
+ * - `get`, `update` and `remove` answer `null`/`false` for a row outside the
+ *   scope, as if it did not exist.
+ *
+ * It is a UI convenience, not authorization: the API must still check that
+ * the caller may touch the parent and its children.
+ */
+export function scopedDataSource<T>(
+  source: AdminDataSource<T>,
+  scope: Record<string, string | number | boolean>,
+): AdminDataSource<T> {
+  const entries = Object.entries(scope)
+  if (entries.length === 0) throw new TypeError('scopedDataSource: the scope is empty')
+  const inScope = (row: T | null): row is T =>
+    row !== null && typeof row === 'object' && entries.every(([k, v]) => (row as Record<string, unknown>)[k] === v)
+  const get = async (id: string): Promise<T | null> => {
+    const row = await source.get(id)
+    return inScope(row) ? row : null
+  }
+  return {
+    async list(params) {
+      const rows = await source.list({ ...params, filters: { ...params?.filters, ...scope } })
+      return rows.filter(inScope)
+    },
+    get,
+    async create(input) {
+      return source.create({ ...input, ...scope })
+    },
+    async update(id, input) {
+      if (!(await get(id))) return null
+      return source.update(id, { ...input, ...scope })
+    },
+    async remove(id) {
+      if (!(await get(id))) return false
+      return source.remove(id)
     },
   }
 }
