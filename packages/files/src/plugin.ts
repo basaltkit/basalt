@@ -12,8 +12,8 @@ declare module '@basaltkit/core' {
     'file:uploaded': { file: FileRecord }
     'file:deleted': { tenantId: string; id: string }
     'file:scanned': { file: FileRecord }
-    /** The `scanner` could not judge an upload; the file stays unscanned (quarantined under `requireScan`). */
-    'file:scan-failed': { file: FileRecord; error: unknown }
+    /** The `scanner` could not judge an upload: it stays unscanned (quarantined under `requireScan`), or was removed (`scanFailure: 'delete'`, `deleted: true`). */
+    'file:scan-failed': { file: FileRecord; error: unknown; deleted?: boolean }
     /** A download or `files.verify()` read bytes that do not match the upload's SHA-256. */
     'file:integrity-failed': { file: FileRecord; actual: string }
   }
@@ -28,8 +28,8 @@ export interface FilesPluginOptions {
   validate?: FileValidation
   maxTotalBytes?: number
   checkQuota?: FilesOptions['checkQuota']
-  /** Quarantine until scanned — see {@link FilesOptions.requireScan}. Default `false`. */
-  requireScan?: boolean
+  /** Quarantine until scanned (or from a date, `{ since }`) — see {@link FilesOptions.requireScan}. Default `false`. */
+  requireScan?: FilesOptions['requireScan']
   /**
    * Scans every upload as it lands (e.g. `clamavScanner()`), recording the
    * verdict with `markScanned`. The upload itself never fails on the scanner:
@@ -38,6 +38,13 @@ export interface FilesPluginOptions {
    * a job can retry with `scanFile()`.
    */
   scanner?: FileScanner
+  /**
+   * What happens to an upload the `scanner` could not judge: `'keep'`
+   * (default — stored, unscanned, quarantined under `requireScan`) or
+   * `'delete'` — removed, so no unscanned file is ever kept; the client must
+   * upload again. `file:scan-failed` reports `deleted: true` then.
+   */
+  scanFailure?: 'keep' | 'delete'
   /** Check every download against the upload's SHA-256 — see {@link FilesOptions.verifyDownloads}. Default `false`. */
   verifyDownloads?: boolean
 }
@@ -70,7 +77,16 @@ export function filesPlugin(options: FilesPluginOptions) {
             // uploading with an explicit tenantId), where ctx() has none.
             await scanFile(container.get(FILES), scanner, file.id, file.tenantId === SINGLE_TENANT_SCOPE ? undefined : file.tenantId)
           } catch (error) {
-            await hooks.emit('file:scan-failed', { file, error })
+            let deleted = false
+            if (options.scanFailure === 'delete') {
+              try {
+                await container.get(FILES).delete(file.id, file.tenantId === SINGLE_TENANT_SCOPE ? undefined : file.tenantId)
+                deleted = true
+              } catch {
+                // Kept after all: still unscanned, still quarantined under requireScan.
+              }
+            }
+            await hooks.emit('file:scan-failed', { file, error, ...(deleted ? { deleted } : {}) })
           }
         })
       }

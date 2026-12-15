@@ -1255,6 +1255,29 @@ samlPlugin({
 - Mantém `allowedEmailDomains` em cada IdP de cliente: por tenant ou não, é isso
   que impede o IdP de um cliente de afirmar endereços de outro cliente.
 
+### MFA depois de um login SSO {#sso-mfa}
+
+Um callback OAuth ou um ACS SAML não consegue pedir um código, e a resposta do
+fornecedor não pode ser repetida. Quando a conta tem MFA, o login responde
+`401 AUTH_MFA_REQUIRED` com `details.challenge` — um bilhete de uso único válido
+por cinco minutos. Com `mfaRedirect`, o browser é enviado para lá, com o bilhete
+no fragmento:
+
+```ts
+oauthRoutes({ callbackBaseUrl, successRedirect: 'https://app.example/sso/done', mfaRedirect: 'https://app.example/sso/code' })
+samlRoutes({ successRedirect: 'https://app.example/sso/done', mfaRedirect: 'https://app.example/sso/code' })
+```
+
+A página lê `#mfa_challenge=…`, pede o código e envia os dois para
+`POST /auth/login/mfa` (parte do `authRoutes()`): `{ challenge, code }` →
+`{ user, accessToken, refreshToken }`, com sessão como o `POST /auth/login`. Um
+código errado mantém o bilhete para nova tentativa (com o mesmo limite de uma
+password); um certo gasta-o. Em código: `auth.completeMfaChallenge(challenge, code)`.
+
+Um IdP que impõe o seu próprio segundo fator pode dispensar isto por
+fornecedor: `mfa: 'skip'` num `SamlProvider` (e no `oauthPlugin`, para todos os
+seus fornecedores).
+
 ## Reposição de password (ponta a ponta)
 
 O módulo nunca envia email — emite um hook que transporta um token de uso único

@@ -45,7 +45,9 @@ securityPlugin({
 
 A fixed-window limiter keyed by client IP (override with `key`). Blocked
 requests get `429 RATE_LIMITED` with `Retry-After`, and every response carries
-`X-RateLimit-Limit` / `-Remaining` / `-Reset`.
+`X-RateLimit-Limit` / `-Remaining` / `-Reset`. The refusal goes through the
+error responder, so `httpErrorsPlugin({ messages: { RATE_LIMITED: '…' } })`
+translates it like any other code.
 
 ```ts
 securityPlugin({

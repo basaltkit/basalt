@@ -2,6 +2,7 @@ import { createToken, ctx, definePlugin, isProductionEnvironment, type Container
 import { route, type BasaltRoute } from '@basaltkit/http'
 import { z } from 'zod'
 import { AUTH } from './plugin.js'
+import { MfaRequiredError } from './auth.js'
 import { ACCOUNT_META, DEFAULT_AUTH_RATE_LIMIT } from './routes.js'
 import { OAuth, OAuthProviderConfigError, type OAuthOptions, type OAuthProvider, stripTrailingSlashes } from './oauth.js'
 import { PerTenant, type ProvidersSource } from './per-tenant.js'
@@ -78,6 +79,14 @@ export interface OAuthRoutesOptions {
    */
   successRedirect?: string
   /**
+   * Where to send the browser when the account has MFA: the callback cannot
+   * take a code, so it redirects here with `#mfa_challenge=…` in the fragment;
+   * the page asks for the code and posts both to `POST /auth/login/mfa`.
+   * Omitted → the callback answers 401 `AUTH_MFA_REQUIRED` with
+   * `details.challenge`.
+   */
+  mfaRedirect?: string
+  /**
    * The HttpOnly cookie that binds a login to the browser that started it.
    * `secure` defaults to true unless `NODE_ENV` is explicitly `development`
    * or `test` (an unset NODE_ENV counts as production); when secure, the cookie is named
@@ -91,6 +100,22 @@ export interface OAuthRoutesOptions {
    * `false` removes it.
    */
   rateLimit?: { limit: number; windowMs: number } | false
+}
+
+/**
+ * Runs a federated login. When it needs an MFA code and `target` is set, the
+ * result is the page to send the browser to, with the challenge in the
+ * fragment. Shared with the SAML routes.
+ */
+export async function federatedLogin<T>(target: string | undefined, login: () => Promise<T>): Promise<T | { mfaRedirect: string }> {
+  try {
+    return await login()
+  } catch (err) {
+    if (target === undefined || !(err instanceof MfaRequiredError) || err.challenge === undefined) throw err
+    const url = new URL(target)
+    url.hash = new URLSearchParams({ mfa_challenge: err.challenge }).toString()
+    return { mfaRedirect: url.toString() }
+  }
 }
 
 const readCookie = (header: unknown, name: string): string | undefined => {
@@ -145,12 +170,16 @@ export function oauthRoutes(options: OAuthRoutesOptions): BasaltRoute[] {
       async handler({ params, query, request, reply }) {
         // Single-use: the binding cookie is cleared whatever the outcome.
         reply.header('set-cookie', cookie('', 0))
-        const { user, tokens } = await (await oauth()).callback(params.provider, {
-          code: query.code,
-          state: query.state,
-          redirectUri: redirectUri(params.provider),
-          binding: readCookie(request.headers.cookie, cookieName),
-        })
+        const result = await federatedLogin(options.mfaRedirect, async () =>
+          (await oauth()).callback(params.provider, {
+            code: query.code,
+            state: query.state,
+            redirectUri: redirectUri(params.provider),
+            binding: readCookie(request.headers.cookie, cookieName),
+          }),
+        )
+        if ('mfaRedirect' in result) return reply.code(302).header('location', result.mfaRedirect).send()
+        const { user, tokens } = result
         if (options.successRedirect) {
           const url = new URL(options.successRedirect)
           url.hash = new URLSearchParams({

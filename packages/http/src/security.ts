@@ -1,5 +1,6 @@
 import { definePlugin, ensureMetadata, type RequestContext } from '@basaltkit/core'
 import { HttpError } from './errors.js'
+import { errorResponderFor } from './error-mapping.js'
 import {
   GUARDED_META_BUCKET,
   InvalidRouteMetaError,
@@ -704,6 +705,9 @@ export function securityPlugin(options: SecurityPluginOptions = {}) {
         })
       }
 
+      // Answered before routing, so it goes through the error responder here:
+      // the app's `httpErrorsPlugin({ messages })` translates it like any other.
+      const rateLimitedBody = () => errorResponderFor(container)(new HttpError(429, RATE_LIMITED.code, RATE_LIMITED.message)).body
       container.get(HTTP_SERVER).use(async ({ request, reply }) => {
         if (headers) applyHeaders(reply, headers)
 
@@ -729,7 +733,7 @@ export function securityPlugin(options: SecurityPluginOptions = {}) {
             const result = await store.hit(`${clientKey(request)}::${request.routePattern}`, override.limit, override.windowMs)
             if (isObject(request.raw)) charged.add(request.raw)
             applyRateLimitHeaders(reply, result)
-            if (!result.allowed) reply.code(429).send({ error: { ...RATE_LIMITED } })
+            if (!result.allowed) reply.code(429).send(rateLimitedBody())
             return
           }
           // A path-prefix budget replaces the global bucket for its family of
@@ -747,7 +751,7 @@ export function securityPlugin(options: SecurityPluginOptions = {}) {
             : await store.hit(clientKey(request), rateLimit.limit, rateLimit.windowMs)
           applyRateLimitHeaders(reply, result)
           if (!result.allowed) {
-            reply.code(429).send({ error: { ...RATE_LIMITED } })
+            reply.code(429).send(rateLimitedBody())
             return
           }
         }

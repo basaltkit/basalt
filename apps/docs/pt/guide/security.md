@@ -46,7 +46,9 @@ securityPlugin({
 
 Um limitador de janela fixa chaveado pelo IP do cliente (substitui com `key`).
 Pedidos bloqueados recebem `429 RATE_LIMITED` com `Retry-After`, e cada resposta
-carrega `X-RateLimit-Limit` / `-Remaining` / `-Reset`.
+carrega `X-RateLimit-Limit` / `-Remaining` / `-Reset`. A recusa passa pelo
+responder de erros, por isso o `httpErrorsPlugin({ messages: { RATE_LIMITED: '…' } })`
+a traduz como qualquer outro código.
 
 ```ts
 securityPlugin({

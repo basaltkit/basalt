@@ -246,8 +246,8 @@ With no `allowedTypes`, every content type is accepted.
 `validate: { sniff: true }` checks what the bytes **are** instead of trusting
 what the client declared. The built-in sniffer reads the file's signature (magic
 bytes, no dependency) and recognises PDF, PNG, JPEG, GIF, WebP, TIFF (both byte
-orders), ZIP and the Office formats (docx/xlsx/pptx, from the ZIP entry names),
-plus the formats that are dangerous when disguised: HTML, SVG and XML text, and
+orders), ZIP, the Office formats (docx/xlsx/pptx, from the ZIP entry names) and
+OpenDocument (odt/ods/odp/…, from its `mimetype` entry), plus the formats that are dangerous when disguised: HTML, SVG and XML text, and
 executables (PE/`MZ`, ELF, Mach-O, `#!` scripts). With it on:
 
 - content that contradicts the declared type is refused with
@@ -279,6 +279,12 @@ filesPlugin({ disk: 'uploads', validate: { sniff: (head) => myDetector(head) } }
 Sniffing is **off by default** (it changes what gets stored), but consider
 enabling it for any app whose users upload files other users open.
 `sniffContentType(bytes)` is exported if you want the same detector elsewhere.
+
+The sniffer sees only the first 64 KiB. An Office file whose first ZIP entry is
+large (a thumbnail, embedded media) keeps its Word/Excel parts past that and
+reads as "a ZIP": declared as docx/xlsx/pptx/odt/…, it is stored under the
+declared type when the window is full and holds no end of the archive. A ZIP
+the sniffer sees whole, with no office parts, is still refused as a disguise.
 
 The pipeline's cap is separate from the storage facade's own per-`put`
 `maxBytes` / `allowedContentTypes` — see the
@@ -409,6 +415,15 @@ import { clamavScanner, filesPlugin } from '@basaltkit/files'
 
 filesPlugin({ disk: 'uploads', requireScan: true, scanner: clamavScanner({ host: 'clamav' }) })
 ```
+
+**Switching the antivirus on in a running app.** `requireScan: true` would lock
+every file already stored. `requireScan: { since: new Date('2026-12-15') }`
+gates only files uploaded from then on; older ones are served until a scan
+reports them not clean — scan the backlog with `scanFile()` in a job.
+
+**No unscanned file kept.** `scanFailure: 'delete'` removes an upload the
+scanner could not judge instead of keeping it quarantined; `file:scan-failed`
+says `deleted: true`, and the client uploads again.
 
 Signed URLs need a driver that supports them: `s3`, GCS and Azure do, the
 `local` driver throws `TemporaryUrlUnsupportedError`
@@ -600,7 +615,8 @@ them. `totalSize` is the quota's hot path, so index `(tenantId)`. See
 | `validate` | `FileValidation` | `{ maxSize: 25 MiB }` | Upload policy (below). Passing `validate` **merges** with the default cap; it does not remove it |
 | `maxTotalBytes` | `number` | unlimited | Built-in per-tenant quota, checked against `store.totalSize()` before each upload. Quota-checked uploads of one tenant run one at a time in the process, and the total is re-checked after the insert (an overrun made by another instance is rolled back) |
 | `checkQuota` | `(tenantId, size) => void \| Promise<void>` | — | Custom quota — throw to reject. Wire it to a plan feature in `@basaltkit/subscriptions`. Runs *after* `maxTotalBytes` |
-| `requireScan` | `boolean` | `false` | Quarantine: `download`/`temporaryUrl` throw `423 FILE_NOT_SCANNED` until `markScanned` reports the file clean, `403 FILE_INFECTED` after a failed scan. See [Quarantine until scanned](#quarantine-until-scanned-requirescan) |
+| `requireScan` | `boolean \| { since }` | `false` | Quarantine (`{ since }`: only files uploaded from that date): `download`/`temporaryUrl` throw `423 FILE_NOT_SCANNED` until `markScanned` reports the file clean, `403 FILE_INFECTED` after a failed scan. See [Quarantine until scanned](#quarantine-until-scanned-requirescan) |
+| `scanFailure` | `'keep' \| 'delete'` | `'keep'` | An upload the `scanner` could not judge: kept unscanned, or deleted |
 | `verifyDownloads` | `boolean` | `false` | Hash every download and compare it with the SHA-256 recorded at upload. A mismatch throws `500 FILE_INTEGRITY_FAILED` (`download`) or breaks the stream at its end (`downloadStream`, so the route) — never a silently wrong file — and emits `file:integrity-failed`. Per call: `{ verify }` |
 
 The `Files` service takes the same options plus `hooks` (the `HookBus`, injected

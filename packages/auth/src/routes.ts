@@ -178,6 +178,22 @@ export function authRoutes(options: AuthRoutesOptions = {}): BasaltRoute[] {
 
     route({
       method: 'POST',
+      url: '/auth/login/mfa',
+      meta: { ...account, ...limit },
+      // The second step of an OAuth/SAML login that answered AUTH_MFA_REQUIRED
+      // with `details.challenge`.
+      body: z.object({ challenge: z.string().min(1).max(4096), code: z.string().min(1).max(64) }),
+      async handler({ body, reply }) {
+        const { user, tokens, amr } = await auth().completeMfaChallenge(body.challenge, body.code)
+        const session = await auth().createSession(user.id, { amr })
+        const sessionCookie = auth().sessionCookieHeader(session.id)
+        if (sessionCookie) reply.header('set-cookie', sessionCookie)
+        return { user, ...tokens }
+      },
+    }),
+
+    route({
+      method: 'POST',
       url: '/auth/refresh',
       meta: { ...account },
       body: z.object({ refreshToken: token() }),

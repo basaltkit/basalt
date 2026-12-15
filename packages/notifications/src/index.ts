@@ -7,7 +7,7 @@ import {
   type InAppStore,
   type NotificationChannel,
 } from './channels.js'
-import { Notifier } from './notifier.js'
+import { Notifier, type ThrottleStore } from './notifier.js'
 import { NotificationPreferences, MemoryPreferenceStore, type PreferenceStore } from './preferences.js'
 import { Digest, MemoryDigestStore, type DigestStore } from './digest.js'
 
@@ -33,6 +33,10 @@ export {
   SmsChannel,
   whatsappChannel,
   RecipientPhoneMissingError,
+  SmsMessageEmptyError,
+  type ChannelReceipt,
+  type SmsSendInput,
+  type SmsTemplate,
   type SmsSender,
   type SmsMessage,
   type SmsChannelOptions,
@@ -66,7 +70,7 @@ export {
 declare module '@basaltkit/core' {
   interface BasaltHooks {
     /** `tenantId`: the tenant the notification was sent for (absent without tenancy). */
-    'notification:sent': { notification: string; channel: string; recipientId: string; tenantId?: string }
+    'notification:sent': { notification: string; channel: string; recipientId: string; tenantId?: string; providerId?: string }
     'notification:failed': {
       notification: string
       channel: string
@@ -96,6 +100,11 @@ export interface NotificationsPluginOptions {
   preferences?: PreferenceStore | true
   /** Digest batching. Provide a store (or `true` for in-memory) to enable the DIGEST token. */
   digest?: DigestStore | true
+  /**
+   * Where definitions' `throttle` windows are remembered. Default: in memory,
+   * one process — give a shared store (Redis, the database) when several send.
+   */
+  throttle?: ThrottleStore
 }
 
 export function notificationsPlugin(options: NotificationsPluginOptions = {}) {
@@ -122,7 +131,7 @@ export function notificationsPlugin(options: NotificationsPluginOptions = {}) {
         if (inAppStore) channels.push(new InAppChannel(inAppStore))
         // Bridge the mail channel automatically when the mailer is present.
         if (container.has(MAILER)) channels.push(new MailChannel(container.get(MAILER)))
-        return new Notifier({ channels, hooks, ...(preferences ? { preferences } : {}) })
+        return new Notifier({ channels, hooks, ...(preferences ? { preferences } : {}), ...(options.throttle ? { throttle: options.throttle } : {}) })
       })
     },
   })

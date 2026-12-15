@@ -58,6 +58,11 @@ export interface InAppRoutesOptions {
    * always applied on top and cannot be switched off.
    */
   meta?: Record<string, unknown>
+  /**
+   * How the listing writes `at` and `readAt`: `'epoch'` (default, milliseconds)
+   * or `'iso'` (ISO 8601 strings, like the rest of a JSON API).
+   */
+  dates?: 'epoch' | 'iso'
 }
 
 /** Page size of the read-all fallback for stores without `markAllRead`. */
@@ -78,10 +83,16 @@ export function inAppRoutes(options: InAppRoutesOptions = {}): BasaltRoute[] {
         limit: z.coerce.number().int().min(1).max(100).optional(),
       }),
       async handler({ query }) {
-        return store().list(recipient(), {
+        const rows = await store().list(recipient(), {
           ...(query?.unreadOnly === undefined ? {} : { unreadOnly: query.unreadOnly }),
           limit: query?.limit ?? defaultLimit,
         })
+        if (options.dates !== 'iso') return rows
+        return rows.map((n) => ({
+          ...n,
+          at: new Date(n.at).toISOString(),
+          ...(n.readAt !== undefined ? { readAt: new Date(n.readAt).toISOString() } : {}),
+        }))
       },
     }),
 

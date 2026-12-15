@@ -88,7 +88,10 @@ export function prismaErrorMapper(error: unknown): BasaltError | undefined {
  * Only a list of plain identifiers is passed on — never an index name or SQL.
  */
 function uniqueFields(meta: unknown): string[] | undefined {
-  const target = (meta as { target?: unknown } | null | undefined)?.target
+  const m = meta as { target?: unknown; driverAdapterError?: { cause?: { constraint?: { fields?: unknown } } } } | null | undefined
+  // Driver adapters (`@prisma/adapter-pg`, …) leave `target` empty and report
+  // the columns under `driverAdapterError.cause.constraint.fields`.
+  const target = Array.isArray(m?.target) && m.target.length > 0 ? m.target : m?.driverAdapterError?.cause?.constraint?.fields
   if (!Array.isArray(target) || target.length === 0 || target.length > 16) return undefined
   const fields = target.filter((f): f is string => typeof f === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(f))
   return fields.length === target.length ? fields : undefined
