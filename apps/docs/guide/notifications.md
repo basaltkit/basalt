@@ -314,6 +314,29 @@ of silently ignoring the logic: move it into `preference()`. Code that *called*
 `allowed()` to ask "may I send?" can use
 `(await prefs.preference(userId, notification, channel)) ?? true`.
 
+## Web Push and throttling
+
+`webPushChannel` delivers to the recipient's browsers (RFC 8291 encryption,
+VAPID signing, no extra dependency); `pushSubscriptionRoutes` lets the browser
+register — `GET /me/push/key`, `POST`/`DELETE /me/push/subscriptions`, the
+recipient always the session. Endpoints must be a known push service over https
+(the server posts to them; anything else is `400 WEB_PUSH_ENDPOINT_REFUSED`),
+and one the service reports gone (404/410) is dropped. Keep subscriptions
+durable with `prismaPushSubscriptionStore(prisma)` from
+`@basaltkit/notifications-prisma`.
+
+```ts
+const subscriptions = prismaPushSubscriptionStore(prisma)
+notificationsPlugin({
+  channels: [webPushChannel({ vapid: { publicKey, privateKey, subject: 'mailto:ops@example.com' }, subscriptions })],
+})
+```
+
+A definition's `throttle: { windowMs, key? }` sends at most once per recipient
+and channel within the window — a burst of updates to one case becomes one
+alert; repeats are reported as `throttled`. `notification:sent` and
+`notification:failed` carry the `tenantId` the notification was sent for.
+
 ## The in-app inbox
 
 `inAppRoutes()` serves the bell for the **signed-in** user — the recipient is

@@ -50,6 +50,18 @@ model NotificationPreference {
   @@id([userId, notification, channel])
   @@map("notification_preferences")
 }
+
+// optional: Web Push subscriptions — prismaPushSubscriptionStore(prisma)
+model PushSubscription {
+  id          String   @id // SHA-256 of the endpoint
+  recipientId String
+  endpoint    String
+  p256dh      String
+  auth        String
+  createdAt   DateTime
+  @@index([recipientId])
+  @@map("push_subscriptions")
+}
 ```
 
 Then `prisma migrate dev` and `prisma generate`. The `groupKey`/`count` columns

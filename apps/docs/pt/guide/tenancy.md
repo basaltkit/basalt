@@ -621,9 +621,14 @@ proteção em todo o lado:
 tenancyPlugin({
   source: tenants,
   resolvers: [headerResolver()],
-  required: { except: ['/', '/health', '/openapi.json', /^\/public\//] },
+  required: { except: ['/', '/health', /^\/public\//] },
 })
 ```
+
+As rotas de edge do `healthPlugin`, `metricsPlugin` e `openapiPlugin`
+(`/livez`, `/readyz`, `/metrics`, `/openapi.json`) nunca precisam de entrada:
+saltam os enrichers, tenancy incluída. Com `meta` (`openapiPlugin({ meta: { tenant: false } })`)
+passam a rotas normais e é essa meta que decide.
 
 As entradas são strings exatas ou expressões regulares, comparadas com o caminho
 sem a query string — por isso `/health` cobre também `/health?probe=1`. Um URL

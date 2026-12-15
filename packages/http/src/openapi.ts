@@ -314,6 +314,12 @@ export interface OpenApiPluginOptions {
    * idempotencyPlugin guards; `false` leaves it out.
    */
   idempotency?: false
+  /**
+   * Route meta for the document's own route. Omitted, `/openapi.json` is
+   * mounted bare (no guards, no tenancy). Pass it to protect the document —
+   * `{ auth: true }` — or to place it explicitly, `{ tenant: false }`.
+   */
+  meta?: Record<string, unknown>
 }
 
 /** The generation options the plugin derives from its options and the container. */
@@ -352,7 +358,7 @@ export function openapiPlugin(options: OpenApiPluginOptions) {
         const routes = options.routes ?? metadata.get<RouteLike>('http:routes')
         document = generateOpenApi(routes, options.info, options.tags, generationOptions(container, options))
       })
-      container.get(HTTP_SERVER).addRoute('GET', options.path ?? '/openapi.json', () => document)
+      container.get(HTTP_SERVER).addRoute('GET', options.path ?? '/openapi.json', () => document, options.meta)
     },
   })
 }

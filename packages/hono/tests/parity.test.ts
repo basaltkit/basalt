@@ -24,6 +24,8 @@ import {
   sendWith,
   streamParitySuite,
   uploadParitySuite,
+  edgeRouteMetaParitySuite,
+  errorMappingParitySuite,
   type ParityDriver,
   type ParityRequest,
 } from '../../http/tests/adapter-parity.js'
@@ -77,6 +79,8 @@ const driver: ParityDriver = {
 }
 
 uploadParitySuite('hono', driver)
+edgeRouteMetaParitySuite('hono', driver)
+errorMappingParitySuite('hono', driver)
 rawBodyParitySuite('hono', driver)
 crossCopyParitySuite('hono', driver)
 rateLimitKeyParitySuite('hono', driver)

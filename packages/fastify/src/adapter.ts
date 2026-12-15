@@ -1,12 +1,12 @@
 import type { Readable } from 'node:stream'
 import { Container, createToken, definePlugin, ensureMetadata } from '@basaltkit/core'
 import {
-  NOT_FOUND_RESPONSE,
+  notFoundBodyFor,
   HttpError,
   HttpServerCollector,
   HTTP_SERVER,
   runRoute,
-  toErrorResponse,
+  errorResponderFor,
   reportHttpError,
   requestIdOf,
   resolveErrorReporter,
@@ -169,7 +169,7 @@ export function fastifyPlugin(options: FastifyPluginOptions = {}) {
           ...(options.fastify ?? {}),
         }
         const instance = Fastify(serverOptions)
-        instance.setErrorHandler(makeErrorHandler(() => onError))
+        instance.setErrorHandler(makeErrorHandler(() => onError, container))
         // Fastify's default JSON parser throws on an empty body — but a POST to a
         // bodiless route (e.g. an @basaltkit/sdk call with no payload) still sends
         // `content-type: application/json` with an empty body, which surfaced as a
@@ -216,11 +216,21 @@ export function fastifyPlugin(options: FastifyPluginOptions = {}) {
       registerRoutes(instance, routes, container, enrichers, guards, onError)
       // Mount edge-plugin hooks/routes once every plugin has registered them.
       hooks.on('app:booted', () => {
+        // Edge routes that declared meta (`addRoute(…, meta)`) are ordinary
+        // routes: checked, piped through enrichers and guards, and listed.
+        const declared = collector.declaredRoutes()
+        if (declared.length > 0) {
+          assertRoutesGuarded(declared, container, options.allowUnguardedMeta)
+          registerRoutes(instance, declared, container, enrichers, guards, onError)
+          for (const definition of declared) {
+            metadata.add('http:routes', { method: definition.method, url: definition.url, meta: definition.meta ?? {} })
+          }
+        }
         mountCollector(instance, collector, onError)
         if (options.notFound !== false) {
           try {
             instance.setNotFoundHandler((_request, reply) => {
-              void reply.code(404).send(NOT_FOUND_RESPONSE)
+              void reply.code(404).send(notFoundBodyFor(container))
             })
           } catch {
             // The app registered its own not-found handler — keep it.
@@ -461,7 +471,7 @@ function wrapHandler(
       if (isStreamResponse(result)) return prepareStream(request, reply, streamPayloadOf(result), onError)
       if (!neutralReply.sent) neutralReply.send(result)
     } catch (error) {
-      const { status, body } = toErrorResponse(error)
+      const { status, body } = errorResponderFor(container)(error)
       // This site used to swallow everything, including 500s: an error thrown
       // inside the route pipeline never reached `setErrorHandler` below.
       report(onError, error, status, body.error.code, request, requestIdOf(neutralReply))
@@ -565,7 +575,7 @@ function mountCollector(instance: FastifyInstance, collector: HttpServerCollecto
       return undefined
     })
   }
-  for (const { method, url, handler } of collector.extraRoutes) {
+  for (const { method, url, handler } of collector.bareRoutes()) {
     instance.route({
       method,
       url,
@@ -613,13 +623,14 @@ function sinkFor(request: FastifyRequest): HttpLogSink {
   return typeof log.level === 'string' ? (request.log as unknown as HttpLogSink) : consoleSink
 }
 
-function makeErrorHandler(reporter: () => HttpErrorReporter | undefined) {
+function makeErrorHandler(reporter: () => HttpErrorReporter | undefined, container?: Container) {
   return function errorHandler(error: FastifyError | Error, request: FastifyRequest, reply: FastifyReply) {
     const onError = reporter()
-    const { status, body } = toErrorResponse(error)
+    const { status, body } = errorResponderFor(container)(error)
     // Every status is reported now, not only 500 — a 400 the client sees but
     // the server never records is exactly what makes debugging feel blind.
-    // The response body still leaks nothing: `toErrorResponse` decides that.
+    // The response body still leaks nothing: `toErrorResponse` decides that
+    // (after the app's `httpErrorsPlugin` mappers, if any).
     report(onError, error, status, body.error.code, request)
     return reply.code(status).send(body)
   }

@@ -7,6 +7,7 @@ export {
   type HttpRequest,
   type HttpReply,
 } from './route.js'
+export { withRouteMeta, type RouteMetaDefaults, type WithRouteMetaOptions } from './route-defaults.js'
 export {
   EnrichersWithoutContainerError,
   GuardsWithoutContainerError,
@@ -48,6 +49,7 @@ export {
   type PreHook,
   type AfterHook,
   type SimpleHandler,
+  type EdgeRoute,
 } from './server.js'
 
 // Framework-neutral edge plugins — run on any adapter (Fastify/Express/Hono).
@@ -206,3 +208,15 @@ export {
   type HttpErrorReporter,
   type HttpLogSink,
 } from './error-report.js'
+export {
+  httpErrorsPlugin,
+  errorResponderFor,
+  notFoundBodyFor,
+  mapError,
+  HTTP_ERROR_MAPPERS,
+  type HttpErrorMapper,
+  type HttpErrorsOptions,
+  type ErrorMessages,
+  type ErrorBody,
+  type ErrorResponder,
+} from './error-mapping.js'

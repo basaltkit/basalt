@@ -252,13 +252,17 @@ Account routes are the interesting case. `POST /auth/login` on the apex
 authenticates against `public.auth_users`; the same route on `acme.example.com`
 authenticates against `tenant_acme.auth_users`, because the auth stores follow
 `db()`. One route, two planes, no branching. The framework marks these with
-`meta.account`, which the teams membership guard honours; wrap them once so they
-also carry `tenant: false`:
+`meta.account`, which the teams membership guard honours; pass `meta` once so
+they also carry `tenant: false`:
 
 ```ts
-const central = (r: RouteDef) => ({ ...r, meta: { ...r.meta, tenant: false } })
-routes: [...authRoutes().map(central), ...mfaRoutes().map(central), ...appRoutes]
+routes: [...authRoutes({ meta: { tenant: false } }), ...mfaRoutes({ meta: { tenant: false } }), ...appRoutes]
 ```
+
+The meta is a default: a route the package itself declares otherwise keeps its
+own value, so a route `@basaltkit/auth` adds later with `tenant: true` is not
+quietly opened. For routes from a package whose factory takes no `meta`, use
+`withRouteMeta(routes, meta)` from `@basaltkit/http` — same rule.
 
 Platform routes declare `tenant: 'never'`. `tenancyPlugin` resolves the tenant
 first, and when one resolves on a route that refuses it, the request is answered
@@ -268,8 +272,11 @@ tenant's context and without emitting `tenancy:switched`. Identical on Fastify,
 Express and Hono:
 
 ```ts
-const platform = (r: RouteDef) => ({ ...r, meta: { ...r.meta, tenant: 'never' as const } })
-routes: [...platformRoutes.map(platform), ...authRoutes().map(central), ...appRoutes]
+routes: [
+  ...withRouteMeta(platformRoutes, { tenant: 'never' }, { override: true }), // your own routes: override
+  ...authRoutes({ meta: { tenant: false } }),
+  ...appRoutes,
+]
 ```
 
 Why 404 and not 403: on a tenant host the platform console does not exist. A 403

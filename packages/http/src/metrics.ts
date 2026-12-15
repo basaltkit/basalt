@@ -8,6 +8,12 @@ export interface MetricsPluginOptions {
   path?: string
   registry?: MetricsRegistry
   instrumentHttp?: boolean
+  /**
+   * Route meta for `/metrics`. Omitted, the route is mounted bare (no guards,
+   * no tenancy) — the usual setup behind a private scrape network. Pass it to
+   * put the endpoint behind the app's own guards, e.g. `{ auth: true, can: 'ops:metrics' }`.
+   */
+  meta?: Record<string, unknown>
 }
 
 const routeLabel = (request: HttpRequest): string => request.routePattern ?? 'unknown'
@@ -73,7 +79,7 @@ export function metricsPlugin(options: MetricsPluginOptions = {}) {
       server.addRoute('GET', options.path ?? '/metrics', ({ reply }) => {
         reply.header('Content-Type', 'text/plain; version=0.0.4')
         return registry.render()
-      })
+      }, options.meta)
     },
   })
 }

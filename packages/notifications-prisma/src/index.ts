@@ -4,7 +4,10 @@ import type {
   InAppStore,
   NotificationPreference,
   PreferenceStore,
+  PushSubscriptionRecord,
+  PushSubscriptionStore,
 } from '@basaltkit/notifications'
+import { createHash } from 'node:crypto'
 import {
   assertColumnLengths,
   type ColumnLimits,
@@ -67,7 +70,24 @@ export interface PrismaNotificationPreferencesClient {
     deleteMany(a: any): Promise<{ count: number }>
   }
 }
+/** The delegate {@link PrismaPushSubscriptionStore} needs — the `PushSubscription` model. */
+export interface PrismaPushSubscriptionsClient {
+  pushSubscription: {
+    upsert(a: any): Promise<PPushSubscription>
+    findMany(a: any): Promise<PPushSubscription[]>
+    deleteMany(a: any): Promise<{ count: number }>
+  }
+}
 /* eslint-enable @typescript-eslint/no-explicit-any */
+
+interface PPushSubscription {
+  id: string
+  recipientId: string
+  endpoint: string
+  p256dh: string
+  auth: string
+  createdAt: Date
+}
 
 const at = (n: number): Date => new Date(n)
 
@@ -90,9 +110,13 @@ export type InAppNotificationColumn = 'id' | 'recipientId' | 'notification' | 't
 /** The `NotificationPreference` columns the preference store writes as strings. */
 export type NotificationPreferenceColumn = 'userId' | 'notification' | 'channel'
 
+/** The `PushSubscription` columns the push store writes as strings. */
+export type PushSubscriptionColumn = 'id' | 'recipientId' | 'endpoint' | 'p256dh' | 'auth'
+
 export type NotificationsColumnLimits = ColumnLimits<{
   InAppNotification: InAppNotificationColumn
   NotificationPreference: NotificationPreferenceColumn
+  PushSubscription: PushSubscriptionColumn
 }>
 
 /**
@@ -113,6 +137,13 @@ export const notificationsMysqlColumnLimits: NotificationsColumnLimits = {
     userId: V,
     notification: V,
     channel: V,
+  },
+  PushSubscription: {
+    id: V,
+    recipientId: V,
+    endpoint: MYSQL_TEXT,
+    p256dh: V,
+    auth: V,
   },
 }
 
@@ -315,4 +346,63 @@ export function prismaPreferenceStore(
 ): PrismaPreferenceStore {
   ensureModel(client, 'notificationPreference', PKG)
   return new PrismaPreferenceStore(client, options)
+}
+
+/** The row key of a push subscription: SHA-256 of its endpoint, hex. */
+const endpointId = (endpoint: string): string => createHash('sha256').update(endpoint).digest('hex')
+
+/**
+ * Durable {@link PushSubscriptionStore} for `webPushChannel` and
+ * `pushSubscriptionRoutes`, over the `PushSubscription` model of the bundled
+ * schema. Saving an endpoint another recipient had moves it (one browser, one
+ * signed-in user).
+ */
+export class PrismaPushSubscriptionStore implements PushSubscriptionStore {
+  private readonly limits: NotificationsColumnLimits | undefined
+
+  constructor(
+    private readonly client: PrismaPushSubscriptionsClient,
+    options: PrismaInAppStoreOptions = {},
+  ) {
+    this.limits = resolveColumnLimits(PKG, options.columnLimits, notificationsMysqlColumnLimits)
+  }
+
+  async list(recipientId: string): Promise<PushSubscriptionRecord[]> {
+    const rows = await this.client.pushSubscription.findMany({ where: { recipientId } })
+    return rows.map((r) => ({
+      endpoint: r.endpoint,
+      keys: { p256dh: r.p256dh, auth: r.auth },
+      createdAt: r.createdAt.getTime(),
+    }))
+  }
+
+  async save(recipientId: string, subscription: PushSubscriptionRecord): Promise<void> {
+    const row = {
+      id: endpointId(subscription.endpoint),
+      recipientId,
+      endpoint: subscription.endpoint,
+      p256dh: subscription.keys.p256dh,
+      auth: subscription.keys.auth,
+    }
+    assertColumnLengths(PKG, this.limits, 'PushSubscription', row)
+    const createdAt = new Date(subscription.createdAt ?? Date.now())
+    await this.client.pushSubscription.upsert({
+      where: { id: row.id },
+      create: { ...row, createdAt },
+      update: { recipientId, p256dh: row.p256dh, auth: row.auth },
+    })
+  }
+
+  async remove(endpoint: string): Promise<void> {
+    await this.client.pushSubscription.deleteMany({ where: { id: endpointId(endpoint) } })
+  }
+}
+
+/** The durable push subscription store: `webPushChannel({ subscriptions: prismaPushSubscriptionStore(prisma) })`. */
+export function prismaPushSubscriptionStore(
+  client: PrismaPushSubscriptionsClient,
+  options: PrismaInAppStoreOptions = {},
+): PrismaPushSubscriptionStore {
+  ensureModel(client, 'pushSubscription', PKG)
+  return new PrismaPushSubscriptionStore(client, options)
 }

@@ -477,6 +477,7 @@ Registers the client(s) in the container (`DB`, `DB_POOL`), attaches the client 
 | `idleMs` | `number` | No | `1_000` | Grace period: how long an idle tenant keeps its client before the slot can go to another tenant. Requests and `tenancy.run()` hold a lease for their whole duration, so this never needs to cover a request. |
 | `acquireTimeoutMs` | `number` | No | `10_000` | How long a request for a new tenant waits for a free slot when all `max` clients are in use, before `TenantPoolExhaustedError` (503). |
 | `assertMigrated` | `boolean \| { tables?: string[]; forbiddenTables?: string[] }` | No | off | At boot, check that the shared `client`'s database has `_prisma_migrations` (and the listed tables, case-sensitive) and fail with `DatabaseNotMigratedError` naming the database and host (never credentials). Catches a wrong `DATABASE_URL` at startup instead of a P2021 on the first request. `forbiddenTables` lists tables that must NOT exist (the other plane's, e.g. tenant tables in the central database) and fails with `DatabasePlaneMixedError` (`PRISMA_PLANE_MIXED`). Needs `client`. |
+| `httpErrors` | `boolean` | No | `true` | Map Prisma errors a client caused to their HTTP status on every adapter (`prismaErrorMapper`): `P2002` → 409 `DB_UNIQUE_VIOLATION` with `details.fields`, `P2003` → 409 `DB_FOREIGN_KEY_VIOLATION`, `P2025` → 404 `DB_RECORD_NOT_FOUND`, an unreachable database (`P1001`, `P1002`, `P1008`, `P1017`, `P2024`, `PrismaClientInitializationError`) → 503 `DB_UNREACHABLE`. Other Prisma errors stay 500. The driver's text never reaches the client. `false` leaves them all 500. |
 
 \* Use at least one of the three: `client`, `forTenant`, or `schemaPerTenant` (`forTenant` takes priority over `schemaPerTenant`).
 
@@ -654,7 +655,8 @@ Returns a `CommandDefinition` (`@basaltkit/cli`) named `tenant:migrate`.
 |---|---|
 | `DB` | Token for the shared client in the container. (Advanced) |
 | `DB_POOL` | Token for the `TenantClientPool` in the container. (Advanced) |
-| `DbUnavailableError` | Code `DB_UNAVAILABLE` — `db()` outside context. |
+| `DbUnavailableError` | Code `DB_UNAVAILABLE` — `db()` outside context. A 500 on purpose: it is a wiring bug, not an outage. |
+| `prismaErrorMapper(error)` | The mapper `prismaPlugin` registers (`httpErrors`): a Prisma error → `DbConflictError` (409), `DbRecordNotFoundError` (404) or `DbUnreachableError` (503), else `undefined`. Duck-typed — no import of `@prisma/client`. |
 | `MissingTenantError` | Code `PRISMA_TENANT_MISSING` — query without a tenant with `onMissingTenant: 'error'` (the default). |
 | `RawQueryInTenantContextError` | Code `PRISMA_RAW_IN_TENANT` — raw/client-level operation inside a tenant context. |
 | `UnscopedOperationError` | Code `PRISMA_UNSCOPED_OPERATION` — an operation the extension cannot scope, inside a tenant context. |

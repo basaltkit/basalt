@@ -23,6 +23,8 @@ export {
   sniffContentType,
   normalizeContentType,
   isInertType,
+  isCompatibleType,
+  isSignatureType,
   SNIFF_WINDOW,
   type ContentSniffer,
 } from './sniff.js'
@@ -46,3 +48,11 @@ export {
   type FileRouteUser,
   type PublicFileRecord,
 } from './plugin.js'
+export {
+  scanFile,
+  clamavScanner,
+  parseClamdReply,
+  type FileScanner,
+  type ScanResult,
+  type ClamavScannerOptions,
+} from './scan.js'

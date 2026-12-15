@@ -1,4 +1,4 @@
-import { BasaltError, type HookBus } from '@basaltkit/core'
+import { BasaltError, tryCtx, type HookBus } from '@basaltkit/core'
 import type { NotificationChannel } from './channels.js'
 import type { NotificationPreferences } from './preferences.js'
 import {
@@ -47,6 +47,35 @@ export interface Delivery {
   channel: string
   recipient: Notifiable
   message: unknown
+  /**
+   * The tenant the notification was sent for, captured at `notify()` time so a
+   * queued delivery still knows it when a worker runs it outside the request.
+   */
+  tenantId?: string
+}
+
+/**
+ * Remembers the last delivery per throttle key. `hit` returns `true` (and
+ * records it) when the key was NOT hit within `windowMs` — the delivery may go.
+ * The default lives in memory; give a shared one (Redis, the database) when
+ * several processes send.
+ */
+export interface ThrottleStore {
+  hit(key: string, windowMs: number, now: number): Promise<boolean>
+}
+
+export class MemoryThrottleStore implements ThrottleStore {
+  private readonly last = new Map<string, number>()
+  async hit(key: string, windowMs: number, now: number): Promise<boolean> {
+    const previous = this.last.get(key)
+    if (previous !== undefined && now - previous < windowMs) return false
+    this.last.set(key, now)
+    // Bounded: drop entries whose window has long passed.
+    if (this.last.size > 10_000) {
+      for (const [k, at] of this.last) if (now - at >= windowMs) this.last.delete(k)
+    }
+    return true
+  }
 }
 
 export interface DeliveryReport {
@@ -54,6 +83,11 @@ export interface DeliveryReport {
   failed: { channel: string; error: unknown }[]
   /** Channels skipped by recipient preference. */
   skipped: string[]
+  /**
+   * Channels skipped by the definition's `throttle` window. Present only when
+   * one was, so a report compared whole keeps its pre-throttle shape.
+   */
+  throttled?: string[]
 }
 
 export interface NotifierOptions {
@@ -61,6 +95,15 @@ export interface NotifierOptions {
   hooks?: HookBus
   /** Persistable per-user opt-outs (notification × channel). Consulted before sending. */
   preferences?: NotificationPreferences
+  /** Where `throttle` windows are remembered. Default: in memory. */
+  throttle?: ThrottleStore
+  now?: () => number
+}
+
+/** The tenant of the current context, if any — read without importing tenancy. */
+const contextTenantId = (): string | undefined => {
+  const id = (tryCtx()?.['tenant'] as { id?: unknown } | undefined)?.id
+  return typeof id === 'string' ? id : undefined
 }
 
 export class Notifier {
@@ -68,6 +111,8 @@ export class Notifier {
   private readonly hooks: HookBus | undefined
   private readonly preferences: NotificationPreferences | undefined
   private enqueue: ((delivery: Delivery) => Promise<void>) | undefined
+  private readonly throttleStore: ThrottleStore
+  private readonly now: () => number
 
   constructor(options: NotifierOptions) {
     for (const channel of options.channels) this.channels.set(channel.name, channel)
@@ -78,6 +123,8 @@ export class Notifier {
       throw new LegacyAllowedOverrideError()
     }
     this.preferences = options.preferences
+    this.throttleStore = options.throttle ?? new MemoryThrottleStore()
+    this.now = options.now ?? (() => Date.now())
   }
 
   /**
@@ -106,10 +153,19 @@ export class Notifier {
         : definition.channels
 
     const report: DeliveryReport = { sent: [], failed: [], skipped: [] }
+    const tenantId = contextTenantId()
     for (const channelName of requested) {
       if (!(await this.wanted(recipient, definition, channelName))) {
         report.skipped.push(channelName)
         continue
+      }
+      if (definition.throttle) {
+        const scope = definition.throttle.key ? definition.throttle.key(data, recipient) : ''
+        const key = JSON.stringify([tenantId ?? null, definition.name, channelName, recipient.id, scope])
+        if (!(await this.throttleStore.hit(key, definition.throttle.windowMs, this.now()))) {
+          ;(report.throttled ??= []).push(channelName)
+          continue
+        }
       }
       if (!this.channels.has(channelName)) {
         throw new UnknownChannelError(channelName, definition.name)
@@ -122,6 +178,7 @@ export class Notifier {
         channel: channelName,
         recipient,
         message: render(data, recipient),
+        ...(tenantId !== undefined ? { tenantId } : {}),
       }
       try {
         if (this.enqueue) await this.enqueue(delivery)
@@ -133,6 +190,7 @@ export class Notifier {
           notification: definition.name,
           channel: channelName,
           recipientId: recipient.id,
+          ...(tenantId !== undefined ? { tenantId } : {}),
           error,
         })
       }
@@ -179,10 +237,12 @@ export class Notifier {
     await channel.send(delivery.recipient, delivery.message, {
       notification: delivery.notification,
     })
+    const tenantId = delivery.tenantId ?? contextTenantId()
     await this.hooks?.emit('notification:sent', {
       notification: delivery.notification,
       channel: delivery.channel,
       recipientId: delivery.recipient.id,
+      ...(tenantId !== undefined ? { tenantId } : {}),
     })
   }
 }

@@ -140,6 +140,25 @@ framework's own client error (a body parser's `400`/`413`), or an error that set
 `expose: true` (http-errors style). To pass an upstream status through, catch the SDK
 error and throw `new HttpError(…, { cause })`.
 
+### Mapping errors and translating messages — `httpErrorsPlugin`
+
+```ts
+httpErrorsPlugin({
+  map: (e) => (e instanceof OutOfStockError ? new HttpError(409, 'OUT_OF_STOCK', e.message) : undefined),
+  messages: { NOT_FOUND: 'Rota não encontrada.', HTTP_VALIDATION: (e) => `Dados inválidos (${e.part}).` },
+})
+```
+
+`map` turns an error without a status (a driver's, a library's) into one with
+one; it runs before the mappers packages add to the `HTTP_ERROR_MAPPERS` metadata
+bucket (`prismaPlugin` adds one), the first to return a value wins, and a mapper
+that throws is skipped. `messages` rewrites the client-facing message of any
+code — the toolkit's own included — with a string or a function of the body.
+Both apply on every adapter, to the 404 for an unknown path, to errors raised
+before the route (a pre-hook) and to `@basaltkit/mcp` tool results. The reporter
+(`onError`) still receives the original error. `errorResponderFor(container)` is
+the function the adapters use (`toErrorResponse` plus both), for a custom adapter.
+
 ### Structured error details
 
 A domain error the UI has to *act* on — which checks failed, how much quota is left, the current version behind a conflict — used to have nowhere to go but the message, so apps ended up parsing sentences like `Checks failed: A, B`. Pass a fourth options argument instead:
@@ -346,8 +365,27 @@ expect(findUnguardedRoutes(rows, { require: ['auth', 'can'], allow: (r) => r.url
 ```
 
 They read route **meta only**: an app-wide rate limit, URL-based tenancy, app hooks
-and the edge routes added through `HTTP_SERVER.addRoute()` (health, metrics, openapi)
-are not in the table.
+and the edge routes added through `HTTP_SERVER.addRoute()` **without meta** (health,
+metrics, openapi by default) are not in the table. An edge route given meta —
+`addRoute(method, url, handler, meta)`, `openapiPlugin({ meta })`, `metricsPlugin({ meta })` —
+is an ordinary route: it runs the pipeline and its guards, and it is listed.
+
+### Meta on routes you did not write — `withRouteMeta`
+
+A package's route factory returns plain routes. To place them — `tenant: false`
+under a fail-closed `tenancyPlugin`, a rate limit, an OpenAPI tag — wrap the list:
+
+```ts
+import { withRouteMeta } from '@basaltkit/http'
+
+fastifyPlugin({ routes: [...withRouteMeta(billingRoutes(opts), { tenant: false }), ...appRoutes] })
+```
+
+The meta is a **default**: a key the route declares itself wins, so a route the
+package later adds with `tenant: true` is not opened by the app's blanket value.
+`{ override: true }` replaces declared keys (for your own routes); a function
+`(route) => meta | undefined` decides per route. Factories such as `authRoutes`,
+`mfaRoutes`, `apiKeyRoutes`, `teamRoutes` and `accessRoutes` take the same thing as `{ meta }`.
 
 ### Conditional GETs — `meta: { etag: true }`
 
@@ -995,7 +1033,7 @@ readonly field — it is a boot failure, never an HTTP response.
 | Export | Description |
 |---|---|
 | `HTTP_SERVER` | DI token for the neutral `HttpServer` surface that each adapter registers. |
-| `HttpServer` | `use(preHook)`, `after(afterHook)`, `addRoute(method, url, handler)`. |
+| `HttpServer` | `use(preHook)`, `after(afterHook)`, `addRoute(method, url, handler, meta?)` — without `meta` the route is mounted bare (no enrichers, guards or tenancy); with it, it is an ordinary route. |
 | `HttpServerCollector` | Implementation that accumulates hooks/routes for the adapter to mount at startup (`runPre`, `runAfter`). |
 | `PreHook` / `AfterHook` / `SimpleHandler` | Types for hooks and standalone routes. |
 

@@ -1,5 +1,5 @@
 import { createToken } from '@basaltkit/core'
-import type { HttpMethod, HttpReply, HttpRequest } from './route.js'
+import type { BasaltRoute, HttpMethod, HttpReply, HttpRequest } from './route.js'
 
 /** Middleware before routing. If it sends the reply, routing is skipped. */
 export type PreHook = (info: { request: HttpRequest; reply: HttpReply }) => void | Promise<void>
@@ -26,8 +26,24 @@ export interface HttpServer {
   use(hook: PreHook): void
   /** Register a post-response hook (metrics, tracing end). */
   after(hook: AfterHook): void
-  /** Register a standalone route (e.g. `/livez`, `/metrics`, `/openapi.json`). */
-  addRoute(method: HttpMethod, url: string, handler: SimpleHandler): void
+  /**
+   * Register a standalone route (e.g. `/livez`, `/metrics`, `/openapi.json`).
+   *
+   * Without `meta` the route is mounted bare: no enrichers, no guards, no
+   * tenancy — a probe must answer even when nothing else can. With `meta` it
+   * becomes an ordinary route: it runs the request pipeline, its `auth`/`can`/
+   * `tenant` are enforced (and checked at boot like any route's), and it shows
+   * in the route table (`http:routes`).
+   */
+  addRoute(method: HttpMethod, url: string, handler: SimpleHandler, meta?: Record<string, unknown>): void
+}
+
+/** One route an edge plugin registered through {@link HttpServer.addRoute}. */
+export interface EdgeRoute {
+  method: HttpMethod
+  url: string
+  handler: SimpleHandler
+  meta?: Record<string, unknown>
 }
 
 export const HTTP_SERVER = createToken<HttpServer>('http:server')
@@ -40,7 +56,7 @@ export const HTTP_SERVER = createToken<HttpServer>('http:server')
 export class HttpServerCollector implements HttpServer {
   readonly preHooks: PreHook[] = []
   readonly afterHooks: AfterHook[] = []
-  readonly extraRoutes: { method: HttpMethod; url: string; handler: SimpleHandler }[] = []
+  readonly extraRoutes: EdgeRoute[] = []
 
   use(hook: PreHook): void {
     this.preHooks.push(hook)
@@ -48,8 +64,29 @@ export class HttpServerCollector implements HttpServer {
   after(hook: AfterHook): void {
     this.afterHooks.push(hook)
   }
-  addRoute(method: HttpMethod, url: string, handler: SimpleHandler): void {
-    this.extraRoutes.push({ method, url, handler })
+  addRoute(method: HttpMethod, url: string, handler: SimpleHandler, meta?: Record<string, unknown>): void {
+    this.extraRoutes.push(meta === undefined ? { method, url, handler } : { method, url, handler, meta })
+  }
+
+  /** Edge routes registered without `meta`: the adapter mounts them bare. */
+  bareRoutes(): EdgeRoute[] {
+    return this.extraRoutes.filter((r) => r.meta === undefined)
+  }
+
+  /**
+   * Edge routes registered WITH `meta`, as ordinary {@link BasaltRoute}s: the
+   * adapter runs them through `assertRoutesGuarded`, its own `registerRoutes`
+   * and the `http:routes` table, exactly like the app's routes.
+   */
+  declaredRoutes(): BasaltRoute[] {
+    return this.extraRoutes
+      .filter((r) => r.meta !== undefined)
+      .map(({ method, url, handler, meta }) => ({
+        method,
+        url,
+        meta,
+        handler: ({ request, reply }) => handler({ request, reply }),
+      }))
   }
 
   /** Runs pre-hooks in order; resolves true if one of them sent the reply. */

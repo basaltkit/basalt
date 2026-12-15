@@ -268,9 +268,56 @@ notifier.useQueue((delivery) => SendNotification.dispatch(delivery))
 The plugin declares two global hooks on Basalt's `HookBus`:
 
 ```ts
-app.hooks.on('notification:sent', ({ notification, channel, recipientId }) => { /* metrics */ })
-app.hooks.on('notification:failed', ({ notification, channel, recipientId, error }) => { /* alert */ })
+app.hooks.on('notification:sent', ({ notification, channel, recipientId, tenantId }) => { /* metrics */ })
+app.hooks.on('notification:failed', ({ notification, channel, recipientId, tenantId, error }) => { /* alert */ })
 ```
+
+`tenantId` is the tenant the notification was sent for — captured at `notify()`,
+so a delivery a queue worker runs later still carries it. Absent without tenancy.
+
+### Throttling per recipient (`throttle`)
+
+```ts
+defineNotification<{ matterId: string }>({
+  name: 'matter.updated',
+  channels: ['webPush', 'inApp'],
+  via: { /* … */ },
+  throttle: { windowMs: 15 * 60_000, key: (d) => d.matterId },
+})
+```
+
+At most one delivery per recipient and channel within the window (per `key`
+when given); a repeat inside it is skipped and listed in the report's
+`throttled`. The windows live in a `ThrottleStore` — `new Notifier({ throttle })`;
+in memory by default, so give a shared one when several processes send.
+
+### Web Push (`webPushChannel`)
+
+Browser notifications with the Web Push protocol — payload encrypted per RFC 8291
+(`aes128gcm`), requests signed with VAPID (RFC 8292), Node's `crypto` only:
+
+```ts
+import { generateVapidKeys, pushSubscriptionRoutes, webPushChannel } from '@basaltkit/notifications'
+import { prismaPushSubscriptionStore } from '@basaltkit/notifications-prisma'
+
+// once: generateVapidKeys() → keep privateKey in your secrets
+const subscriptions = prismaPushSubscriptionStore(prisma)
+notificationsPlugin({
+  channels: [webPushChannel({ vapid: { publicKey, privateKey, subject: 'mailto:ops@example.com' }, subscriptions })],
+})
+fastifyPlugin({ routes: [...pushSubscriptionRoutes({ store: subscriptions, publicKey }), ...myRoutes] })
+
+// via.webPush returns { title, body?, url?, tag?, data? } — the JSON your service worker gets
+```
+
+`pushSubscriptionRoutes` serves `GET /me/push/key` (the `applicationServerKey`),
+`POST /me/push/subscriptions` (`PushSubscription.toJSON()`) and
+`DELETE /me/push/subscriptions` (`{ endpoint }`); the recipient is always the
+session. The server POSTs to each subscription's endpoint, so endpoints are
+checked against `KNOWN_PUSH_SERVICES` (FCM, Mozilla, Apple, Windows) over https —
+anything else is `400 WEB_PUSH_ENDPOINT_REFUSED` (`allowedServices` widens it).
+A subscription the push service reports gone (404/410) is removed; other
+failures throw, so a queued delivery retries.
 
 ## API reference
 
@@ -284,6 +331,7 @@ app.hooks.on('notification:failed', ({ notification, channel, recipientId, error
 | `via` | `Record<string, (data, recipient) => unknown>` | Yes | Per-channel renderer — returns that channel's message |
 | `defaults` | `Partial<Record<string, boolean>>` | No | Per-channel default when the recipient stated no preference (`{ sms: false }` = opt-in) |
 | `mandatory` | `string[]` | No | Channels that ignore every opt-out (security/legal notices) |
+| `throttle` | `{ windowMs, key?: (data, recipient) => string }` | No | At most one delivery per recipient and channel within `windowMs` (per `key`); repeats are reported as `throttled` |
 
 Message formats expected by the included channels: `via.mail` should return `MailChannelMessage` (`{ subject, text?, html? }`); `via.inApp` should return `InAppMessage` (`{ title, body?, data?, groupKey? }` — `groupKey` collapses unread repeats into one row with a `count`).
 

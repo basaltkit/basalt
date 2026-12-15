@@ -300,6 +300,35 @@ um segredo (`password`, `token`, `apiKey`, …). Os adapters HTTP enviam
 `details` tal como sanitizados; o `@basaltkit/mcp` redige-os por omissão antes
 de um resultado de tool chegar ao modelo (ver [MCP — o que o modelo vê](/pt/guide/mcp#what-the-model-sees-when-a-tool-fails)).
 
+#### Mapear erros que não escreveste, e traduzir mensagens
+
+Um driver ou uma biblioteca lança erros sem `status` — seriam todos 500. O
+`httpErrorsPlugin` mapeia-os para erros do toolkit e reescreve a mensagem que o
+cliente vê para qualquer código, nos três adapters, no 404 de um caminho
+desconhecido e na ponte de tools MCP:
+
+```ts
+import { HttpError, httpErrorsPlugin } from '@basaltkit/http'
+
+httpErrorsPlugin({
+  map: (e) => (e instanceof StripeCardError ? new HttpError(402, 'CARD_DECLINED', 'Card declined.') : undefined),
+  messages: {
+    NOT_FOUND: 'Rota não encontrada.',
+    HTTP_VALIDATION: (e) => `Dados inválidos (${e.part}).`,
+    DB_UNIQUE_VIOLATION: 'Já existe um registo com estes dados.',
+  },
+})
+```
+
+Um mapper devolve o substituto ou `undefined` (passa ao seguinte); um que lance
+é ignorado. Os mappers da app correm primeiro, depois os que os pacotes juntam
+ao balde `HTTP_ERROR_MAPPERS`. O mapeamento muda o que o **cliente** recebe: o
+reporter (`onError`) continua a receber o erro original, com o status mapeado.
+O `prismaPlugin` junta um por omissão — `P2002` → 409 `DB_UNIQUE_VIOLATION`
+(com `details.fields`), `P2003` → 409, `P2025` → 404, base inalcançável → 503
+(`prismaPlugin({ httpErrors: false })` desliga-o). Os `issues` da validação
+mantêm o texto do Zod: traduz o Zod com `z.config(z.locales.pt())`.
+
 ### Meta de segurança tem de ser aplicada — o check de boot
 
 `meta: { auth: true }`, `meta.can`, `meta.teamRole`, `meta.scopes`,

@@ -425,14 +425,25 @@ Same route, same query, no `if`.
 ### Routes you did not write
 
 Packages mount their own routes — `authRoutes()`, `mfaRoutes()`, `billingRoutes()`
-— so you cannot put `meta` on them by hand. Map over them instead:
+— so you cannot put `meta` on them by hand. Pass it to the factory, or wrap the
+list with `withRouteMeta` from `@basaltkit/http`:
 
 ```ts
-const central = <T extends { meta?: Record<string, unknown> }>(routes: T[]): T[] =>
-  routes.map((r) => ({ ...r, meta: { ...r.meta, tenant: false } }))
+import { withRouteMeta } from '@basaltkit/http'
 
-fastifyPlugin({ routes: [...central(authRoutes()), ...central(mfaRoutes())] })
+fastifyPlugin({
+  routes: [
+    ...authRoutes({ meta: { tenant: false } }),
+    ...mfaRoutes({ meta: { tenant: false } }),
+    ...withRouteMeta(billingRoutes({ … }), { tenant: false }),
+  ],
+})
 ```
+
+Either way the meta is a **default**: a key the package declares on a route is
+kept (pass `{ override: true }` to `withRouteMeta` to replace it). Spreading
+`meta` by hand over the array strips such a declaration silently the day the
+package adds a route that needs a tenant.
 
 `tenant: false` lifts the *requirement*, not the resolution — a request to
 `acme.example.com/auth/login` still resolves Acme, so the auth stores read Acme's

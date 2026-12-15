@@ -66,11 +66,24 @@ export class ContextUnavailableError extends BasaltError {
 }
 
 export class UnknownTokenError extends BasaltError {
-  constructor(description: string) {
+  /**
+   * @param duplicate — a provider IS registered under a token with the same
+   *   description but a different identity: two copies of the package that
+   *   created the token are installed (a dependency pulled another major), and
+   *   each holds its own token. The message then says so instead of pointing at
+   *   a missing plugin.
+   */
+  constructor(description: string, duplicate = false) {
     super(
       'DI_UNKNOWN_TOKEN',
-      `No provider registered for token "${description}". ` +
-        'Register it with container.singleton()/scoped()/transient() in some plugin.',
+      duplicate
+        ? `No provider registered for this token "${description}" — but a provider IS registered under ANOTHER token ` +
+            `named "${description}". Two copies of the package that defines it are installed (e.g. a dependency pulled ` +
+            'another major), and the plugin that registered the provider and the code that resolves it each import a ' +
+            `different copy. Find them with \`pnpm why <package>\` (or \`npm ls <package>\`) and align the versions so ` +
+            'only one is installed.'
+        : `No provider registered for token "${description}". ` +
+            'Register it with container.singleton()/scoped()/transient() in some plugin.',
     )
   }
 }

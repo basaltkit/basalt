@@ -1,5 +1,5 @@
 import { ctx, BasaltError, type Container } from '@basaltkit/core'
-import { route, type BasaltRoute } from '@basaltkit/http'
+import { route, withRouteMeta, type BasaltRoute, type RouteMetaDefaults } from '@basaltkit/http'
 import { z } from 'zod'
 import { AUTH, CsrfRejectedError, isCsrfRejected } from './plugin.js'
 import { RegistrationClosedError, type RegisterPolicy } from './auth.js'
@@ -58,6 +58,18 @@ export interface AuthRoutesOptions {
    * Default {@link DEFAULT_AUTH_RATE_LIMIT}; pass `false` to omit it.
    */
   rateLimit?: { limit: number; windowMs: number } | false
+  /**
+   * Meta added to every route, as defaults (see `withRouteMeta`): a key a
+   * route declares itself is kept. E.g. `{ tenant: false }` under
+   * `tenancyPlugin({ required: true })`; a function decides per route.
+   */
+  meta?: RouteMetaDefaults
+}
+
+/** Options shared by the route factories that take nothing else. */
+export interface PackageRoutesOptions {
+  /** Meta added to every route, as defaults — see {@link AuthRoutesOptions.meta}. */
+  meta?: RouteMetaDefaults
 }
 
 /**
@@ -107,7 +119,7 @@ export function authRoutes(options: AuthRoutesOptions = {}): BasaltRoute[] {
   const account = ACCOUNT_META
   const register = options.register
 
-  return [
+  return withRouteMeta([
     register === 'closed'
       ? // No body schema: every request gets the same 404, whatever it sends.
         route({
@@ -258,7 +270,7 @@ export function authRoutes(options: AuthRoutesOptions = {}): BasaltRoute[] {
         return { ok: true }
       },
     }),
-  ]
+  ], options.meta)
 }
 
 /** `?includeExpired=true|false` — a query string is text, so coerce it explicitly. */
@@ -286,7 +298,7 @@ const queryBoolean = z
  *
  * Register alongside {@link authRoutes} and pair with `apiKeysPlugin`.
  */
-export function apiKeyRoutes(): BasaltRoute[] {
+export function apiKeyRoutes(options: PackageRoutesOptions = {}): BasaltRoute[] {
   // `tenant` is set by @basaltkit/tenancy when present; read it without a hard
   // dependency on that package's type augmentation.
   const scope = (): { tenantId?: string; userId?: string } => {
@@ -307,7 +319,7 @@ export function apiKeyRoutes(): BasaltRoute[] {
 
   const meta = z.record(z.string(), z.string())
 
-  return [
+  return withRouteMeta([
     route({
       method: 'POST',
       url: '/apikeys',
@@ -385,7 +397,7 @@ export function apiKeyRoutes(): BasaltRoute[] {
         return reply.code(204).send()
       },
     }),
-  ]
+  ], options.meta)
 }
 
 class MfaAuthRequiredError extends BasaltError {
@@ -406,8 +418,8 @@ const currentUserId = (): string => {
  * alongside {@link authRoutes} and enable MFA at login via the optional
  * `mfaCode` field on `POST /auth/login`.
  */
-export function mfaRoutes(): BasaltRoute[] {
-  return [
+export function mfaRoutes(options: PackageRoutesOptions = {}): BasaltRoute[] {
+  return withRouteMeta([
     route({
       method: 'POST',
       url: '/auth/mfa/enroll',
@@ -448,5 +460,5 @@ export function mfaRoutes(): BasaltRoute[] {
         return reply.code(204).send()
       },
     }),
-  ]
+  ], options.meta)
 }

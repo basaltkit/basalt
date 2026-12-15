@@ -45,3 +45,16 @@ model NotificationPreference {
   @@id([userId, notification, channel])
   @@map("notification_preferences")
 }
+
+// Web Push subscriptions — prismaPushSubscriptionStore(prisma).
+model PushSubscription {
+  id          String   @id
+  recipientId String
+  endpoint    String   @db.Text
+  p256dh      String
+  auth        String
+  createdAt   DateTime
+
+  @@index([recipientId])
+  @@map("push_subscriptions")
+}

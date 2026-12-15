@@ -26,6 +26,8 @@ import {
   crossCopyParitySuite,
   streamParitySuite,
   uploadParitySuite,
+  edgeRouteMetaParitySuite,
+  errorMappingParitySuite,
   type ParityDriver,
 } from '../../http/tests/adapter-parity.js'
 import Fastify from 'fastify'
@@ -53,6 +55,8 @@ const driver: ParityDriver = {
 }
 
 uploadParitySuite('fastify', driver)
+edgeRouteMetaParitySuite('fastify', driver)
+errorMappingParitySuite('fastify', driver)
 rawBodyParitySuite('fastify', driver)
 crossCopyParitySuite('fastify', driver)
 rateLimitKeyParitySuite('fastify', driver)

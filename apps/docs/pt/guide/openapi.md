@@ -31,6 +31,11 @@ await app.container.get(FASTIFY).listen({ port: 3000 })
 // serve GET /openapi.json  (passa `path` para mudar)
 ```
 
+O `/openapi.json` é montado sem nada à frente — sem guards, sem tenancy — e
+responde em qualquer host. Para manter o documento privado, dá meta à rota:
+`openapiPlugin({ info, meta: { auth: true } })` passa-a pelos mesmos guards que
+as tuas rotas, em todos os adaptadores.
+
 O documento é gerado a partir das rotas registadas da app e dos seus schemas
 `body` / `query` / `params` / `response` — por isso `openapiPlugin` precisa de
 `fastifyPlugin` (que publica as rotas) presente. O `meta: { auth: true }` de uma

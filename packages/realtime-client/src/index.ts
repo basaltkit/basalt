@@ -18,3 +18,4 @@ export {
   type EventSourceLike,
   type EventSourceCtor,
 } from './transport.js'
+export { fetchEventSource, type FetchEventSourceOptions, type SseHeaders } from './fetch-event-source.js'

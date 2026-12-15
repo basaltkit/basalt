@@ -5,6 +5,7 @@ import {
   BasaltError,
   tryCtx,
 } from '@basaltkit/core'
+import { prismaErrorMapper } from './http-errors.js'
 import { TenantClientPool, type TenantClientLease } from './pool.js'
 import type { ShardRouter } from './sharding.js'
 import { schemaUrl, tenantSchema, assertSchemaPerTenantSupported } from './schema.js'
@@ -303,12 +304,23 @@ export interface PrismaPluginOptions<TClient = unknown> {
    * the credentials. Needs `client`. Default: off.
    */
   assertMigrated?: boolean | AssertMigratedOptions
+  /**
+   * Map Prisma errors a client caused to their HTTP status on every adapter:
+   * a unique violation (`P2002`) → 409, a foreign key (`P2003`) → 409, a
+   * missing record (`P2025`) → 404, an unreachable database → 503 — see
+   * {@link prismaErrorMapper}. Without it they are all 500. The driver's
+   * message never reaches the client either way. Default `true`.
+   */
+  httpErrors?: boolean
 }
 
 export function prismaPlugin<TClient = unknown>(options: PrismaPluginOptions<TClient>) {
   return definePlugin({
     name: 'basalt:prisma',
     register({ container, hooks }) {
+      // The bucket @basaltkit/http's adapters read (`HTTP_ERROR_MAPPERS`),
+      // named here so this package needs no runtime import of http.
+      if (options.httpErrors !== false) ensureMetadata(container).add('http:error-mappers', prismaErrorMapper)
       // Schema-per-tenant is sugar over the per-tenant pool: build a client
       // whose URL carries the tenant's schema.
       const schemaConfig = options.schemaPerTenant
@@ -545,3 +557,9 @@ export function prismaPlugin<TClient = unknown>(options: PrismaPluginOptions<TCl
     },
   })
 }
+export {
+  prismaErrorMapper,
+  DbConflictError,
+  DbRecordNotFoundError,
+  DbUnreachableError,
+} from './http-errors.js'

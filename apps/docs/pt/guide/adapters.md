@@ -562,9 +562,13 @@ Diferenças conhecidas que ficam, todas deliberadas ou inofensivas:
   real; um pedido vindo de outro sítio é reportado pelo endereço do socket, e um
   cabeçalho forjado não muda nada. Um proxy noutra máquina precisa da opção
   `trustProxy` — ver [IP do cliente atrás de um proxy](#trust-proxy).
-- **`/metrics` e `/openapi.json` são públicos**: as rotas de edge saltam
-  enrichers e guards. Mantém-nas fora do listener público, ou põe um pre-hook à
-  frente.
+- **`/metrics` e `/openapi.json` são públicos por omissão**: uma rota de edge
+  registada sem `meta` salta enrichers e guards — uma sonda tem de responder
+  quando mais nada responde. Para proteger uma, dá-lhe meta:
+  `openapiPlugin({ …, meta: { auth: true } })`, `metricsPlugin({ meta: { auth: true, can: 'ops:metrics' } })`,
+  ou `HTTP_SERVER.addRoute(method, url, handler, meta)` no teu próprio plugin. Com
+  meta é uma rota normal em todos os adaptadores: o pipeline corre, os guards são
+  verificados no arranque, e aparece no `basalt routes`.
 
 ## IP do cliente atrás de um proxy {#trust-proxy}
 

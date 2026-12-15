@@ -261,13 +261,18 @@ As rotas de conta são o caso interessante. `POST /auth/login` no apex autentica
 contra `public.auth_users`; a mesma rota em `acme.example.com` autentica contra
 `tenant_acme.auth_users`, porque os stores de auth seguem o `db()`. Uma rota,
 dois planos, sem ramificação. O framework marca-as com `meta.account`, que o
-guard de membership das equipas respeita; embrulha-as uma vez para levarem
+guard de membership das equipas respeita; passa `meta` uma vez para levarem
 também `tenant: false`:
 
 ```ts
-const central = (r: RouteDef) => ({ ...r, meta: { ...r.meta, tenant: false } })
-routes: [...authRoutes().map(central), ...mfaRoutes().map(central), ...appRoutes]
+routes: [...authRoutes({ meta: { tenant: false } }), ...mfaRoutes({ meta: { tenant: false } }), ...appRoutes]
 ```
+
+A meta é um valor por omissão: uma rota que o próprio pacote declare de outra
+forma mantém o seu valor, por isso uma rota que o `@basaltkit/auth` acrescente
+mais tarde com `tenant: true` não fica aberta sem ninguém dar por isso. Para
+rotas de um pacote cuja fábrica não aceite `meta`, usa `withRouteMeta(routes, meta)`
+do `@basaltkit/http` — mesma regra.
 
 As rotas de plataforma declaram `tenant: 'never'`. O `tenancyPlugin` resolve o
 tenant primeiro e, quando um resolve numa rota que o recusa, responde com o
@@ -277,8 +282,11 @@ contexto do tenant e sem emitir `tenancy:switched`. Igual em Fastify, Express e
 Hono:
 
 ```ts
-const platform = (r: RouteDef) => ({ ...r, meta: { ...r.meta, tenant: 'never' as const } })
-routes: [...platformRoutes.map(platform), ...authRoutes().map(central), ...appRoutes]
+routes: [
+  ...withRouteMeta(platformRoutes, { tenant: 'never' }, { override: true }), // rotas tuas: override
+  ...authRoutes({ meta: { tenant: false } }),
+  ...appRoutes,
+]
 ```
 
 Porquê 404 e não 403: num host de tenant a consola de plataforma não existe. Um

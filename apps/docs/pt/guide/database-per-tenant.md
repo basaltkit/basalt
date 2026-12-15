@@ -428,14 +428,25 @@ Acme. A mesma rota, a mesma query, sem um `if`.
 ### Rotas que não escreveste
 
 Os pacotes montam as suas próprias rotas — `authRoutes()`, `mfaRoutes()`,
-`billingRoutes()` — por isso não lhes podes pôr `meta` à mão. Mapeia-as:
+`billingRoutes()` — por isso não lhes podes pôr `meta` à mão. Passa-a à
+fábrica, ou embrulha a lista com o `withRouteMeta` do `@basaltkit/http`:
 
 ```ts
-const central = <T extends { meta?: Record<string, unknown> }>(routes: T[]): T[] =>
-  routes.map((r) => ({ ...r, meta: { ...r.meta, tenant: false } }))
+import { withRouteMeta } from '@basaltkit/http'
 
-fastifyPlugin({ routes: [...central(authRoutes()), ...central(mfaRoutes())] })
+fastifyPlugin({
+  routes: [
+    ...authRoutes({ meta: { tenant: false } }),
+    ...mfaRoutes({ meta: { tenant: false } }),
+    ...withRouteMeta(billingRoutes({ … }), { tenant: false }),
+  ],
+})
 ```
+
+Em ambos os casos a meta é um **valor por omissão**: uma chave que o pacote
+declara numa rota mantém-se (passa `{ override: true }` ao `withRouteMeta` para
+a substituir). Espalhar `meta` à mão sobre o array apaga essa declaração em
+silêncio no dia em que o pacote acrescentar uma rota que precise de tenant.
 
 O `tenant: false` levanta a *exigência*, não a resolução — um pedido a
 `acme.example.com/auth/login` continua a resolver a Acme, portanto os stores de

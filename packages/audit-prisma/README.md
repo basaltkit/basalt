@@ -43,7 +43,10 @@ model AuditEntry {
   redaction  String?  // attested erasure (audit.redact): the erased set
   redactedBy String?  // ... and the id of the audit:redacted entry
   nonce      String?  // v3 hashes (integrity.erasable)
+  subjectType String? // what the entry is about (2.3)
+  subjectId   String?
   @@index([tenantId, at])
+  @@index([subjectType, subjectId, at])
   @@unique([chain, seq])
   @@map("audit_entries")
 }
@@ -111,6 +114,26 @@ and run `prisma migrate dev`. On PostgreSQL the migration is:
 CREATE INDEX "audit_entries_at_idx" ON "audit_entries"("at");
 CREATE INDEX "audit_entries_actorId_at_idx" ON "audit_entries"("actorId", "at");
 ```
+
+### Upgrading: entry subjects (2.3)
+
+`record(…, { subject })` and `auditPlugin({ subject })` store what an entry is
+about in two nullable columns, `subjectType` and `subjectId`, filtered by
+`trail({ subjectType, subjectId })`. They are written only for entries that have
+a subject, so an app that never sets one needs no migration. Before the first
+one, add the two fields and the index from the model above and migrate — on
+PostgreSQL:
+
+```sql
+ALTER TABLE "audit_entries"
+  ADD COLUMN "subjectType" TEXT,
+  ADD COLUMN "subjectId" TEXT;
+CREATE INDEX "audit_entries_subjectType_subjectId_at_idx" ON "audit_entries"("subjectType", "subjectId", "at");
+```
+
+`trail()` now orders ties on `at` by `id` (both descending) and takes `until`
+and a keyset `before: { at, id }` cursor; the `(tenantId, at)` and `(at)`
+indexes serve both.
 
 ### Harden the table
 

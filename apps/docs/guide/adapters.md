@@ -548,8 +548,13 @@ Known differences that remain, all deliberate or harmless:
   anywhere else is reported by its socket address, and a forged header changes
   nothing. A proxy on another machine needs the `trustProxy` option — see
   [Client IP behind a proxy](#trust-proxy).
-- **`/metrics` and `/openapi.json` are public**: edge routes skip enrichers and
-  guards. Keep them off the public listener, or put a pre-hook in front.
+- **`/metrics` and `/openapi.json` are public by default**: an edge route
+  registered without `meta` skips enrichers and guards — a probe must answer
+  when nothing else can. To protect one, give it meta:
+  `openapiPlugin({ …, meta: { auth: true } })`, `metricsPlugin({ meta: { auth: true, can: 'ops:metrics' } })`,
+  or `HTTP_SERVER.addRoute(method, url, handler, meta)` in your own plugin. With
+  meta it is an ordinary route on every adapter: the pipeline runs, its guards
+  are checked at boot, and it shows in `basalt routes`.
 
 ## Client IP behind a proxy {#trust-proxy}
 

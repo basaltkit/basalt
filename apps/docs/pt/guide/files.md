@@ -413,6 +413,19 @@ const { content } = await files.download(id, tenantId, { bypassQuarantine: true 
 await files.markScanned(id, { clean: await antivirus.check(content) }, tenantId)
 ```
 
+Para o ClamAV não há nada a escrever: o `clamavScanner()` envia os bytes ao
+`clamd` pelo protocolo `zINSTREAM`, e o `filesPlugin({ scanner })` analisa cada
+upload à chegada. Um scanner que não consegue julgar (daemon em baixo, timeout,
+ficheiro acima do `StreamMaxLength`) nunca faz falhar o upload nem o marca
+limpo: o ficheiro fica em quarentena e é emitido `file:scan-failed`, para um job
+tentar de novo com `scanFile(files, scanner, id, tenantId)`.
+
+```ts
+import { clamavScanner, filesPlugin } from '@basaltkit/files'
+
+filesPlugin({ disk: 'uploads', requireScan: true, scanner: clamavScanner({ host: 'clamav' }) })
+```
+
 Os URLs assinados precisam de um driver que os suporte: `s3`, GCS e Azure
 suportam, o driver `local` lança `TemporaryUrlUnsupportedError`
 (`STORAGE_TEMPORARY_URL_UNSUPPORTED`). Em desenvolvimento local, faz proxy por

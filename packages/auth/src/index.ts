@@ -164,6 +164,7 @@ export {
   MAX_EMAIL_LENGTH,
   MAX_PASSWORD_LENGTH,
   type AuthRoutesOptions,
+  type PackageRoutesOptions,
   type PasswordPolicy,
   type RegisterOption,
 } from './routes.js'

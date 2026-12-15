@@ -39,3 +39,18 @@ model NotificationPreference {
   @@id([userId, notification, channel])
   @@map("notification_preferences")
 }
+
+// Web Push subscriptions (one per browser/device) — prismaPushSubscriptionStore(prisma).
+// `id` is the SHA-256 of the endpoint: endpoints run to hundreds of characters,
+// too long to index directly on every provider.
+model PushSubscription {
+  id          String   @id
+  recipientId String
+  endpoint    String
+  p256dh      String
+  auth        String
+  createdAt   DateTime
+
+  @@index([recipientId])
+  @@map("push_subscriptions")
+}

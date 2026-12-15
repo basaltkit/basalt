@@ -126,6 +126,34 @@ above, or pass an explicit scope as the third argument:
 await audit.record('report.generated', { rows }, { tenantId: 'acme', actorId: 'job:nightly' })
 ```
 
+#### What the entry is about — `subject`
+
+```ts
+await audit.record('matter:strategy-changed', { field: 'strategy' }, { subject: { type: 'matter', id: matter.id } })
+await audit.trail({ subjectType: 'matter', subjectId: matter.id }) // everything about this matter
+```
+
+Captured hooks and events get one from `auditPlugin({ subject: (event, payload) => … })`,
+which reads the raw payload and returns `{ type, id }` or `undefined`. The subject is
+stored in its own columns (`subjectType` / `subjectId`, indexed in the bundled
+schemas) and, when present, covered by the entry's hash — entries without one hash
+exactly as before.
+
+#### Auditing a read
+
+Reads emit no hook, so they are never captured automatically — and should not be:
+a listing of 200 documents would write 200 rows. Record the one read that matters,
+after the authorization and before the data leaves:
+
+```ts
+async download(id: string) {
+  const doc = await this.documents.find(id)
+  gate.authorize(ctx().user, 'document:download', doc)
+  await audit.record('document:downloaded', { name: doc.name }, { subject: { type: 'document', id } })
+  return files.temporaryUrl(doc.fileId, '5m')
+}
+```
+
 The scope can only **narrow**: inside a context with a tenant (or a user), a
 different `scope.tenantId` (or `scope.actorId`) throws a `TypeError`. Queue jobs
 need neither: `@basaltkit/queue` restores the dispatcher's tenant and user.
@@ -163,8 +191,26 @@ await audit.trail({ event: 'auth:**' })         // wildcard over the name
 await audit.trail({ tenantId: 'acme' })          // only for one tenant
 await audit.trail({ actorId: 'u1' })             // only for one user
 await audit.trail({ since: Date.now() - 86_400_000 }) // last 24h
+await audit.trail({ since: from, until: to })    // a period (until is exclusive)
+await audit.trail({ subjectType: 'matter', subjectId: 'm1' }) // about one record
 await audit.trail({ limit: 50 })                 // at most 50
 ```
+
+Page with a **keyset cursor**, not an offset: pass the last entry of a page as
+`before` and the next page starts right after it — stable while new entries are
+written. Every bundled store orders the trail by `at`, then `id`, both descending;
+entry ids are time-ordered UUIDv7s (`auditEntryId()`), so two entries written in the
+same millisecond still come back in write order.
+
+```ts
+const page = await audit.trail({ limit: 50, ...(cursor ? { before: cursor } : {}) })
+const last = page.at(-1)
+cursor = last ? { at: last.at, id: last.id } : undefined
+```
+
+Free-text search over payloads is not a trail filter (a `LIKE` over JSON is slow and
+differs per database): index the entries you need to search with
+`@basaltkit/search` (`syncRule` on the hooks you audit).
 
 #### `trail()` vs `systemTrail()` — how the tenant scope is decided
 
@@ -408,6 +454,7 @@ Registers an `Audit` (singleton, token `AUDIT`), hooks into **all** hooks (`hook
 | `requestContext` | `boolean \| (ctx) => { ip?, userAgent? }` | No | off | Records the client `ip` / `userAgent`. `true` registers an HTTP enricher (all adapters) filling `ctx().client`. IP is PII — see "Request context". |
 | `fieldPolicies` | `Record<string, { omit?: string[]; pseudonymize?: string[] }>` | No | none | Per-event personal-data policy, keyed by exact event/hook name, applied before the redactor and before hashing. See "Personal data per event". |
 | `fieldPolicyKey` | `string \| Uint8Array` | No | random per process | Keys the `pseudonymize` pseudonyms (>= 128 bits). |
+| `subject` | `(event, payload) => { type, id } \| undefined` | No | none | What a captured hook/event is about — stored as `subjectType` / `subjectId`. A resolver that throws records no subject. See "What the entry is about". |
 
 ### `class Audit`
 
@@ -427,7 +474,7 @@ Registers an `Audit` (singleton, token `AUDIT`), hooks into **all** hooks (`hook
 
 | Field | Type | Description |
 |---|---|---|
-| `id` | `string` | UUID generated at record time. |
+| `id` | `string` | Time-ordered UUIDv7 generated at record time (`auditEntryId()`); entries written by earlier releases carry a random v4. |
 | `source` | `'hook' \| 'event' \| 'manual'` | Origin of the entry. |
 | `event` | `string` | Name of the hook/event/action. |
 | `payload` | `unknown` | Associated data. |
@@ -436,6 +483,7 @@ Registers an `Audit` (singleton, token `AUDIT`), hooks into **all** hooks (`hook
 | `requestId` | `string \| undefined` | `ctx().requestId`. |
 | `ip` | `string \| undefined` | Client IP (or its pseudonym) — only with `requestContext`. |
 | `userAgent` | `string \| undefined` | Client user-agent (max 512 chars) — only with `requestContext`. |
+| `subjectType` / `subjectId` | `string \| undefined` | What the entry is about — `record(…, { subject })` or `auditPlugin({ subject })`. Covered by the hash when present. |
 | `at` | `number` | Timestamp (`Date.now()`, milliseconds). |
 | `seq` | `number \| undefined` | Position in the tenant's chain (from 1) — only with `integrity`. |
 | `prevHash` | `string \| undefined` | Previous entry's `hash` (`AUDIT_CHAIN_GENESIS` for the first). |
@@ -451,10 +499,13 @@ Registers an `Audit` (singleton, token `AUDIT`), hooks into **all** hooks (`hook
 | `tenantId` | `string` | No | all | Filters by tenant. |
 | `actorId` | `string` | No | all | Filters by actor. |
 | `since` | `number` | No | since forever | Only entries with `at >= since`. |
+| `until` | `number` | No | — | Only entries with `at < until`. |
+| `before` | `{ at: number; id: string }` | No | — | Keyset cursor: entries after this one in the trail's order (`at`, then `id`, descending). Pass the last entry of the previous page. |
+| `subjectType` / `subjectId` | `string` | No | all | Entries about this subject. |
 | `limit` | `number` | No | no limit | Maximum number of results. Must be a non-negative safe integer — `trail()`, `systemTrail()` and the bundled stores throw a `TypeError` otherwise (`assertAuditLimit`), so coerce and validate a query-string value before forwarding it. The SQL-backed stores push it into the database as a bound parameter, so a limited query never loads the whole trail. |
 | `chainedOnly` | `boolean` | No | `false` | Only rows in their tenant's hash chain (excludes legacy rows and rows written behind `Audit`'s back). |
 
-`event`, `tenantId` and `actorId` must be strings and `since` a finite number: `assertAuditQuery(query)` (used by `trail()`, `systemTrail()` and the bundled stores) throws a `TypeError` for anything else — an operator object such as `{ not: 'x' }` never reaches a driver.
+`event`, `tenantId`, `actorId`, `subjectType` and `subjectId` must be strings, `since` and `until` finite numbers and `before` an `{ at, id }`: `assertAuditQuery(query)` (used by `trail()`, `systemTrail()` and the bundled stores) throws a `TypeError` for anything else — an operator object such as `{ not: 'x' }` never reaches a driver.
 
 ### `interface AuditStore`
 

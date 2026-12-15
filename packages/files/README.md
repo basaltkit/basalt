@@ -152,6 +152,22 @@ By default `allowedTypes` trusts the client-declared `contentType` — an HTML p
 
 With `filesPlugin({ requireScan: true })`, `download()` / `downloadStream()` / `temporaryUrl()` (and `GET /files/:id/content`, `POST /files/:id/url`) throw `423 FILE_NOT_SCANNED` until `markScanned` reports the file clean, and `403 FILE_INFECTED` after a failed scan. Listing still shows every record with its scan state. The scanner reads the quarantined bytes with `files.download(id, tenantId, { bypassQuarantine: true })`.
 
+### Scanning with ClamAV (`scanner`)
+
+Pass a `FileScanner` and every upload is scanned as it lands. `clamavScanner()` talks to ClamAV's daemon (`clamd`) directly over its `zINSTREAM` protocol — no client library, no temp file:
+
+```ts
+import { clamavScanner, filesPlugin } from '@basaltkit/files'
+
+filesPlugin({
+  disk: 'documents',
+  requireScan: true,
+  scanner: clamavScanner({ host: 'clamav', port: 3310 }), // or { socket: '/run/clamav/clamd.ctl' }
+})
+```
+
+The upload never fails on the scanner. When it cannot judge — the daemon is down, it timed out, the file is over clamd's `StreamMaxLength` — the file stays unscanned (so, with `requireScan`, quarantined) and `file:scan-failed` is emitted. Retry later from a job with `scanFile(files, scanner, id, tenantId)`. Any other check (moderation, DLP) is a `FileScanner` too: `{ scan(content, record): Promise<{ clean, detail? }> }`; throwing means "could not judge", never "clean".
+
 The other operations have ready-made routes via `fileRoutes()`:
 
 | Route | Description |
@@ -221,6 +237,7 @@ await files.markScanned(id, { clean: true }, tenantId) // emits file:scanned
 | `maxTotalBytes` | `number` | — (no quota) | Built-in per-tenant quota: rejects an upload when the tenant's stored bytes plus this file would exceed it. Costs one `store.totalSize()` read per upload. |
 | `checkQuota` | `(tenantId, size) => Promise<void> \| void` | — | Custom quota check, run after the built-in one. Throw to reject — this is where you wire `@basaltkit/subscriptions` plan limits. |
 | `requireScan` | `boolean` | `false` | Quarantine: `download`/`temporaryUrl` throw `423 FILE_NOT_SCANNED` until a scan reports the file clean, `403 FILE_INFECTED` after a failed scan. |
+| `scanner` | `FileScanner` | — | Scans every upload as it lands (e.g. `clamavScanner()`) and records the verdict. A scanner failure leaves the file unscanned and emits `file:scan-failed`. |
 | `store` | `FileStore` | `MemoryFileStore` | Where file metadata lives. In-memory means records vanish on restart while the bytes stay in storage — implement `FileStore` over your database in production. |
 
 `FileValidation`:
@@ -250,6 +267,10 @@ await files.markScanned(id, { clean: true }, tenantId) // emits file:scanned
 | `delete(id, tenantId?)` | Deletes bytes + metadata; emits `file:deleted`. |
 | `markScanned(id, result, tenantId?)` | Marks as scanned; emits `file:scanned`. |
 | `sniffContentType(bytes)` (export) | The built-in signature sniffer: MIME type or `null`. |
+| `isCompatibleType(declared, detected)` (export) | The rule the sniffer applies: may bytes detected as `detected` be stored under the declared type? Reuse it to judge a type outside an upload (a portal pre-check). |
+| `isSignatureType(declared)` (export) | Whether the built-in sniffer can verify `declared` — bytes that don't match it are a lie. |
+| `scanFile(files, scanner, id, tenantId?)` (export) | Scans one stored file past the quarantine and records the verdict. |
+| `clamavScanner({ host?, port?, socket?, timeoutMs?, chunkSize? })` (export) | A `FileScanner` over clamd's `zINSTREAM`. |
 
 Without an explicit `tenantId`, it uses `ctx().tenant.id`. Inside a tenant context an explicit `tenantId` must equal it, otherwise `FileTenantMismatchError` (403) — the argument can never widen a call to another tenant. With no tenant resolvable it throws `FileTenantRequiredError` **only when `@basaltkit/tenancy` is registered** — an app without tenancy has no tenant dimension to cross, and its records are keyed by `SINGLE_TENANT_SCOPE` (`'@single'`, a sentinel outside the tenant-id grammar; a tenant carrying it is refused with `FileTenantReservedError`). In such an app pass a `storagePlugin` disk name, or a `Disk` built with `scope: null` — a hand-built disk on the default scope refuses to run without a tenant.
 
@@ -294,6 +315,7 @@ the rest surface as 500 `INTERNAL_ERROR`.
 | `file:uploaded` | `{ file: FileRecord }` | After the bytes are written and the metadata recorded. |
 | `file:deleted` | `{ tenantId: string; id: string }` | After the bytes and the record are removed. |
 | `file:scanned` | `{ file: FileRecord }` | After `markScanned()` records an out-of-band scan result. |
+| `file:scan-failed` | `{ file: FileRecord; error: unknown }` | The plugin's `scanner` could not judge an upload; the file stays unscanned. |
 
 They are declared on `BasaltHooks`, so `hooks.on('file:uploaded', …)` is fully
 typed.

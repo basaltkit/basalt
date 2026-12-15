@@ -122,6 +122,11 @@ export function canonicalAuditEntry(
     ip: entry.ip ?? null,
     userAgent: entry.userAgent ?? null,
     payload: persistedPayload(entry.payload),
+    // Only when present: an entry without a subject hashes exactly as it did
+    // before subjects existed, so every older chain still verifies.
+    ...(entry.subjectType !== undefined || entry.subjectId !== undefined
+      ? { subjectType: entry.subjectType ?? null, subjectId: entry.subjectId ?? null }
+      : {}),
   }
   if (scheme === undefined) return stableJson({ v: 1, ...fields })
   const v2 = { alg: scheme.alg, kid: scheme.keyId ?? null, ...fields }
