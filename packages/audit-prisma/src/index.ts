@@ -63,6 +63,9 @@ interface PAuditEntry {
   redactedBy?: string | null
   /** v3 hashes only (`integrity.erasable`). */
   nonce?: string | null
+  // Added in @basaltkit/audit-prisma 2.3 — what the entry is about (optional).
+  subjectType?: string | null
+  subjectId?: string | null
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -120,6 +123,8 @@ const toEntry = (r: PAuditEntry): AuditEntry => {
     ...(r.prevHash != null ? { prevHash: r.prevHash } : {}),
     ...(r.hash != null ? { hash: r.hash } : {}),
     ...(r.nonce != null ? { nonce: r.nonce } : {}),
+    ...(r.subjectType != null ? { subjectType: r.subjectType } : {}),
+    ...(r.subjectId != null ? { subjectId: r.subjectId } : {}),
     ...(redaction !== undefined ? { redaction } : {}),
   }
 }
@@ -166,6 +171,8 @@ export type AuditColumn =
   | 'redaction'
   | 'redactedBy'
   | 'nonce'
+  | 'subjectType'
+  | 'subjectId'
 
 export type AuditColumnLimits = ColumnLimits<{ AuditEntry: AuditColumn }>
 
@@ -190,6 +197,8 @@ export const auditMysqlColumnLimits: AuditColumnLimits = {
     redaction: MYSQL_TEXT,
     redactedBy: V,
     nonce: V,
+    subjectType: V,
+    subjectId: V,
   },
 }
 
@@ -287,6 +296,10 @@ export class PrismaAuditStore implements AuditStore {
     // Only v3 entries (integrity.erasable) carry one: apps that do not opt in
     // need no `nonce` column.
     if (entry.nonce !== undefined) data.nonce = entry.nonce
+    // Only entries with a subject write the columns: a schema from before 2.3
+    // keeps working for everything else.
+    if (entry.subjectType !== undefined) data.subjectType = entry.subjectType
+    if (entry.subjectId !== undefined) data.subjectId = entry.subjectId
     // Before the insert: a truncated row would be written and then fail
     // verification forever; a refused one leaves the chain as it was.
     assertColumnLengths(PKG, this.limits, 'AuditEntry', data)
@@ -435,7 +448,19 @@ export class PrismaAuditStore implements AuditStore {
     const where: Record<string, unknown> = {}
     if (query.tenantId !== undefined) where.tenantId = query.tenantId
     if (query.actorId !== undefined) where.actorId = query.actorId
-    if (query.since !== undefined) where.at = { gte: at(query.since) }
+    if (query.subjectType !== undefined) where.subjectType = query.subjectType
+    if (query.subjectId !== undefined) where.subjectId = query.subjectId
+    if (query.since !== undefined || query.until !== undefined) {
+      where.at = {
+        ...(query.since !== undefined ? { gte: at(query.since) } : {}),
+        ...(query.until !== undefined ? { lt: at(query.until) } : {}),
+      }
+    }
+    if (query.before !== undefined) {
+      // Keyset: strictly after the cursor in the (at desc, id desc) order.
+      const cursorAt = at(query.before.at)
+      where.OR = [{ at: { lt: cursorAt } }, { at: cursorAt, id: { lt: query.before.id } }]
+    }
     const exact = exactEventMatch(query.event)
     if (exact !== undefined) where.event = exact
     if (query.chainedOnly === true) {

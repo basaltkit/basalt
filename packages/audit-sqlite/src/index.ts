@@ -78,6 +78,8 @@ export function migrate(db: DatabaseSync): void {
     'redaction TEXT',
     'redacted_by TEXT',
     'nonce TEXT',
+    'subject_type TEXT',
+    'subject_id TEXT',
   ]) {
     try {
       db.exec(`ALTER TABLE audit_entries ADD COLUMN ${column}`)
@@ -90,6 +92,7 @@ export function migrate(db: DatabaseSync): void {
   // chain. `chain` is never NULL on chained rows — NULLs are distinct in a
   // unique index, which would leave the system chain unprotected.
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_chain_seq ON audit_entries (chain, seq)')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_audit_subject ON audit_entries (subject_type, subject_id, at)')
 }
 
 interface AuditRow {
@@ -109,6 +112,8 @@ interface AuditRow {
   redaction: string | null
   redacted_by: string | null
   nonce: string | null
+  subject_type: string | null
+  subject_id: string | null
 }
 
 /**
@@ -145,6 +150,8 @@ const toEntry = (r: AuditRow): AuditEntry => {
     ...(r.prev_hash !== null ? { prevHash: r.prev_hash } : {}),
     ...(r.hash !== null ? { hash: r.hash } : {}),
     ...(r.nonce !== null ? { nonce: r.nonce } : {}),
+    ...(r.subject_type != null ? { subjectType: r.subject_type } : {}),
+    ...(r.subject_id != null ? { subjectId: r.subject_id } : {}),
     ...(redaction !== undefined ? { redaction } : {}),
   }
 }
@@ -222,8 +229,8 @@ export class SqliteAuditStore implements AuditStore {
       this.db
         .prepare(
           `INSERT INTO audit_entries
-             (id, source, event, payload, actor_id, tenant_id, request_id, at, chain, seq, prev_hash, hash, ip, user_agent, nonce)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (id, source, event, payload, actor_id, tenant_id, request_id, at, chain, seq, prev_hash, hash, ip, user_agent, nonce, subject_type, subject_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           entry.id,
@@ -241,6 +248,8 @@ export class SqliteAuditStore implements AuditStore {
           entry.ip ?? null,
           entry.userAgent ?? null,
           entry.nonce ?? null,
+          entry.subjectType ?? null,
+          entry.subjectId ?? null,
         )
     } catch (error) {
       if (isChainConflict(error)) throw new AuditChainConflictError(entry.tenantId, entry.seq, { cause: error })
@@ -334,6 +343,23 @@ export class SqliteAuditStore implements AuditStore {
       where.push('at >= ?')
       args.push(query.since)
     }
+    if (query.until !== undefined) {
+      where.push('at < ?')
+      args.push(query.until)
+    }
+    if (query.subjectType !== undefined) {
+      where.push('subject_type = ?')
+      args.push(query.subjectType)
+    }
+    if (query.subjectId !== undefined) {
+      where.push('subject_id = ?')
+      args.push(query.subjectId)
+    }
+    if (query.before !== undefined) {
+      // Keyset: strictly after the cursor in the (at desc, id desc) order.
+      where.push('(at < ? OR (at = ? AND id < ?))')
+      args.push(query.before.at, query.before.at, query.before.id)
+    }
     const exact = exactEventMatch(query.event)
     if (exact !== undefined) {
       where.push('event = ?')
@@ -348,7 +374,9 @@ export class SqliteAuditStore implements AuditStore {
     const base =
       'SELECT * FROM audit_entries' +
       (where.length ? ` WHERE ${where.join(' AND ')}` : '') +
-      ' ORDER BY at DESC, rowid DESC' // newest first, ties by insertion order
+      // Newest first; ties by id, which `Audit` writes as a time-ordered
+      // UUIDv7 — the write order, and the order a `before` cursor pages in.
+      ' ORDER BY at DESC, id DESC'
 
     const read = (limit: number | undefined, offset: number): AuditEntry[] => {
       // LIMIT/OFFSET are bound parameters, never interpolated into the SQL text.

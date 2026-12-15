@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
 import { createToken, definePlugin, ensureMetadata, tryCtx, type RequestContext } from '@basaltkit/core'
 import { EVENTS } from '@basaltkit/events'
 import {
@@ -52,6 +52,15 @@ export interface AuditEntry {
   readonly ip?: string | undefined
   /** User-agent of the originating HTTP request (opt-in, truncated to 512 chars). */
   readonly userAgent?: string | undefined
+  /**
+   * What the entry is about — `matter` + `2026/014` — when the writer said
+   * (`record(…, { subject })`, or the plugin's `subject` option for captured
+   * hooks and events). Filterable (`trail({ subjectType, subjectId })`) and,
+   * when present, covered by the entry's hash. Stores must round-trip it
+   * (columns `subjectType` / `subjectId`).
+   */
+  readonly subjectType?: string | undefined
+  readonly subjectId?: string | undefined
   readonly at: number
   /** Position in the tenant's hash chain (from 1). Absent on unchained entries. */
   readonly seq?: number | undefined
@@ -161,6 +170,19 @@ export interface AuditQuery {
   tenantId?: string
   actorId?: string
   since?: number
+  /** Entries strictly before this instant (epoch ms) — with `since`, a period. */
+  until?: number
+  /**
+   * Keyset cursor: entries strictly after this one in the trail's order
+   * (newest first, `at` then `id` descending). Pass the last entry of a page
+   * (`{ at, id }`) to read the next one — stable while entries are appended,
+   * unlike an offset.
+   */
+  before?: { at: number; id: string }
+  /** Entries about this kind of subject (see {@link AuditEntry.subjectType}). */
+  subjectType?: string
+  /** Entries about this subject id; usually with `subjectType`. */
+  subjectId?: string
   limit?: number
   /**
    * Only rows that belong to their tenant's hash chain (they carry a `seq` under
@@ -184,13 +206,28 @@ export function assertAuditQuery(query: unknown): asserts query is AuditQuery {
     throw new TypeError('AuditQuery must be an object')
   }
   const q = query as Record<string, unknown>
-  for (const field of ['event', 'tenantId', 'actorId'] as const) {
+  for (const field of ['event', 'tenantId', 'actorId', 'subjectType', 'subjectId'] as const) {
     if (q[field] !== undefined && typeof q[field] !== 'string') {
       throw new TypeError(`AuditQuery.${field} must be a string`)
     }
   }
-  if (q['since'] !== undefined && (typeof q['since'] !== 'number' || !Number.isFinite(q['since']))) {
-    throw new TypeError('AuditQuery.since must be a finite number (epoch milliseconds)')
+  for (const field of ['since', 'until'] as const) {
+    if (q[field] !== undefined && (typeof q[field] !== 'number' || !Number.isFinite(q[field]))) {
+      throw new TypeError(`AuditQuery.${field} must be a finite number (epoch milliseconds)`)
+    }
+  }
+  if (q['before'] !== undefined) {
+    const b = q['before'] as Record<string, unknown> | null
+    if (
+      b === null ||
+      typeof b !== 'object' ||
+      Array.isArray(b) ||
+      typeof b['at'] !== 'number' ||
+      !Number.isFinite(b['at']) ||
+      typeof b['id'] !== 'string'
+    ) {
+      throw new TypeError('AuditQuery.before must be { at: number, id: string } — the last entry of the previous page')
+    }
   }
   if (q['chainedOnly'] !== undefined && typeof q['chainedOnly'] !== 'boolean') {
     throw new TypeError('AuditQuery.chainedOnly must be a boolean')
@@ -420,11 +457,67 @@ export class MemoryAuditStore implements AuditStore {
         (query.event === undefined || patternMatches(query.event, entry.event)) &&
         (query.tenantId === undefined || entry.tenantId === query.tenantId) &&
         (query.actorId === undefined || entry.actorId === query.actorId) &&
-        (query.since === undefined || entry.at >= query.since),
+        (query.subjectType === undefined || entry.subjectType === query.subjectType) &&
+        (query.subjectId === undefined || entry.subjectId === query.subjectId) &&
+        (query.since === undefined || entry.at >= query.since) &&
+        (query.until === undefined || entry.at < query.until) &&
+        (query.before === undefined || isBeforeCursor(entry, query.before)),
     )
-    results = [...results].reverse() // newest first
+    // Newest first: `at`, then `id`, both descending — the order every bundled
+    // store uses, so a `before` cursor pages identically on all of them.
+    results = [...results].sort(compareTrailOrder)
     return query.limit !== undefined ? results.slice(0, query.limit) : results
   }
+}
+
+let lastIdMs = 0
+let idCounter = 0
+
+/**
+ * A new entry id: a UUIDv7 (RFC 9562) — the millisecond in its first 48 bits,
+ * then a counter that increases within the millisecond, then random bits.
+ * Within a process the ids therefore sort in the order entries were written,
+ * so the trail's `(at, id)` order is the write order even when two entries
+ * share a millisecond, and a `before` cursor pages without skipping or
+ * repeating. (Entries written before ids were v7 carry random v4 ids: their
+ * same-millisecond ties order arbitrarily, as they always did on Prisma.)
+ */
+export function auditEntryId(now: number = Date.now()): string {
+  if (now > lastIdMs) {
+    lastIdMs = now
+    idCounter = randomBytes(2).readUInt16BE() & 0x1ff // a random start leaves room to count
+  } else {
+    idCounter += 1
+    if (idCounter > 0xfff) {
+      // 4096 ids in one millisecond: borrow the next one rather than repeat.
+      lastIdMs += 1
+      idCounter = 0
+    }
+  }
+  const bytes = randomBytes(16)
+  const ms = lastIdMs
+  bytes[0] = Math.floor(ms / 2 ** 40) & 0xff
+  bytes[1] = Math.floor(ms / 2 ** 32) & 0xff
+  bytes[2] = (ms >>> 24) & 0xff
+  bytes[3] = (ms >>> 16) & 0xff
+  bytes[4] = (ms >>> 8) & 0xff
+  bytes[5] = ms & 0xff
+  bytes[6] = 0x70 | ((idCounter >>> 8) & 0x0f) // version 7 + counter high bits
+  bytes[7] = idCounter & 0xff
+  bytes[8] = 0x80 | (bytes[8]! & 0x3f) // RFC 9562 variant
+  const hex = bytes.toString('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+/** The trail's order: newest first, ties by `id` descending. */
+export function compareTrailOrder(a: Pick<AuditEntry, 'at' | 'id'>, b: Pick<AuditEntry, 'at' | 'id'>): number {
+  if (a.at !== b.at) return b.at - a.at
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0
+}
+
+/** Whether `entry` comes after the `before` cursor in the trail's order. */
+export function isBeforeCursor(entry: Pick<AuditEntry, 'at' | 'id'>, before: { at: number; id: string }): boolean {
+  return entry.at < before.at || (entry.at === before.at && entry.id < before.id)
 }
 
 /**
@@ -970,7 +1063,17 @@ export interface AuditOptions {
    * Changing it changes what new entries record; existing entries are untouched.
    */
   actor?: AuditActorResolver
+  /**
+   * What a captured hook or event is about, derived from its (raw) payload —
+   * `(event, p) => event.startsWith('matter:') ? { type: 'matter', id: p.matter.id } : undefined`.
+   * A manual `record(…, { subject })` states its own and wins. Return
+   * `undefined` for an entry about nothing in particular.
+   */
+  subject?: AuditSubjectResolver
 }
+
+/** Derives an entry's subject from its event and raw payload — see {@link AuditOptions.subject}. */
+export type AuditSubjectResolver = (event: string, payload: unknown) => AuditSubject | undefined
 
 export interface AuditVerifyOptions {
   /**
@@ -1113,6 +1216,14 @@ export interface AuditRecordScope {
    * serialization failure.
    */
   tx?: unknown
+  /** What the entry is about — stored as `subjectType` / `subjectId`, filterable. */
+  subject?: AuditSubject
+}
+
+/** What an audit entry is about: a kind and an id (`{ type: 'matter', id: '2026/014' }`). */
+export interface AuditSubject {
+  type: string
+  id: string
 }
 
 /** A non-empty, bounded string without control characters. */
@@ -1325,6 +1436,7 @@ export class Audit {
   private readonly verifyKeys: ReadonlyMap<string, AuditIntegrityKey>
   private readonly requestContext: AuditRequestContextResolver | undefined
   private readonly actor: AuditActorResolver
+  private readonly subjectOf: AuditSubjectResolver | undefined
   private readonly fieldPolicies: ReadonlyMap<string, CompiledFieldPolicy>
   private readonly fieldPolicyKey: PseudonymizationKey | undefined
   /** Per-chain in-process mutex: appends to one chain run one at a time. */
@@ -1375,6 +1487,7 @@ export class Audit {
       throw new TypeError('Audit: options.actor must be a function (context) => string | undefined')
     }
     this.actor = options.actor ?? defaultActor
+    this.subjectOf = options.subject
     const fields = compileFieldPolicies(options.fieldPolicies, options.fieldPolicyKey)
     this.fieldPolicies = fields.policies
     this.fieldPolicyKey = fields.key
@@ -1563,7 +1676,7 @@ export class Audit {
         if (!changed) return { entry: row, attestation: undefined, changed: false, residual }
         const erased = mergeErased(row.redaction, plan)
         for (let attempt = 1; ; attempt++) {
-          const attestationId = randomUUID()
+          const attestationId = auditEntryId()
           const redaction: AuditRedactionMarker = deepFreeze({ attestationId, ...erased })
           const { ip: _ip, userAgent: _userAgent, nonce: _nonce, redaction: _redaction, ...header } = row
           const redacted: AuditEntry = Object.freeze({
@@ -2103,8 +2216,9 @@ export class Audit {
     const context = tryCtx()
     const tenant = context?.['tenant'] as { id?: string } | undefined
     const { actorId, tenantId } = resolveRecordScope(this.resolveActor(context), tenant?.id, scope)
+    const subject = this.resolveSubject(source, event, payload, scope)
     return Object.freeze({
-      id: randomUUID(),
+      id: auditEntryId(),
       source,
       event,
       payload: frozenPayload(this.redactor(this.minimize(payload, event), event)),
@@ -2112,8 +2226,37 @@ export class Audit {
       tenantId,
       requestId: context?.requestId,
       ...this.requestFields(context, event),
+      ...(subject ? { subjectType: subject.type, subjectId: subject.id } : {}),
       at: Date.now(),
     })
+  }
+
+  /**
+   * The entry's subject: a manual record's own `scope.subject`, else the
+   * `subject` resolver's (read from the raw payload, before redaction — the
+   * id it names is a reference, not the data). A resolver that throws or
+   * returns a malformed subject records none: it must never cost the entry.
+   */
+  private resolveSubject(
+    source: AuditEntry['source'],
+    event: string,
+    payload: unknown,
+    scope: AuditRecordScope | undefined,
+  ): AuditSubject | undefined {
+    if (scope?.subject !== undefined) {
+      if (!isScopeId(scope.subject?.type) || !isScopeId(scope.subject?.id)) {
+        throw new TypeError(`audit.record: subject must be { type, id }, each a non-empty string of at most ${MAX_SCOPE_ID} printable characters`)
+      }
+      return scope.subject
+    }
+    if (this.subjectOf === undefined || source === 'manual') return undefined
+    let subject: AuditSubject | undefined
+    try {
+      subject = this.subjectOf(event, payload)
+    } catch {
+      return undefined
+    }
+    return subject && isScopeId(subject.type) && isScopeId(subject.id) ? { type: subject.type, id: subject.id } : undefined
   }
 
   /** The request actor: the default `ctx().user?.id`, or the `actor` option's value (validated). */
@@ -2269,6 +2412,9 @@ export interface AuditPluginOptions {
 
   /** Who acts in a request (default `ctx().user?.id`): see {@link AuditOptions.actor}. */
   actor?: AuditActorResolver
+
+  /** What a captured hook or event is about: see {@link AuditOptions.subject}. */
+  subject?: AuditSubjectResolver
 }
 
 /**
@@ -2352,6 +2498,7 @@ export function auditPlugin(options: AuditPluginOptions = {}) {
         ...(options.fieldPolicies !== undefined ? { fieldPolicies: options.fieldPolicies } : {}),
         ...(options.fieldPolicyKey !== undefined ? { fieldPolicyKey: options.fieldPolicyKey } : {}),
         ...(options.actor !== undefined ? { actor: options.actor } : {}),
+        ...(options.subject !== undefined ? { subject: options.subject } : {}),
       }
       container.singleton(
         AUDIT,
