@@ -39,6 +39,8 @@ import {
   type RouteMetaValidator,
   type RouteTableEntry,
   type TrustProxy,
+  httpErrorsPlugin,
+  HTTP_ERROR_MAPPERS,
 } from '@basaltkit/http'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
@@ -2624,6 +2626,102 @@ export function edgeRouteMetaParitySuite(adapter: string, driver: ParityDriver):
         },
       })
       await expect(driver.boot([], [guarded, edge])).rejects.toThrow(/can/)
+    })
+  })
+}
+
+/**
+ * LexFirma E4/E5: `httpErrorsPlugin` maps an error to a response and
+ * translates the toolkit's messages, identically on every adapter — inside a
+ * route, before the route (a pre-hook), and for an unknown path.
+ */
+export function errorMappingParitySuite(adapter: string, driver: ParityDriver): void {
+  describe(`${adapter}: error mapping and messages (LexFirma E4/E5)`, () => {
+    afterEach(() => driver.close())
+
+    class OutOfStock extends Error {}
+    class DriverError extends Error {
+      code = 'P2002'
+    }
+
+    it('maps errors, app mappers first, and the reporter still sees the original', async () => {
+      const reports: { error: unknown; status: number }[] = []
+      const packageMapper = definePlugin({
+        name: 'test:package-mapper',
+        register({ container }) {
+          ensureMetadata(container).add(HTTP_ERROR_MAPPERS, (e: unknown) =>
+            e instanceof DriverError ? new HttpError(409, 'CONFLICT', 'Already exists.') : undefined,
+          )
+          // A broken mapper is skipped, never a second failure.
+          ensureMetadata(container).add(HTTP_ERROR_MAPPERS, () => {
+            throw new Error('broken mapper')
+          })
+        },
+      })
+      const app = httpErrorsPlugin({
+        map: (e) => (e instanceof OutOfStock ? new HttpError(409, 'OUT_OF_STOCK', 'Sem stock.') : undefined),
+      })
+      const send = await driver.boot(
+        [
+          route({ method: 'GET', url: '/stock', handler: () => { throw new OutOfStock('none left') } }),
+          route({ method: 'GET', url: '/dup', handler: () => { throw new DriverError('Unique constraint failed') } }),
+          route({ method: 'GET', url: '/boom', handler: () => { throw new Error('secret driver text') } }),
+        ],
+        [app, packageMapper],
+        { onError: (r) => void reports.push({ error: r.error, status: r.status }) },
+      )
+      const stock = await send({ method: 'GET', url: '/stock' })
+      expect(stock.status).toBe(409)
+      expect(stock.json).toEqual({ error: { code: 'OUT_OF_STOCK', message: 'Sem stock.' } })
+      const dup = await send({ method: 'GET', url: '/dup' })
+      expect(dup.status).toBe(409)
+      expect(dup.json).toEqual({ error: { code: 'CONFLICT', message: 'Already exists.' } })
+      const boom = await send({ method: 'GET', url: '/boom' })
+      expect(boom.status).toBe(500)
+      expect(boom.json).toEqual({ error: { code: 'INTERNAL_ERROR', message: 'Internal server error.' } })
+      expect(reports[0]!.error).toBeInstanceOf(OutOfStock)
+      expect(reports[0]!.status).toBe(409)
+    })
+
+    it('translates the toolkit messages by code: validation, not found, a pre-hook error', async () => {
+      const prehook = definePlugin({
+        name: 'test:prehook-fails',
+        boot({ container }) {
+          container.get(HTTP_SERVER).use(({ request }) => {
+            if (request.url.startsWith('/blocked')) throw new HttpError(403, 'BLOCKED', 'Blocked.')
+          })
+        },
+      })
+      const send = await driver.boot(
+        [route({ method: 'POST', url: '/items', body: z.object({ name: z.string() }), handler: () => ({ ok: true }) })],
+        [
+          httpErrorsPlugin({
+            messages: {
+              HTTP_VALIDATION: (e) => `Dados inválidos (${e.part}).`,
+              NOT_FOUND: 'Rota não encontrada.',
+              BLOCKED: 'Bloqueado.',
+            },
+          }),
+          prehook,
+        ],
+      )
+      const invalid = await send({
+        method: 'POST',
+        url: '/items',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(JSON.stringify({ name: 1 })),
+      })
+      expect(invalid.status).toBe(400)
+      const body = invalid.json as { error: { code: string; message: string; part: string; issues: unknown[] } }
+      expect(body.error.message).toBe('Dados inválidos (body).')
+      expect(body.error.part).toBe('body')
+      expect(body.error.issues.length).toBeGreaterThan(0)
+      const missing = await send({ method: 'GET', url: '/nowhere' })
+      expect(missing.status).toBe(404)
+      expect(missing.json).toEqual({ error: { code: 'NOT_FOUND', message: 'Rota não encontrada.' } })
+      const blocked = await send({ method: 'GET', url: '/blocked' })
+      expect(blocked.status).toBe(403)
+      expect(blocked.json).toEqual({ error: { code: 'BLOCKED', message: 'Bloqueado.' } })
     })
   })
 }

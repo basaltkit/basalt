@@ -297,6 +297,35 @@ serialised into an HTTP body or an MCP tool result. For defence in depth,
 sanitised; `@basaltkit/mcp` redacts them by default before a tool result
 reaches the model (see [MCP — what the model sees](/guide/mcp#what-the-model-sees-when-a-tool-fails)).
 
+#### Mapping errors you did not write, and translating messages
+
+A driver or a library throws errors with no `status` — they would all be 500.
+`httpErrorsPlugin` maps them to toolkit errors, and rewrites the client-facing
+message of any code, on all three adapters, the 404 for an unknown path and the
+MCP tool bridge alike:
+
+```ts
+import { HttpError, httpErrorsPlugin } from '@basaltkit/http'
+
+httpErrorsPlugin({
+  map: (e) => (e instanceof StripeCardError ? new HttpError(402, 'CARD_DECLINED', 'Card declined.') : undefined),
+  messages: {
+    NOT_FOUND: 'Rota não encontrada.',
+    HTTP_VALIDATION: (e) => `Dados inválidos (${e.part}).`,
+    DB_UNIQUE_VIOLATION: 'Já existe um registo com estes dados.',
+  },
+})
+```
+
+A mapper returns the replacement or `undefined` (next mapper); one that throws
+is skipped. The app's mappers run first, then those packages add to the
+`HTTP_ERROR_MAPPERS` bucket. Mapping changes what the **client** receives: the
+reporter (`onError`) still gets the original error, under the mapped status.
+`prismaPlugin` adds one by default — `P2002` → 409 `DB_UNIQUE_VIOLATION`
+(with `details.fields`), `P2003` → 409, `P2025` → 404, an unreachable database
+→ 503 (`prismaPlugin({ httpErrors: false })` turns it off). Validation `issues`
+keep Zod's own text: localize Zod with `z.config(z.locales.pt())`.
+
 ### Security meta must be enforced — the boot check
 
 `meta: { auth: true }`, `meta.can`, `meta.teamRole`, `meta.scopes`,

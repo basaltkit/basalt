@@ -208,3 +208,15 @@ export {
   type HttpErrorReporter,
   type HttpLogSink,
 } from './error-report.js'
+export {
+  httpErrorsPlugin,
+  errorResponderFor,
+  notFoundBodyFor,
+  mapError,
+  HTTP_ERROR_MAPPERS,
+  type HttpErrorMapper,
+  type HttpErrorsOptions,
+  type ErrorMessages,
+  type ErrorBody,
+  type ErrorResponder,
+} from './error-mapping.js'

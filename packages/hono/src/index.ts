@@ -1,11 +1,11 @@
 import proxyaddr from 'proxy-addr'
 import { Container, createToken, definePlugin, ensureMetadata } from '@basaltkit/core'
 import {
-  NOT_FOUND_RESPONSE,
+  notFoundBodyFor,
   HttpServerCollector,
   HTTP_SERVER,
   runRoute,
-  toErrorResponse,
+  errorResponderFor,
   reportHttpError,
   requestIdOf,
   resolveErrorReporter,
@@ -498,7 +498,7 @@ function handlerFor(
       }
       return toResponse(reply, reply.sent ? reply.payload : result)
     } catch (error) {
-      const { status, body } = toErrorResponse(error)
+      const { status, body } = errorResponderFor(container)(error)
       // This adapter previously reported nothing at all — a 500 reached the
       // client and left no trace whatsoever on the server.
       const requestId = requestIdOf(reply)
@@ -723,7 +723,7 @@ export function honoPlugin(options: HonoPluginOptions = {}) {
         }
         // Neutral JSON 404 (an app's own later `notFound` call replaces it).
         if (options.notFound !== false) {
-          app.notFound((context: Context) => context.json(NOT_FOUND_RESPONSE, 404))
+          app.notFound((context: Context) => context.json(notFoundBodyFor(container), 404))
         }
         // Errors raised outside a route handler — a failing pre-hook, an edge
         // route, reading the body — get the neutral JSON envelope and reach
@@ -734,7 +734,7 @@ export function honoPlugin(options: HonoPluginOptions = {}) {
           app.onError((error: unknown, context: Context) => {
             const own = (error as { getResponse?: unknown } | null)?.getResponse
             if (typeof own === 'function') return (own as () => Response).call(error)
-            const { status, body } = toErrorResponse(error)
+            const { status, body } = errorResponderFor(container)(error)
             report(onError, {
               error,
               status,

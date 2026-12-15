@@ -140,6 +140,25 @@ framework's own client error (a body parser's `400`/`413`), or an error that set
 `expose: true` (http-errors style). To pass an upstream status through, catch the SDK
 error and throw `new HttpError(…, { cause })`.
 
+### Mapping errors and translating messages — `httpErrorsPlugin`
+
+```ts
+httpErrorsPlugin({
+  map: (e) => (e instanceof OutOfStockError ? new HttpError(409, 'OUT_OF_STOCK', e.message) : undefined),
+  messages: { NOT_FOUND: 'Rota não encontrada.', HTTP_VALIDATION: (e) => `Dados inválidos (${e.part}).` },
+})
+```
+
+`map` turns an error without a status (a driver's, a library's) into one with
+one; it runs before the mappers packages add to the `HTTP_ERROR_MAPPERS` metadata
+bucket (`prismaPlugin` adds one), the first to return a value wins, and a mapper
+that throws is skipped. `messages` rewrites the client-facing message of any
+code — the toolkit's own included — with a string or a function of the body.
+Both apply on every adapter, to the 404 for an unknown path, to errors raised
+before the route (a pre-hook) and to `@basaltkit/mcp` tool results. The reporter
+(`onError`) still receives the original error. `errorResponderFor(container)` is
+the function the adapters use (`toErrorResponse` plus both), for a custom adapter.
+
 ### Structured error details
 
 A domain error the UI has to *act* on — which checks failed, how much quota is left, the current version behind a conflict — used to have nowhere to go but the message, so apps ended up parsing sentences like `Checks failed: A, B`. Pass a fourth options argument instead:

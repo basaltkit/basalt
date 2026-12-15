@@ -2,10 +2,11 @@ import type { IncomingMessage } from 'node:http'
 import { pipeline } from 'node:stream/promises'
 import { Container, createToken, definePlugin, ensureMetadata } from '@basaltkit/core'
 import {
-  NOT_FOUND_RESPONSE,
+  notFoundBodyFor,
   HttpServerCollector,
   HTTP_SERVER,
   runRoute,
+  errorResponderFor,
   toErrorResponse,
   reportHttpError,
   requestIdOf,
@@ -130,7 +131,7 @@ const BODY_PARSER_ERRORS = new Set([
  * status with a fixed message; everything else goes through `toErrorResponse`,
  * so no stack, path or driver message ever reaches the client.
  */
-function toMiddlewareErrorResponse(error: unknown): ReturnType<typeof toErrorResponse> {
+function toMiddlewareErrorResponse(error: unknown, container?: Container): ReturnType<typeof toErrorResponse> {
   const status =
     (error as { status?: unknown; statusCode?: unknown } | null)?.status ??
     (error as { statusCode?: unknown } | null)?.statusCode
@@ -165,7 +166,7 @@ function toMiddlewareErrorResponse(error: unknown): ReturnType<typeof toErrorRes
     const message = fromRouter ? 'Malformed request path.' : 'Malformed request body.'
     return { status: 400, body: { error: { code: 'BAD_REQUEST', message } } }
   }
-  return toErrorResponse(error)
+  return errorResponderFor(container)(error)
 }
 
 /**
@@ -350,7 +351,7 @@ function basaltHandler(
       }
       if (!reply.sent) reply.send(result)
     } catch (error) {
-      const { status, body } = toErrorResponse(error)
+      const { status, body } = errorResponderFor(container)(error)
       // This adapter previously reported nothing at all — a 500 reached the
       // client and left no trace whatsoever on the server.
       reportSafely(onError, {
@@ -652,13 +653,13 @@ export function expressPlugin(options: ExpressPluginOptions = {}) {
         // instead of Express's HTML default.
         if (options.notFound !== false) {
           app.use((_req: Request, res: Response) => {
-            if (!res.headersSent) res.status(404).json(NOT_FOUND_RESPONSE)
+            if (!res.headersSent) res.status(404).json(notFoundBodyFor(container))
           })
         }
         if (options.errorHandler !== false) {
           app.use(async (error: unknown, req: Request, res: Response, next: NextFunction) => {
             if (res.headersSent) return next(error)
-            const { status, body } = toMiddlewareErrorResponse(error)
+            const { status, body } = toMiddlewareErrorResponse(error, container)
             reportSafely(onError, {
               error,
               status,

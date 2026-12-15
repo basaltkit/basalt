@@ -7,7 +7,7 @@ import {
   redactSensitiveDetails,
   RequestDisposers,
   runRoute,
-  toErrorResponse,
+  errorResponderFor,
   zodToJsonSchema,
   type BasaltRoute,
   type ErrorDetailsRedactor,
@@ -413,7 +413,7 @@ function makeInvoke(
         ...(failed ? { isError: true } : {}),
       }
     } catch (error) {
-      const { status, body: errorBody } = toErrorResponse(error, redact ? { redactDetails: redact } : {})
+      const { status, body: errorBody } = errorResponderFor(container)(error, redact ? { redactDetails: redact } : {})
       if (report) {
         try {
           report({ error, status, code: errorBody.error.code, method: route.method, url })
