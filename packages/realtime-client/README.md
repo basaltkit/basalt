@@ -52,6 +52,9 @@ Registering a handler with `channel(name).on(event, ...)` **automatically subscr
 | `transport` | `'websocket' \| 'sse'` | `'websocket'` | Connection mechanism. WebSocket is bidirectional and can send subscribe/unsubscribe; SSE is receive-only. |
 | `WebSocketImpl` | `new (url: string) => WebSocketLike` | `globalThis.WebSocket` | Injectable constructor for tests or non-browser runtimes. |
 | `EventSourceImpl` | `new (url: string) => EventSourceLike` | `globalThis.EventSource` | Same, for `transport: 'sse'`. |
+| `headers` | `Record<string, string> \| () => Record<string, string> \| Promise<…>` | — | SSE: headers for the stream (e.g. `authorization: Bearer …`; a function is called on every reconnect). The browser's `EventSource` cannot send headers, so the stream is read over `fetch` (`fetchEventSource`). |
+| `fetch` | `typeof fetch` | `globalThis.fetch` | SSE: the `fetch` to read the stream with; implies the fetch reader. |
+| `credentials` | `'omit' \| 'same-origin' \| 'include'` | browser default | SSE with the fetch reader: the request's credentials. |
 | `reconnect` | `false \| { minDelayMs?: number; maxDelayMs?: number }` | `{ minDelayMs: 500, maxDelayMs: 10_000 }` | Auto-reconnect with exponential backoff and jitter (each delay is multiplied by a random factor in `[0.5, 1)` so a server restart doesn't stampede every client at once). `false` disables reconnection entirely. |
 
 Reconnection only happens on a close the client did not initiate — `close()` sets a flag that

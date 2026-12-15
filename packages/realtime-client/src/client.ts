@@ -1,3 +1,4 @@
+import { fetchEventSource, type SseHeaders } from './fetch-event-source.js'
 import {
   SseTransport,
   WebSocketTransport,
@@ -32,6 +33,17 @@ export interface RealtimeClientOptions {
   /** Injectable implementations — default to the browser globals. */
   WebSocketImpl?: WebSocketCtor
   EventSourceImpl?: EventSourceCtor
+  /**
+   * SSE only: headers for the stream request — `{ authorization: \`Bearer ${token}\` }`,
+   * or a function called on every (re)connect so a refreshed token is used.
+   * The browser's `EventSource` cannot send headers, so with `headers` (or
+   * `fetch`) the stream is read over `fetch` instead ({@link fetchEventSource}).
+   */
+  headers?: SseHeaders
+  /** SSE only: the `fetch` to read the stream with. Implies the fetch-based reader. */
+  fetch?: typeof fetch
+  /** SSE only, with the fetch-based reader: `credentials` for the request. */
+  credentials?: 'omit' | 'same-origin' | 'include'
   /** Auto-reconnect with exponential backoff. `false` disables it. */
   reconnect?: false | { minDelayMs?: number; maxDelayMs?: number }
 }
@@ -141,7 +153,17 @@ export function createRealtimeClient(options: RealtimeClientOptions): RealtimeCl
 
 function makeTransport(options: RealtimeClientOptions): Transport {
   if (options.transport === 'sse') {
-    const Ctor = options.EventSourceImpl ?? globalCtor<EventSourceCtor>('EventSource')
+    const viaFetch = options.headers !== undefined || options.fetch !== undefined
+    if (viaFetch && options.EventSourceImpl) {
+      throw new Error('Pass either EventSourceImpl or headers/fetch, not both: an EventSource cannot send headers.')
+    }
+    const Ctor = viaFetch
+      ? fetchEventSource({
+          ...(options.headers !== undefined ? { headers: options.headers } : {}),
+          ...(options.fetch ? { fetch: options.fetch } : {}),
+          ...(options.credentials ? { credentials: options.credentials } : {}),
+        })
+      : (options.EventSourceImpl ?? globalCtor<EventSourceCtor>('EventSource'))
     if (!Ctor) throw new Error('No EventSource implementation; pass EventSourceImpl.')
     return new SseTransport(options.url, Ctor)
   }

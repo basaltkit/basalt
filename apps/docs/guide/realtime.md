@@ -482,6 +482,26 @@ In tests or on Node, inject the socket implementations with `WebSocketImpl` /
 `EventSourceImpl` — without a global and without an override, `createRealtimeClient`
 throws immediately. See [Testing](/guide/testing).
 
+### SSE with a Bearer token
+
+The browser's `EventSource` takes a URL and nothing else — no headers. When the
+session is a `Bearer` token rather than a cookie, pass `headers` (a record, or a
+function called on every reconnect, so a refreshed token is used) and the client
+reads the stream over `fetch` instead:
+
+```ts
+const client = createRealtimeClient({
+  url: '/realtime',
+  transport: 'sse',
+  headers: () => ({ authorization: `Bearer ${session.accessToken}` }),
+})
+```
+
+`fetch` (your own implementation) and `credentials` are accepted too. The same
+reader is exported as `fetchEventSource({ headers, fetch })`, an `EventSourceCtor`
+for anything else that expects one. A non-2xx answer is an error, never an open,
+and reconnecting stays the client's backoff.
+
 ## End to end
 
 ```
@@ -550,6 +570,9 @@ note created ─▶ note:created hook ─▶ bridge rule ─▶ realtime.emit
 | `reconnect` | `false \| { minDelayMs?: number; maxDelayMs?: number }` | `{ minDelayMs: 500, maxDelayMs: 10_000 }` | Jittered exponential backoff; `false` for a single attempt |
 | `WebSocketImpl` | `WebSocketCtor` | `globalThis.WebSocket` | Inject a socket implementation (Node, tests) |
 | `EventSourceImpl` | `EventSourceCtor` | `globalThis.EventSource` | Inject an `EventSource` implementation |
+| `headers` | `Record<string, string> \| () => Record<string, string> \| Promise<…>` | — | SSE: headers for the stream (a Bearer token); reads it over `fetch` |
+| `fetch` | `typeof fetch` | `globalThis.fetch` | SSE: the `fetch` for the stream; implies the fetch reader |
+| `credentials` | `'omit' \| 'same-origin' \| 'include'` | browser default | SSE with the fetch reader: request credentials |
 
 ## Failure modes & troubleshooting
 
