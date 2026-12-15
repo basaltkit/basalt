@@ -15,6 +15,7 @@ import {
   isSignatureType,
   normalizeContentType,
   sniffContentType,
+  isUndecidedZipDocument,
   type ContentSniffer,
 } from './sniff.js'
 
@@ -187,8 +188,13 @@ export interface FilesOptions {
    * {@link FileNotScannedError} (423) until `markScanned` reports the file
    * clean, and {@link FileInfectedError} (403) once it reports it not clean.
    * Default `false` — scan results are recorded but do not gate access.
+   *
+   * `{ since }` turns the gate on for files uploaded from that moment (a `Date`
+   * or epoch ms): files stored before the antivirus was switched on are served
+   * unscanned — unless a later scan reported them not clean — while a job
+   * scans the backlog with `scanFile()`.
    */
-  requireScan?: boolean
+  requireScan?: boolean | { since: Date | number }
   /**
    * Hash every download and compare it with the SHA-256 recorded at upload.
    * A mismatch throws {@link FileIntegrityError} (buffered `download`) or
@@ -332,6 +338,8 @@ export class Files {
   private readonly maxTotalBytes: number | undefined
   private readonly checkQuota: FilesOptions['checkQuota']
   private readonly requireScan: boolean
+  /** Files created before this (epoch ms) are served without a clean scan. */
+  private readonly requireScanSince: number | undefined
   private readonly verifyDownloads: boolean
   private readonly now: () => number
   /** Per-scope tail of the upload chain — see {@link Files.serialized}. */
@@ -355,7 +363,12 @@ export class Files {
     this.validation = { maxSize: DEFAULT_MAX_FILE_SIZE, ...options.validate }
     this.maxTotalBytes = options.maxTotalBytes
     this.checkQuota = options.checkQuota
-    this.requireScan = options.requireScan === true
+    const rs = options.requireScan
+    this.requireScan = rs === true || (typeof rs === 'object' && rs !== null)
+    this.requireScanSince = typeof rs === 'object' && rs !== null ? (rs.since instanceof Date ? rs.since.getTime() : rs.since) : undefined
+    if (this.requireScanSince !== undefined && !Number.isFinite(this.requireScanSince)) {
+      throw new TypeError('Files: requireScan.since must be a valid date')
+    }
     this.verifyDownloads = options.verifyDownloads === true
     this.now = options.now ?? Date.now
   }
@@ -805,6 +818,8 @@ export class Files {
     const scan = record.metadata?.['scan']
     const clean = scan !== null && typeof scan === 'object' && !Array.isArray(scan) ? scan['clean'] : undefined
     if (clean === false) throw new FileInfectedError()
+    // Stored before the gate existed: served until a scan says otherwise.
+    if (this.requireScanSince !== undefined && record.createdAt < this.requireScanSince) return
     // Fail closed: a timestamp without a clean verdict is not a clean scan.
     if (record.scannedAt === undefined || record.scannedAt === null || clean !== true) throw new FileNotScannedError()
   }
@@ -836,8 +851,13 @@ export class Files {
     let effective: string
     if (found !== null) {
       const detected = normalizeContentType(found)
-      if (!isCompatibleType(declared, detected)) throw new FileTypeMismatchError(declared, detected)
-      effective = detected
+      if (sniff === true && detected === 'application/zip' && isUndecidedZipDocument(declared, head)) {
+        // An office document whose parts lie past the sniff window.
+        effective = normalizeContentType(declared)
+      } else {
+        if (!isCompatibleType(declared, detected)) throw new FileTypeMismatchError(declared, detected)
+        effective = detected
+      }
     } else {
       // The built-in sniffer knows these signatures: bytes it can't place are
       // not the PDF/PNG/… they claim to be (a renamed file, a truncated one).

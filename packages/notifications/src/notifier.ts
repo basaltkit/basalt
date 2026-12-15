@@ -1,5 +1,5 @@
 import { BasaltError, tryCtx, type HookBus } from '@basaltkit/core'
-import type { NotificationChannel } from './channels.js'
+import type { ChannelReceipt, NotificationChannel } from './channels.js'
 import type { NotificationPreferences } from './preferences.js'
 import {
   validateNotificationData,
@@ -79,7 +79,8 @@ export class MemoryThrottleStore implements ThrottleStore {
 }
 
 export interface DeliveryReport {
-  sent: { channel: string }[]
+  /** `providerId` when the channel reported one and the delivery was not queued. */
+  sent: { channel: string; providerId?: string }[]
   failed: { channel: string; error: unknown }[]
   /** Channels skipped by recipient preference. */
   skipped: string[]
@@ -181,9 +182,13 @@ export class Notifier {
         ...(tenantId !== undefined ? { tenantId } : {}),
       }
       try {
-        if (this.enqueue) await this.enqueue(delivery)
-        else await this.deliver(delivery)
-        report.sent.push({ channel: channelName })
+        if (this.enqueue) {
+          await this.enqueue(delivery)
+          report.sent.push({ channel: channelName })
+        } else {
+          const receipt = await this.deliver(delivery)
+          report.sent.push(receipt?.providerId !== undefined ? { channel: channelName, providerId: receipt.providerId } : { channel: channelName })
+        }
       } catch (error) {
         report.failed.push({ channel: channelName, error })
         await this.hooks?.emit('notification:failed', {
@@ -231,18 +236,21 @@ export class Notifier {
    * Sends a rendered delivery through its channel driver — what a queue
    * worker calls. Throws on failure so the queue can retry.
    */
-  async deliver(delivery: Delivery): Promise<void> {
+  async deliver(delivery: Delivery): Promise<void | ChannelReceipt> {
     const channel = this.channels.get(delivery.channel)
     if (!channel) throw new UnknownChannelError(delivery.channel, delivery.notification)
-    await channel.send(delivery.recipient, delivery.message, {
+    const receipt = await channel.send(delivery.recipient, delivery.message, {
       notification: delivery.notification,
     })
+    const providerId = receipt && typeof receipt.providerId === 'string' ? receipt.providerId : undefined
     const tenantId = delivery.tenantId ?? contextTenantId()
     await this.hooks?.emit('notification:sent', {
       notification: delivery.notification,
       channel: delivery.channel,
       recipientId: delivery.recipient.id,
       ...(tenantId !== undefined ? { tenantId } : {}),
+      ...(providerId !== undefined ? { providerId } : {}),
     })
+    return providerId === undefined ? undefined : { providerId }
   }
 }

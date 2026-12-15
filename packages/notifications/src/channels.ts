@@ -3,6 +3,14 @@ import { BasaltError } from '@basaltkit/core'
 import type { MailDefinition, Mailer } from '@basaltkit/mailer'
 import type { Notifiable } from './definition.js'
 
+/**
+ * What a channel may report about a delivery: the provider's id for it (an SMS
+ * sid, a WhatsApp message id), to match the provider's later status updates.
+ */
+export interface ChannelReceipt {
+  providerId?: string
+}
+
 /** Channel driver contract — sms/push/whatsapp arrive as implementations of this. */
 export interface NotificationChannel {
   readonly name: string
@@ -10,7 +18,7 @@ export interface NotificationChannel {
     recipient: Notifiable,
     message: unknown,
     info: { notification: string },
-  ): Promise<void>
+  ): Promise<void | ChannelReceipt>
 }
 
 /** Inline helper for custom channels: `channel('sms', async (r, m) => …)`. */
@@ -249,13 +257,46 @@ export class MailChannel implements NotificationChannel {
  * same way payment drivers stay outside the core.
  */
 export interface SmsSender {
-  send(message: { to: string; from?: string; body: string }): Promise<void>
+  /**
+   * Sends one message. Return the provider's id (`{ id }`) so the delivery
+   * carries it — `notification:sent` reports it as `providerId`, the key to
+   * match the provider's delivery-status callbacks.
+   */
+  send(message: SmsSendInput): Promise<void | { id?: string }>
+}
+
+/** What the channel hands an {@link SmsSender}. */
+export interface SmsSendInput {
+  to: string
+  from?: string
+  /** The text. A template message may carry it as the fallback, or leave it empty. */
+  body: string
+  /** A pre-approved template (WhatsApp Business requires one outside the 24 h window). */
+  template?: SmsTemplate
+  /** Where the provider should post delivery-status updates for this message. */
+  statusCallback?: string
+}
+
+/** A provider template: its name (or content sid), language and variables. */
+export interface SmsTemplate {
+  name: string
+  language?: string
+  variables?: Record<string, string> | string[]
 }
 
 export interface SmsMessage {
-  body: string
+  /** The text. Optional only when `template` is given. */
+  body?: string
   /** Override the channel's default sender id for this one message. */
   from?: string
+  /** Send a provider template instead of (or alongside) free text. */
+  template?: SmsTemplate
+}
+
+export class SmsMessageEmptyError extends BasaltError {
+  constructor(channel: string) {
+    super('NOTIFICATION_MESSAGE_EMPTY', `A ${channel} message needs a body or a template.`)
+  }
 }
 
 export class RecipientPhoneMissingError extends BasaltError {
@@ -274,6 +315,12 @@ export interface SmsChannelOptions {
   from?: string
   /** How to read the recipient's address. Default: `recipient.phone`. */
   toAddress?: (recipient: Notifiable) => string | undefined
+  /**
+   * The provider's delivery-status webhook for every message of this channel,
+   * passed to the sender as `statusCallback` (Twilio's `StatusCallback`). A
+   * function gets the notification name and recipient.
+   */
+  statusCallback?: string | ((info: { notification: string; recipient: Notifiable }) => string | undefined)
 }
 
 /**
@@ -286,6 +333,7 @@ export class SmsChannel implements NotificationChannel {
   readonly name: string
   private readonly from: string | undefined
   private readonly toAddress: (recipient: Notifiable) => string | undefined
+  private readonly statusCallback: SmsChannelOptions['statusCallback']
 
   constructor(
     private readonly sender: SmsSender,
@@ -294,14 +342,25 @@ export class SmsChannel implements NotificationChannel {
     this.name = options.name ?? 'sms'
     this.from = options.from
     this.toAddress = options.toAddress ?? ((recipient) => recipient.phone)
+    this.statusCallback = options.statusCallback
   }
 
-  async send(recipient: Notifiable, message: unknown, _info: { notification: string }): Promise<void> {
+  async send(recipient: Notifiable, message: unknown, info: { notification: string }): Promise<void | ChannelReceipt> {
     const to = this.toAddress(recipient)
     if (!to) throw new RecipientPhoneMissingError(recipient.id, this.name)
     const sms = message as SmsMessage
+    if (!sms.body && !sms.template) throw new SmsMessageEmptyError(this.name)
     const from = sms.from ?? this.from
-    await this.sender.send({ to, body: sms.body, ...(from ? { from } : {}) })
+    const statusCallback =
+      typeof this.statusCallback === 'function' ? this.statusCallback({ notification: info.notification, recipient }) : this.statusCallback
+    const sent = await this.sender.send({
+      to,
+      body: sms.body ?? '',
+      ...(from ? { from } : {}),
+      ...(sms.template ? { template: sms.template } : {}),
+      ...(statusCallback ? { statusCallback } : {}),
+    })
+    return sent && typeof sent.id === 'string' ? { providerId: sent.id } : undefined
   }
 }
 

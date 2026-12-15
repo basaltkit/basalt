@@ -27,6 +27,7 @@ export {
   isInertType,
   isCompatibleType,
   isSignatureType,
+  isUndecidedZipDocument,
   SNIFF_WINDOW,
   type ContentSniffer,
 } from './sniff.js'

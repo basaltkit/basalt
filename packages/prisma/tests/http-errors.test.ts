@@ -28,6 +28,16 @@ describe('prismaErrorMapper', () => {
     expect(mapped!.message).not.toContain('secret')
   })
 
+  it('P2002 from a driver adapter (pg) names the fields from the constraint', () => {
+    const meta = {
+      modelName: 'Client',
+      driverAdapterError: { name: 'DriverAdapterError', cause: { kind: 'UniqueConstraintViolation', originalCode: '23505', constraint: { fields: ['tenant_id', 'nif'] } } },
+    }
+    expect(prismaErrorMapper(new PrismaClientKnownRequestError('x', 'P2002', meta))).toMatchObject({ details: { fields: ['tenant_id', 'nif'] } })
+    const byIndex = { driverAdapterError: { cause: { constraint: { index: 'client_nif_key' } } } }
+    expect(prismaErrorMapper(new PrismaClientKnownRequestError('x', 'P2002', byIndex))!.details).toBeUndefined()
+  })
+
   it('an index name as target is not passed on', () => {
     expect(prismaErrorMapper(new PrismaClientKnownRequestError('x', 'P2002', { target: 'users_email_key' }))!.details).toBeUndefined()
   })

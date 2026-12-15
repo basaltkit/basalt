@@ -2726,6 +2726,20 @@ export function errorMappingParitySuite(adapter: string, driver: ParityDriver): 
       expect(blocked.status).toBe(403)
       expect(blocked.json).toEqual({ error: { code: 'BLOCKED', message: 'Bloqueado.' } })
     })
+
+    it('translates the global rate limit too, answered before routing (LexFirma round 3)', async () => {
+      const send = await driver.boot(
+        [route({ method: 'GET', url: '/ping', handler: () => ({ ok: true }) })],
+        [
+          securityPlugin({ rateLimit: { limit: 1, windowMs: 60_000 }, headers: false }),
+          httpErrorsPlugin({ messages: { RATE_LIMITED: 'Demasiados pedidos.' } }),
+        ],
+      )
+      expect((await send({ method: 'GET', url: '/ping' })).status).toBe(200)
+      const limited = await send({ method: 'GET', url: '/ping' })
+      expect(limited.status).toBe(429)
+      expect(limited.json).toEqual({ error: { code: 'RATE_LIMITED', message: 'Demasiados pedidos.' } })
+    })
   })
 }
 

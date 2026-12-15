@@ -255,8 +255,8 @@ todos os content types são aceites.
 `validate: { sniff: true }` verifica o que os bytes **são** em vez de confiar no
 que o cliente declarou. O sniffer embutido lê a assinatura do ficheiro (magic
 bytes, sem dependências) e reconhece PDF, PNG, JPEG, GIF, WebP, TIFF (as duas
-ordens de bytes), ZIP e os formatos Office (docx/xlsx/pptx, pelos nomes das
-entradas do ZIP), mais os formatos perigosos quando disfarçados: texto HTML, SVG
+ordens de bytes), ZIP, os formatos Office (docx/xlsx/pptx, pelos nomes das
+entradas do ZIP) e OpenDocument (odt/ods/odp/…, pela entrada `mimetype`), mais os formatos perigosos quando disfarçados: texto HTML, SVG
 e XML, e executáveis (PE/`MZ`, ELF, Mach-O, scripts `#!`). Com ele ligado:
 
 - conteúdo que contradiz o tipo declarado é recusado com
@@ -290,6 +290,13 @@ O sniffing está **desligado por predefinição** (muda o que fica guardado), ma
 considera ligá-lo em qualquer app cujos utilizadores carregam ficheiros que
 outros utilizadores abrem. `sniffContentType(bytes)` é exportado se quiseres o
 mesmo detetor noutro sítio.
+
+O sniffer só vê os primeiros 64 KiB. Um ficheiro Office cuja primeira entrada do
+ZIP é grande (uma miniatura, media embebida) deixa as partes Word/Excel para lá
+disso e lê-se como "um ZIP": declarado como docx/xlsx/pptx/odt/…, fica guardado
+com o tipo declarado quando a janela está cheia e não contém o fim do arquivo.
+Um ZIP que o sniffer vê inteiro, sem partes de Office, continua a ser recusado
+como disfarce.
 
 O limite do pipeline é distinto do `maxBytes` / `allowedContentTypes` por `put`
 da fachada de armazenamento — vê a
@@ -425,6 +432,15 @@ import { clamavScanner, filesPlugin } from '@basaltkit/files'
 
 filesPlugin({ disk: 'uploads', requireScan: true, scanner: clamavScanner({ host: 'clamav' }) })
 ```
+
+**Ligar o antivírus numa app já em uso.** O `requireScan: true` bloquearia todos
+os ficheiros já guardados. `requireScan: { since: new Date('2026-12-15') }` só
+trava os ficheiros carregados a partir daí; os mais antigos são servidos até uma
+análise os dar como não limpos — analisa o histórico com `scanFile()` num job.
+
+**Nenhum ficheiro por analisar guardado.** `scanFailure: 'delete'` remove um
+upload que o scanner não conseguiu julgar, em vez de o deixar em quarentena; o
+`file:scan-failed` diz `deleted: true` e o cliente volta a carregar.
 
 Os URLs assinados precisam de um driver que os suporte: `s3`, GCS e Azure
 suportam, o driver `local` lança `TemporaryUrlUnsupportedError`
@@ -620,7 +636,8 @@ eles. `totalSize` é o caminho quente da quota, por isso indexa `(tenantId)`. V�
 | `validate` | `FileValidation` | `{ maxSize: 25 MiB }` | Política de upload (abaixo). Passar `validate` **funde** com o limite predefinido; não o remove |
 | `maxTotalBytes` | `number` | ilimitado | Quota embutida por tenant, verificada contra `store.totalSize()` antes de cada upload. Os uploads com quota de um tenant correm um de cada vez no processo, e o total é reverificado depois da inserção (um excesso causado por outra instância é revertido) |
 | `checkQuota` | `(tenantId, size) => void \| Promise<void>` | — | Quota personalizada — lança para rejeitar. Liga-a a uma feature de plano em `@basaltkit/subscriptions`. Corre *depois* de `maxTotalBytes` |
-| `requireScan` | `boolean` | `false` | Quarentena: `download`/`temporaryUrl` lançam `423 FILE_NOT_SCANNED` até `markScanned` reportar o ficheiro limpo, `403 FILE_INFECTED` depois de uma análise falhada. Vê [Quarentena até à análise](#quarentena-ate-a-analise-requirescan) |
+| `requireScan` | `boolean \| { since }` | `false` | Quarentena (`{ since }`: só ficheiros carregados a partir dessa data): `download`/`temporaryUrl` lançam `423 FILE_NOT_SCANNED` até `markScanned` reportar o ficheiro limpo, `403 FILE_INFECTED` depois de uma análise falhada. Vê [Quarentena até à análise](#quarentena-ate-a-analise-requirescan) |
+| `scanFailure` | `'keep' \| 'delete'` | `'keep'` | Um upload que o `scanner` não conseguiu julgar: fica por analisar, ou é apagado |
 | `verifyDownloads` | `boolean` | `false` | Calcula o hash de cada download e compara-o com o SHA-256 registado no upload. Uma diferença lança `500 FILE_INTEGRITY_FAILED` (`download`) ou parte a stream no fim (`downloadStream`, e portanto a rota) — nunca um ficheiro errado em silêncio — e emite `file:integrity-failed`. Por chamada: `{ verify }` |
 
 O serviço `Files` aceita as mesmas opções mais `hooks` (o `HookBus`, injetado

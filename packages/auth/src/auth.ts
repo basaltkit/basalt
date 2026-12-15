@@ -90,11 +90,21 @@ export class UserUpdateUnsupportedError extends BasaltError {
   }
 }
 
-/** Credentials were correct but the account has MFA — a code is required. */
+/**
+ * Credentials were correct but the account has MFA — a code is required.
+ *
+ * A federated login (OAuth, SAML) cannot collect the code in its callback, and
+ * the provider's answer cannot be replayed. It carries a `challenge` instead
+ * (also in `details.challenge`): a single-use, five-minute ticket that
+ * {@link Auth.completeMfaChallenge} — or `POST /auth/login/mfa` — exchanges,
+ * with the code, for the session.
+ */
 export class MfaRequiredError extends BasaltError {
   readonly status = 401
-  constructor() {
-    super('AUTH_MFA_REQUIRED', 'A multi-factor authentication code is required.')
+  readonly challenge?: string
+  constructor(challenge?: string) {
+    super('AUTH_MFA_REQUIRED', 'A multi-factor authentication code is required.', challenge === undefined ? undefined : { details: { challenge } })
+    if (challenge !== undefined) this.challenge = challenge
   }
 }
 
@@ -120,6 +130,15 @@ export class MfaEnrollmentRequiredError extends BasaltError {
   constructor() {
     super('AUTH_MFA_ENROLLMENT_REQUIRED', 'Multi-factor authentication is required for this account. Enable it, then sign in again.')
   }
+}
+
+const MFA_CHALLENGE_TTL = '5m'
+
+/** What a federated login still has to do once its MFA code is in. */
+interface MfaChallengeState {
+  email: string
+  via: SignInAttempt
+  identity?: { provider: string; subject: string }
 }
 
 /** The supplied MFA (or recovery) code was wrong. */
@@ -786,7 +805,7 @@ export class Auth {
       if (link) {
         const linked = await this.users.findById(link.userId)
         if (linked) {
-          await this.requireMfaForSocial(linked, options, amr)
+          await this.requireMfaForSocial(linked, options, amr, { email, via })
           return this.finishSocialLogin(linked, false, amr, via)
         }
         // The account is gone: the stale link must not block a fresh start.
@@ -830,7 +849,7 @@ export class Auth {
       if (!user.emailVerified) {
         user = await this.adoptUnverifiedAccount(user)
       } else {
-        await this.requireMfaForSocial(user, options, amr)
+        await this.requireMfaForSocial(user, options, amr, { email, via, ...(identity ? { identity } : {}) })
       }
     }
     if (identity) await this.linkIdentity(identity, user, email)
@@ -849,9 +868,14 @@ export class Auth {
   }
 
   /** MFA gate of a social login into an existing account (see {@link socialLogin}). */
-  private async requireMfaForSocial(user: AuthUser, options: { mfaCode?: string; mfa?: 'required' | 'skip' }, amr: string[]): Promise<void> {
+  private async requireMfaForSocial(
+    user: AuthUser,
+    options: { mfaCode?: string; mfa?: 'required' | 'skip' },
+    amr: string[],
+    pending: MfaChallengeState,
+  ): Promise<void> {
     if (options.mfa === 'skip' || !(await this.isMfaEnabled(user.id))) return
-    if (!options.mfaCode) throw new MfaRequiredError()
+    if (!options.mfaCode) throw new MfaRequiredError(await this.issueMfaChallenge(user.id, pending))
     const key = user.email
     await this.throttle?.reserve(key)
     if (!(await this.verifyMfaCode(user.id, options.mfaCode))) {
@@ -860,6 +884,47 @@ export class Auth {
     }
     await this.throttle?.reset(key)
     amr.push('mfa')
+  }
+
+  /** Key of the challenge JWTs: derived, so a challenge can never pass as an access token. */
+  private mfaChallengeKey(): string {
+    return createHmac('sha256', this.secret).update('basalt-mfa-challenge').digest('base64url')
+  }
+
+  private async issueMfaChallenge(userId: string, pending: MfaChallengeState): Promise<string> {
+    const jti = await this.issueOneTimeToken(userId, 'mfa_challenge', MFA_CHALLENGE_TTL)
+    return signJwt({ sub: userId, typ: 'mfa_challenge', jti, ...pending }, { secret: this.mfaChallengeKey(), expiresIn: MFA_CHALLENGE_TTL })
+  }
+
+  /**
+   * The second step of a federated login that answered `AUTH_MFA_REQUIRED`
+   * with a `challenge`: checks the code (throttled like a password login), then
+   * spends the challenge and signs in exactly as the provider's login would
+   * have. A wrong code keeps the challenge for another try until it expires.
+   */
+  async completeMfaChallenge(challenge: string, code: string): Promise<{ user: PublicUser; tokens: TokenPair; created: boolean; amr: string[] }> {
+    let claims: JwtClaims
+    try {
+      claims = verifyJwt(challenge, this.mfaChallengeKey())
+    } catch {
+      throw new AuthTokenInvalidError()
+    }
+    const state = claims as JwtClaims & Partial<MfaChallengeState> & { typ?: unknown; jti?: unknown }
+    if (state.typ !== 'mfa_challenge' || typeof state.jti !== 'string' || typeof state.email !== 'string' || !state.via) {
+      throw new AuthTokenInvalidError()
+    }
+    const user = await this.users.findById(claims.sub)
+    if (!user) throw new AuthTokenInvalidError()
+    await this.throttle?.reserve(user.email)
+    if (!(await this.verifyMfaCode(user.id, code))) {
+      await this.hooks?.emit('auth:mfa_failed', { userId: user.id })
+      throw new MfaInvalidCodeError()
+    }
+    const record = await this.consumeToken(state.jti, 'mfa_challenge')
+    if (record.userId !== user.id) throw new AuthTokenInvalidError()
+    await this.throttle?.reset(user.email)
+    if (state.identity) await this.linkIdentity(state.identity, user, state.email)
+    return this.finishSocialLogin(user, false, ['fed', 'mfa'], state.via)
   }
 
   private async finishSocialLogin(

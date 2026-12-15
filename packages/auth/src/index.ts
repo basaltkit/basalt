@@ -192,6 +192,7 @@ export {
 export {
   oauthPlugin,
   oauthRoutes,
+  federatedLogin,
   OAUTH,
   OAUTH_SERVICES,
   type OAuthServices,

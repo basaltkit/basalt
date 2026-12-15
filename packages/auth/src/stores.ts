@@ -189,7 +189,7 @@ export class MemoryAccountLinkStore implements AccountLinkStore {
 
 // --- one-time tokens (email verification, password reset) ------------------
 
-export type AuthTokenPurpose = 'verify_email' | 'reset_password'
+export type AuthTokenPurpose = 'verify_email' | 'reset_password' | 'mfa_challenge'
 
 export interface AuthTokenRecord {
   token: string

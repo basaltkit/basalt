@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { BasaltError, createToken, ctx, definePlugin, isProductionEnvironment, type Container } from '@basaltkit/core'
-import { AUTH, PerTenant, type Auth, type ProvidersSource, type PublicUser, type TokenPair } from '@basaltkit/auth'
+import { AUTH, federatedLogin, PerTenant, type Auth, type ProvidersSource, type PublicUser, type TokenPair } from '@basaltkit/auth'
 import { route, type BasaltRoute } from '@basaltkit/http'
 import { z } from 'zod'
 import { generateServiceProviderMetadata, SAML } from '@node-saml/node-saml'
@@ -64,6 +64,13 @@ export interface SamlProvider {
    * (node-saml checks the `AudienceRestriction` against it).
    */
   audience?: string
+  /**
+   * An account with MFA enabled: `'required'` (default) asks for its code after
+   * the assertion (`AUTH_MFA_REQUIRED` with a `challenge`; see the routes'
+   * `mfaRedirect`). `'skip'` trusts this IdP's own second factor — only for an
+   * IdP that enforces MFA.
+   */
+  mfa?: 'required' | 'skip'
   /** ACS URL the IdP POSTs the SAMLResponse to. */
   callbackUrl: string
   /**
@@ -666,7 +673,11 @@ export class Saml {
     } else if (!bound) {
       throw new SamlResponseInvalidError('the assertion has no identifier to enforce single use')
     }
-    return this.auth.socialLogin(email, { emailVerified: true, via: { method: 'saml', provider: provider.name } })
+    return this.auth.socialLogin(email, {
+      emailVerified: true,
+      via: { method: 'saml', provider: provider.name },
+      ...(provider.mfa ? { mfa: provider.mfa } : {}),
+    })
   }
 
   /** SP metadata XML (hand this to the IdP admin to register the SP). */
@@ -782,6 +793,13 @@ export interface SamlRoutesOptions {
    */
   successRedirect?: string
   /**
+   * Where to send the browser when the account has MFA: the ACS cannot take a
+   * code, so it redirects here with `#mfa_challenge=…`; the page asks for the
+   * code and posts both to `POST /auth/login/mfa` (from `authRoutes`).
+   * Omitted → 401 `AUTH_MFA_REQUIRED` with `details.challenge`.
+   */
+  mfaRedirect?: string
+  /**
    * The HttpOnly cookie binding a login to the browser that started it (see
    * {@link SamlOptions.bindToBrowser}). The IdP returns with a cross-site POST,
    * so the cookie is `SameSite=None`, which browsers only keep with `Secure`:
@@ -860,11 +878,15 @@ export function samlRoutes(options: SamlRoutesOptions = {}): BasaltRoute[] {
         const service = await saml()
         // Single-use: the binding cookie is cleared whatever the outcome.
         if (service.bindsToBrowser) reply.header('set-cookie', cookie('', 0))
-        const { user, tokens } = await service.consume(
-          params.provider,
-          { SAMLResponse: body.SAMLResponse, ...(body.RelayState ? { RelayState: body.RelayState } : {}) },
-          { binding: readCookie(request.headers.cookie, cookieName) },
+        const result = await federatedLogin(options.mfaRedirect, () =>
+          service.consume(
+            params.provider,
+            { SAMLResponse: body.SAMLResponse, ...(body.RelayState ? { RelayState: body.RelayState } : {}) },
+            { binding: readCookie(request.headers.cookie, cookieName) },
+          ),
         )
+        if ('mfaRedirect' in result) return reply.code(302).header('location', result.mfaRedirect).send()
+        const { user, tokens } = result
         if (options.successRedirect) {
           const url = new URL(options.successRedirect)
           url.hash = new URLSearchParams({

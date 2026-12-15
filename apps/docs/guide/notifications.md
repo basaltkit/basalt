@@ -253,6 +253,30 @@ const LowBalance = defineNotification({
 Both channels honour `channelPreferences` opt-out like every channel, and a
 recipient with no phone number surfaces in `failed` without blocking the others.
 
+**Delivery status.** Return the provider's id from `send` (`return { id: msg.sid }`):
+the report's `sent` entry and the `notification:sent` hook carry it as
+`providerId`, the key to match the provider's status callbacks. Give the channel
+`statusCallback` (a URL, or a function of `{ notification, recipient }`) and the
+sender receives it with every message.
+
+**WhatsApp templates.** Outside the 24-hour window WhatsApp Business only sends
+approved templates: render `{ template: { name, language?, variables? } }`
+(with or without a `body`) and the sender gets `template` to pass on — Twilio's
+`contentSid`/`contentVariables`, Meta's `template` object.
+
+```ts
+const twilio: SmsSender = {
+  async send({ to, from, body, template, statusCallback }) {
+    const msg = await client.messages.create({
+      to, from, statusCallback,
+      ...(template ? { contentSid: template.name, contentVariables: JSON.stringify(template.variables) } : { body }),
+    })
+    return { id: msg.sid }
+  },
+}
+whatsappChannel(twilio, { from: 'whatsapp:+244…', statusCallback: 'https://api.example/webhooks/twilio/status' })
+```
+
 ## Preferences & digests
 
 For durable, per-notification × channel opt-out, add a `PreferenceStore`
@@ -334,7 +358,9 @@ notificationsPlugin({
 
 A definition's `throttle: { windowMs, key? }` sends at most once per recipient
 and channel within the window — a burst of updates to one case becomes one
-alert; repeats are reported as `throttled`. `notification:sent` and
+alert; repeats are reported as `throttled`. The windows live in memory, one
+process: with several, give `notificationsPlugin({ throttle })` a shared
+`ThrottleStore` (one method, `hit(key, windowMs, now)`). `notification:sent` and
 `notification:failed` carry the `tenantId` the notification was sent for.
 
 ## The in-app inbox
@@ -357,6 +383,9 @@ fastifyPlugin({ routes: [...inAppRoutes({ meta: { rateLimit: { max: 60 } } })] }
 `read-all` marks **every** unread notification: in one statement on a store
 with `markAllRead` (memory, SQLite, Prisma), or page by page on an older custom
 store — it used to stop after the first 100.
+
+`at` and `readAt` are epoch milliseconds; `inAppRoutes({ dates: 'iso' })` writes
+them as ISO 8601 strings instead, like the rest of a JSON API.
 
 ### Grouping
 
@@ -405,6 +434,7 @@ schedulerPlugin({
 | `inApp` | `InAppStore \| false` | in-memory store | Persist the in-app bell; `false` disables the channel entirely |
 | `preferences` | `PreferenceStore \| true` | off | Durable per-user opt-outs; `true` uses an in-memory store (dev) |
 | `digest` | `DigestStore \| true` | off | Batch low-priority notifications for periodic flushing |
+| `throttle` | `ThrottleStore` | memory | Where definitions' `throttle` windows are remembered; share one across processes |
 
 ### `mailerPlugin(options)`
 

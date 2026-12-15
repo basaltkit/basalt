@@ -260,6 +260,30 @@ Ambos os canais respeitam o opt-out de `channelPreferences` como qualquer canal,
 e um destinatário sem número de telefone aparece em `failed` sem bloquear os
 outros.
 
+**Estado da entrega.** Devolve o id do fornecedor no `send` (`return { id: msg.sid }`):
+a entrada `sent` do relatório e o hook `notification:sent` trazem-no como
+`providerId`, a chave para casar os callbacks de estado do fornecedor. Dá ao
+canal um `statusCallback` (um URL, ou uma função de `{ notification, recipient }`)
+e o sender recebe-o com cada mensagem.
+
+**Modelos de WhatsApp.** Fora da janela de 24 horas o WhatsApp Business só envia
+modelos aprovados: devolve `{ template: { name, language?, variables? } }`
+(com ou sem `body`) e o sender recebe o `template` para passar ao fornecedor —
+o `contentSid`/`contentVariables` da Twilio, o objeto `template` da Meta.
+
+```ts
+const twilio: SmsSender = {
+  async send({ to, from, body, template, statusCallback }) {
+    const msg = await client.messages.create({
+      to, from, statusCallback,
+      ...(template ? { contentSid: template.name, contentVariables: JSON.stringify(template.variables) } : { body }),
+    })
+    return { id: msg.sid }
+  },
+}
+whatsappChannel(twilio, { from: 'whatsapp:+244…', statusCallback: 'https://api.example/webhooks/twilio/status' })
+```
+
 ## Preferências e digests
 
 Para opt-out durável por notificação × canal, adiciona um `PreferenceStore`
@@ -341,7 +365,10 @@ notificationsPlugin({
 
 O `throttle: { windowMs, key? }` de uma definição envia no máximo uma vez por
 destinatário e canal dentro da janela — uma rajada de atualizações a um caso
-vira um alerta; as repetições vêm em `throttled`. O `notification:sent` e o
+vira um alerta; as repetições vêm em `throttled`. As janelas ficam em memória,
+num processo: com vários, dá ao `notificationsPlugin({ throttle })` uma
+`ThrottleStore` partilhada (um método, `hit(key, windowMs, now)`). O
+`notification:sent` e o
 `notification:failed` trazem o `tenantId` para que a notificação foi enviada.
 
 ## A caixa in-app
@@ -364,6 +391,9 @@ O `meta` é fundido em todas as rotas; `auth: true` é sempre aplicado por cima.
 `read-all` marca **todas** as não lidas: numa só instrução numa store com
 `markAllRead` (memória, SQLite, Prisma), ou página a página numa store própria
 mais antiga — antes parava depois das primeiras 100.
+
+O `at` e o `readAt` vêm em milissegundos epoch; `inAppRoutes({ dates: 'iso' })`
+escreve-os como strings ISO 8601, como o resto de uma API JSON.
 
 ### Agrupamento
 
@@ -412,6 +442,7 @@ schedulerPlugin({
 | `inApp` | `InAppStore \| false` | store em memória | Persiste o sino in-app; `false` desativa o canal por completo |
 | `preferences` | `PreferenceStore \| true` | desligado | Opt-outs duráveis por utilizador; `true` usa uma store em memória (dev) |
 | `digest` | `DigestStore \| true` | desligado | Agrupa notificações de baixa prioridade para flush periódico |
+| `throttle` | `ThrottleStore` | memória | Onde ficam as janelas de `throttle` das definições; partilha uma entre processos |
 
 ### `mailerPlugin(options)`
 

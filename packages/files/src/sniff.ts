@@ -54,8 +54,20 @@ export const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessin
 export const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 export const PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 
+/** OpenDocument types, named by the `mimetype` entry every ODF package opens with. */
+const ODF = new Set([
+  'application/vnd.oasis.opendocument.text',
+  'application/vnd.oasis.opendocument.spreadsheet',
+  'application/vnd.oasis.opendocument.presentation',
+  'application/vnd.oasis.opendocument.graphics',
+  'application/vnd.oasis.opendocument.text-template',
+  'application/vnd.oasis.opendocument.spreadsheet-template',
+  'application/vnd.oasis.opendocument.presentation-template',
+])
+
 /** Types the built-in sniffer recognises by signature — a declared one of these MUST match its bytes. */
 const SIGNATURE_TYPES = new Set([
+  ...ODF,
   'application/pdf',
   'image/png',
   'image/jpeg',
@@ -89,7 +101,28 @@ function zipEntryNames(bytes: Uint8Array): string[] {
   return names
 }
 
+/**
+ * The type an ODF package names in its first entry: `mimetype`, stored
+ * uncompressed (the spec requires both), its content the media type.
+ */
+function odfType(bytes: Uint8Array): string | undefined {
+  if (bytes.length < 38) return undefined
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const method = view.getUint16(8, true)
+  const size = view.getUint32(18, true)
+  const nameLength = view.getUint16(26, true)
+  const extraLength = view.getUint16(28, true)
+  if (method !== 0 || nameLength !== 8 || size === 0 || size > 128) return undefined
+  if (new TextDecoder().decode(bytes.subarray(30, 38)) !== 'mimetype') return undefined
+  const start = 30 + nameLength + extraLength
+  if (start + size > bytes.length) return undefined
+  const type = new TextDecoder().decode(bytes.subarray(start, start + size)).trim()
+  return ODF.has(type) ? type : undefined
+}
+
 function sniffZip(bytes: Uint8Array): string {
+  const odf = odfType(bytes)
+  if (odf) return odf
   const names = zipEntryNames(bytes)
   if (names.includes('[Content_Types].xml') || names.some((n) => /^(word|xl|ppt)\//.test(n))) {
     if (names.some((n) => n.startsWith('word/'))) return DOCX
@@ -168,7 +201,7 @@ function isPortableExecutable(bytes: Uint8Array): boolean {
 
 /**
  * The built-in sniffer. Recognises PDF, PNG, JPEG, GIF, WebP, TIFF (both byte
- * orders), ZIP and OOXML (docx/xlsx/pptx), HTML, SVG and XML text, and native
+ * orders), ZIP, OOXML (docx/xlsx/pptx) and OpenDocument (odt/ods/odp/…), HTML, SVG and XML text, and native
  * executables (PE/`MZ`, ELF, Mach-O, `#!` scripts). Returns `null` for anything
  * else — plain text, CSV, and formats it has no signature for.
  */
@@ -206,6 +239,25 @@ export function normalizeContentType(contentType: string): string {
 }
 
 const OOXML = new Set([DOCX, XLSX, PPTX])
+/** Document formats that are ZIP packages: OOXML and OpenDocument. */
+const ZIP_DOCUMENTS = new Set([...OOXML, ...ODF])
+
+const ZIP_CENTRAL = [0x50, 0x4b, 0x01, 0x02]
+
+/**
+ * Whether `head` (the first {@link SNIFF_WINDOW} bytes) is a ZIP declared as an
+ * office document (`declared`: docx/xlsx/pptx/odt/…) whose parts the window
+ * did not reach: a large first entry pushes `word/…` past it, and the sniffer
+ * then only sees "a ZIP". It is not a disguise when the window is full and no
+ * central directory — the end of the archive — is in it. A ZIP seen whole
+ * without office parts still is.
+ */
+export function isUndecidedZipDocument(declared: string, head: Uint8Array): boolean {
+  if (!ZIP_DOCUMENTS.has(normalizeContentType(declared))) return false
+  if (!startsWith(head, ZIP_LOCAL) || head.length < SNIFF_WINDOW || sniffZip(head) !== 'application/zip') return false
+  for (let i = 0; i + 4 <= head.length; i++) if (startsWith(head, ZIP_CENTRAL, i)) return false
+  return true
+}
 
 /**
  * Whether `detected` is a passive format a browser displays or downloads but
@@ -235,7 +287,7 @@ export function isCompatibleType(declared: string, detected: string): boolean {
   const d = normalizeContentType(declared)
   if (d === detected) return true
   if (d === 'application/octet-stream' || d === '') return isInertType(detected)
-  if (d === 'application/zip' && OOXML.has(detected)) return true
+  if (d === 'application/zip' && ZIP_DOCUMENTS.has(detected)) return true
   return false
 }
 

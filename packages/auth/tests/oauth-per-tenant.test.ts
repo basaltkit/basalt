@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createApp, runWithContext } from '@basaltkit/core'
 import {
+  Auth,
   authPlugin,
+  authRoutes,
   discoverOidcConfig,
+  MemoryMfaStore,
+  totp,
   MemoryUserSource,
   OAUTH,
   OAUTH_SERVICES,
@@ -144,5 +148,40 @@ describe.each(availableAdapters)('per-tenant OAuth routes (%s)', (adapter) => {
     const done = await harness.call({ method: 'GET', url: `/auth/oauth/entra/callback?code=c&state=${encodeURIComponent(state)}`, headers: { cookie } })
     expect(done.status).toBe(200)
     expect(done.body.user.email).toBe('ana@apex.ao')
+  })
+})
+
+/** LexFirma round 3 · the callback cannot take an MFA code: it redirects with a challenge. */
+describe.each(availableAdapters)('OAuth login of an MFA account (%s)', (adapter) => {
+  it('redirects to mfaRedirect with the challenge, and POST /auth/login/mfa completes it', async () => {
+    const users = new MemoryUserSource()
+    const mfa = new MemoryMfaStore()
+    const direct = new Auth({ users, mfa, secret, hasher: fastHasher })
+    const user = await direct.register('ana@apex.ao', 'password123', { emailVerified: true })
+    const { secret: totpSecret } = await direct.enrollMfa(user.id)
+    const { recoveryCodes } = await direct.activateMfa(user.id, totp(totpSecret))
+
+    harness = await boot(
+      adapter,
+      [authPlugin({ users, mfa, secret, hasher: fastHasher }), oauthPlugin({ secret, fetch: tokenFetch, providers: [provider('apex')] })],
+      [...authRoutes(), ...oauthRoutes({ callbackBaseUrl: 'https://app.test', mfaRedirect: 'https://app.test/sso/code' })],
+    )
+    const start = await harness.call({ method: 'GET', url: '/auth/oauth/entra' })
+    const state = new URL(String(start.headers['location'])).searchParams.get('state')!
+    const cookie = String([start.headers['set-cookie']].flat()[0]).split(';')[0]!
+    const done = await harness.call({ method: 'GET', url: `/auth/oauth/entra/callback?code=c&state=${encodeURIComponent(state)}`, headers: { cookie } })
+    expect(done.status).toBe(302)
+    const target = new URL(String(done.headers['location']))
+    expect(target.origin + target.pathname).toBe('https://app.test/sso/code')
+    const challenge = new URLSearchParams(target.hash.slice(1)).get('mfa_challenge')!
+    expect(challenge).toBeTruthy()
+
+    const wrong = await harness.call({ method: 'POST', url: '/auth/login/mfa', payload: { challenge, code: '000000' } })
+    expect(wrong.status).toBe(401)
+    expect(wrong.body.error.code).toBe('AUTH_MFA_INVALID')
+    const ok = await harness.call({ method: 'POST', url: '/auth/login/mfa', payload: { challenge, code: recoveryCodes[0] } })
+    expect(ok.status).toBe(200)
+    expect(ok.body.user.email).toBe('ana@apex.ao')
+    expect(ok.body.accessToken).toEqual(expect.any(String))
   })
 })
