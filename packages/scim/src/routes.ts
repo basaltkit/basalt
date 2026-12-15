@@ -6,6 +6,13 @@ import { getAttribute, parseScimFilter } from './filter.js'
 import { applyScimPatch, readPatchBody } from './patch.js'
 import { SCIM_SCHEMAS, ScimError, type ScimGroup, type ScimGroupInput, type ScimUser, type ScimUserInput } from './types.js'
 
+/** Strip trailing slashes without a regex (a `/\/+$/` on caller input is a ReDoS shape). */
+function trimSlashes(path: string): string {
+  let end = path.length
+  while (end > 0 && path.charCodeAt(end - 1) === 47) end -= 1
+  return path.slice(0, end)
+}
+
 declare module '@basaltkit/core' {
   interface BasaltHooks {
     /** An identity provider created a user. */
@@ -220,7 +227,7 @@ const idParams = z.object({ id: z.string().min(1).max(MAX_ID) })
  * provider gets its own key, so it can only ever provision that tenant.
  */
 export function scimRoutes(options: ScimRoutesOptions = {}): BasaltRoute[] {
-  const prefix = (options.prefix ?? '/scim/v2').replace(/\/+$/, '')
+  const prefix = trimSlashes(options.prefix ?? '/scim/v2')
   const body = z.unknown()
 
   const routes: BasaltRoute[] = [

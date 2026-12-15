@@ -6,6 +6,13 @@ import { z } from 'zod'
 import { hashSigningToken, SIGNATURES, type SignatureDriver, signersInTurn, type Signatures } from './signatures.js'
 import { SignatureError, type SignatureRequest, type Signer } from './types.js'
 
+/** Strip trailing slashes without a regex (a `/\/+$/` on caller input is a ReDoS shape). */
+function trimSlashes(path: string): string {
+  let end = path.length
+  while (end > 0 && path.charCodeAt(end - 1) === 47) end -= 1
+  return path.slice(0, end)
+}
+
 export interface LinkDriverOptions {
   /**
    * The signing page for a token — your frontend page, which calls
@@ -88,7 +95,7 @@ const clientOf = (request: { ip?: string; headers: Record<string, string | strin
  * plain 404 — a link never reveals whether a request exists.
  */
 export function signingRoutes(options: SigningRoutesOptions = {}): BasaltRoute[] {
-  const prefix = (options.prefix ?? '/signatures/sign').replace(/\/+$/, '')
+  const prefix = trimSlashes(options.prefix ?? '/signatures/sign')
   const consent = options.consent ?? DEFAULT_SIGNING_CONSENT
   const routes: BasaltRoute[] = [
     route({
@@ -168,7 +175,7 @@ export interface SignatureWebhookRoutesOptions {
  * request on. Late or replayed events for a closed request are ignored.
  */
 export function signatureWebhookRoutes(drivers: SignatureDriver[], options: SignatureWebhookRoutesOptions = {}): BasaltRoute[] {
-  const prefix = (options.prefix ?? '/signatures/webhooks').replace(/\/+$/, '')
+  const prefix = trimSlashes(options.prefix ?? '/signatures/webhooks')
   const routes = drivers
     .filter((d) => typeof d.parseWebhook === 'function')
     .map((driver) =>
