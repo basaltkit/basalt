@@ -227,6 +227,28 @@ O `authorize` é a ferramenta para resultados do motor. Para listagens e contage
 na base de dados, pede antes à política a sua forma de lista — vê
 [As políticas decidem um objeto, não uma lista](/pt/guide/authorization#as-politicas-decidem-um-objeto-nao-uma-lista).
 
+## Pesquisar dentro dos documentos
+
+Para encontrar uma palavra dentro de um PDF ou Word carregado, indexa o texto
+dele. O [`@basaltkit/text-extract`](/reference/packages/text-extract) lê PDF
+(com o peer opcional `unpdf`, numa thread à parte), DOCX, ODT, RTF e texto.
+Devolve o texto página a página, ou em trechos de cerca de 3000 caracteres:
+
+```ts
+import { extractText } from '@basaltkit/text-extract'
+
+const { content } = await files.download(file.id)
+const text = await extractText({ content, contentType: file.contentType, name: file.name })
+if (text.status === 'extracted') {
+  await search.bulk('documents', text.parts.map((part) => ({ id: `${file.id}:${part.number}`, fileId: file.id, text: part.text })))
+}
+```
+
+Corre-o num job, e não no pedido do upload: um PDF de 2000 páginas leva
+segundos. O `extractText` nunca lança com um ficheiro que não consegue ler.
+Devolve um estado (`no_text` para uma digitalização que precisa de OCR,
+`too_large`, `failed`…) para a UI mostrar.
+
 ## Reconstruir um índice
 
 Uma regra alimentada por eventos só conhece o que foi criado depois de a regra
@@ -339,6 +361,24 @@ A `table` pode ser qualificada com schema (`table: 'app.search'`); o índice GIN
 é nomeado com o separador achatado (`app_search_tsv_idx`), porque o Postgres não
 permite um nome de índice qualificado com schema. Continua a ficar no schema da
 própria tabela.
+
+### Um índice no schema de cada tenant: `registerIndexes: 'per-tenant'`
+
+Com schema por tenant, a tabela de pesquisa pode viver no schema de cada
+tenant. Dá ao driver um cliente que corre no `db()` do pedido, e o isolamento
+passa a vir da ligação em vez de um filtro `tenant_id`. Os índices têm então de
+ser registados no contexto de cada tenant, e não uma vez no arranque, onde não
+há tenant:
+
+```ts
+searchPlugin({ driver, indexes: [PARTIES, DOCUMENTS], registerIndexes: 'per-tenant' })
+```
+
+Nada é registado no arranque. Os índices de um tenant são registados no
+contexto dele na primeira vez que usa a pesquisa no processo (`index`, `bulk`,
+`remove`, `search`, `reindex`). Uma falha volta a ser tentada na chamada
+seguinte. Para o fazer à cabeça, por exemplo quando um tenant é criado, chama
+`search.registerIndexes()` dentro de `tenancy.run(id, …)`.
 
 ### Com row-level security, acrescenta `searchFunction`
 

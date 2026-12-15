@@ -175,6 +175,28 @@ function List() {
 
 Note: `params` are compared by content (via `JSON.stringify`), so you can pass a new object on every render without triggering a request loop.
 
+### `RelatedList` — master-detail
+
+The rows of one relation (declared with `defineResource({ relations })`) for
+one master record, with a form that adds one. The foreign key is neither shown
+nor asked for: it is the parent's id, set by `scopedDataSource`.
+
+```tsx
+<RelatedList
+  resource={teams}
+  relation="members"
+  parent={team}
+  source={membersSource}
+  addLabel="Add member"
+/>
+```
+
+Props: `resource`, `relation`, `parent`, `source` (the child's **unscoped**
+source), and optionally `onRowClick`, `emptyLabel`, `addLabel`, `submitLabel`
+and `readOnly`. The building blocks are usable on their own too:
+- `DataTable` takes `hiddenColumns`.
+- `ResourceForm` takes `fixedValues`: values it does not ask for, always submits, and validates with the rest.
+
 ### `formatCell` — format a value for display
 
 Used internally by `DataTable`; exported for use in your own tables.

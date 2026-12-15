@@ -11,7 +11,10 @@ export {
   Resource,
   tableView,
   formView,
+  UnknownRelationError,
   type ResourceConfig,
+  type RelationConfig,
+  type Relation,
   type FormMode,
   type ValidationResult,
   type TableView,
@@ -19,6 +22,7 @@ export {
 } from './resource.js'
 export {
   memoryDataSource,
+  scopedDataSource,
   type AdminDataSource,
   type ListParams,
 } from './source.js'

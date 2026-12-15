@@ -43,6 +43,11 @@ export interface SamlClient {
   getAuthorizeUrlAsync(relayState: string, host: string | undefined, options: Record<string, unknown>): Promise<string>
   validatePostResponseAsync(container: Record<string, string>): Promise<{ profile: SamlProfile | null; loggedOut: boolean }>
   generateServiceProviderMetadata(decryptionCert: string | null, signingCert?: string | null): string
+  /** Single logout (optional: only a provider with `logoutUrl` uses them). */
+  getLogoutUrlAsync?(user: SamlProfile, relayState: string, options: Record<string, unknown>): Promise<string>
+  getLogoutResponseUrlAsync?(request: SamlProfile, relayState: string, options: Record<string, unknown>, success: boolean): Promise<string>
+  validateRedirectAsync?(query: Record<string, string>, originalQuery: string): Promise<{ profile: SamlProfile | null; loggedOut: boolean }>
+  validatePostRequestAsync?(container: Record<string, string>): Promise<{ profile: SamlProfile | null; loggedOut: boolean }>
 }
 
 export interface SamlProvider {
@@ -73,6 +78,21 @@ export interface SamlProvider {
   mfa?: 'required' | 'skip'
   /** ACS URL the IdP POSTs the SAMLResponse to. */
   callbackUrl: string
+  /**
+   * The IdP's Single Logout URL. Setting it turns on single logout for this
+   * provider: `samlRoutes` serve `GET /auth/saml/:provider/logout` (this app
+   * starts it) and `/auth/saml/:provider/slo` (the IdP's LogoutRequest, and its
+   * LogoutResponse to ours). See {@link Saml.singleLogout}.
+   */
+  logoutUrl?: string
+  /** This app's SLO endpoint, as registered with the IdP (`…/auth/saml/:provider/slo`). Required with `logoutUrl`. */
+  logoutCallbackUrl?: string
+  /**
+   * PEM private key this app signs its LogoutRequest and LogoutResponse with
+   * (most IdPs require signed logout messages). The IdP needs the matching
+   * certificate.
+   */
+  privateKey?: string
   /**
    * Attribute to read the email from. When set, ONLY this attribute is read (an
    * assertion without it is refused — no silent fallback to another claim or the
@@ -220,6 +240,9 @@ export function samlClientConfig(p: SamlProvider, options: SamlOptions = {}): Re
   if (skew !== undefined && (!Number.isSafeInteger(skew) || skew < 0 || skew > MAX_CLOCK_SKEW_MS)) {
     throw new SamlProviderConfigError(`provider "${p.name}" has an acceptedClockSkewMs outside 0..${MAX_CLOCK_SKEW_MS}`)
   }
+  if (p.logoutUrl !== undefined && !p.logoutCallbackUrl) {
+    throw new SamlProviderConfigError(`provider "${p.name}" sets logoutUrl without logoutCallbackUrl (this app's SLO endpoint)`)
+  }
   return {
     callbackUrl: p.callbackUrl,
     entryPoint: p.entryPoint,
@@ -239,6 +262,9 @@ export function samlClientConfig(p: SamlProvider, options: SamlOptions = {}): Re
     // Reject replays of a captured assertion (see ValidateInResponseToMode).
     validateInResponseTo: options.validateInResponseTo ?? 'always',
     ...(options.cacheProvider ? { cacheProvider: options.cacheProvider } : {}),
+    ...(p.logoutUrl !== undefined ? { logoutUrl: p.logoutUrl } : {}),
+    ...(p.logoutCallbackUrl !== undefined ? { logoutCallbackUrl: p.logoutCallbackUrl } : {}),
+    ...(p.privateKey !== undefined ? { privateKey: p.privateKey } : {}),
   }
 }
 
@@ -420,6 +446,16 @@ function defaultCreateClient(p: SamlProvider, options: SamlOptions): SamlClient 
   return new SAML(
     samlClientConfig(p, options) as unknown as ConstructorParameters<typeof SAML>[0],
   ) as unknown as SamlClient
+}
+
+const EMAIL_NAMEID_FORMAT = 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress'
+
+/** The provider has no single logout (`logoutUrl`). */
+export class SamlSingleLogoutUnavailableError extends BasaltError {
+  readonly status = 404
+  constructor(provider: string) {
+    super('AUTH_SAML_SLO_UNAVAILABLE', `Single logout is not configured for "${provider}".`)
+  }
 }
 
 const EMAIL_CLAIMS = [
@@ -680,6 +716,96 @@ export class Saml {
     })
   }
 
+  /** Whether this provider has single logout (`logoutUrl`). */
+  hasSingleLogout(name: string): boolean {
+    return this.lookup(name).provider.logoutUrl !== undefined
+  }
+
+  /**
+   * SP-initiated single logout: the IdP URL to send the browser to, carrying a
+   * LogoutRequest for `email` (NameID format emailAddress — the identity this
+   * package logs in by). End the local session first; the IdP answers at the
+   * SLO endpoint with a LogoutResponse.
+   */
+  async logoutUrl(name: string, email: string, relayState = ''): Promise<string> {
+    const { provider, client } = this.lookup(name)
+    if (!provider.logoutUrl || !client.getLogoutUrlAsync) throw new SamlSingleLogoutUnavailableError(name)
+    return client.getLogoutUrlAsync({ nameID: email, nameIDFormat: EMAIL_NAMEID_FORMAT }, relayState, {})
+  }
+
+  /**
+   * The SLO endpoint. A LogoutRequest from the IdP (HTTP-Redirect: `query` plus
+   * the raw `originalQuery` its signature covers; HTTP-POST: `body`) ends every
+   * session and refresh token of the account it names — the IdP signed the
+   * person out everywhere — and returns the LogoutResponse URL to send the
+   * browser back to. A LogoutResponse (to this app's own request) is validated
+   * and returns no redirect. Anything unsigned, malformed, from another issuer
+   * or naming an email outside `allowedEmailDomains` is
+   * {@link SamlResponseInvalidError}.
+   */
+  async singleLogout(
+    name: string,
+    input: { query?: Record<string, string>; originalQuery?: string; body?: Record<string, string> },
+  ): Promise<{ kind: 'request'; redirect: string; userId: string | undefined } | { kind: 'response' }> {
+    const { provider, client } = this.lookup(name)
+    if (!provider.logoutUrl) throw new SamlSingleLogoutUnavailableError(name)
+    const query = input.query ?? {}
+    const body = input.body ?? {}
+    const algorithms = this.algorithms.get(provider.name)!
+    let result: { profile: SamlProfile | null; loggedOut: boolean }
+    let isRequest: boolean
+    try {
+      if (typeof body['SAMLRequest'] === 'string' && client.validatePostRequestAsync) {
+        isRequest = true
+        assertSamlResponseAlgorithms(body['SAMLRequest'], algorithms)
+        result = await client.validatePostRequestAsync(body)
+      } else if (typeof body['SAMLResponse'] === 'string') {
+        isRequest = false
+        assertSamlResponseAlgorithms(body['SAMLResponse'], algorithms)
+        result = await client.validatePostResponseAsync(body)
+      } else if (
+        (typeof query['SAMLRequest'] === 'string' || typeof query['SAMLResponse'] === 'string') &&
+        client.validateRedirectAsync
+      ) {
+        // HTTP-Redirect: the signature is over the query string, so it must be signed.
+        if (typeof query['Signature'] !== 'string' || typeof query['SigAlg'] !== 'string') {
+          throw new SamlResponseInvalidError('the logout message is not signed')
+        }
+        if (!algorithms.signatureAlgorithms.has(query['SigAlg'])) {
+          throw new SamlResponseInvalidError('the logout message is signed with an algorithm that is not allowed')
+        }
+        isRequest = typeof query['SAMLRequest'] === 'string'
+        result = await client.validateRedirectAsync(query, input.originalQuery ?? '')
+      } else {
+        throw new SamlResponseInvalidError('no SAMLRequest or SAMLResponse')
+      }
+    } catch (error) {
+      if (error instanceof SamlResponseInvalidError) throw error
+      throw new SamlResponseInvalidError('the logout message could not be validated')
+    }
+    if (!isRequest) {
+      if (!result.loggedOut) throw new SamlResponseInvalidError('the IdP did not confirm the logout')
+      return { kind: 'response' }
+    }
+    const profile = result.profile
+    if (!profile || !client.getLogoutResponseUrlAsync) throw new SamlResponseInvalidError('the logout request names no one')
+    let userId: string | undefined
+    const email = typeof profile.nameID === 'string' && profile.nameID.includes('@') ? profile.nameID : undefined
+    if (email) {
+      const allowed = this.allowedDomains.get(provider.name)
+      const domain = emailDomain(email)
+      if (allowed && (!domain || !allowed.has(domain))) {
+        throw new SamlResponseInvalidError('the identity provider is not trusted for this email domain')
+      }
+      userId = await this.auth.revokeAllTokensForEmail(email)
+    }
+    // A NameID that is not an email names no account here: nothing to end, and
+    // the IdP still gets its answer so its own logout completes.
+    const relayState = query['RelayState'] ?? body['RelayState'] ?? ''
+    const redirect = await client.getLogoutResponseUrlAsync(profile, relayState, {}, true)
+    return { kind: 'request', redirect, userId }
+  }
+
   /** SP metadata XML (hand this to the IdP admin to register the SP). */
   metadata(name: string): string {
     return this.lookup(name).client.generateServiceProviderMetadata(null, null)
@@ -826,6 +952,12 @@ export interface SamlRoutesOptions {
    * route. `false` removes it.
    */
   rateLimit?: { limit: number; windowMs: number } | false
+  /**
+   * Where the browser lands once single logout is over: after the IdP's
+   * LogoutResponse to this app's request (`POST /auth/saml/:provider/logout`).
+   * A path or an absolute URL. Without it that leg answers 204.
+   */
+  logoutRedirect?: string
 }
 
 /** SAML caps RelayState at 80 bytes; allow headroom for IdP-initiated targets. */
@@ -851,6 +983,13 @@ const readCookie = (header: unknown, name: string): string | undefined => {
  *  - `GET  /auth/saml/:provider/login`    → 302 to the IdP.
  *  - `POST /auth/saml/:provider/acs`      → validate the assertion and log in.
  *  - `GET  /auth/saml/:provider/metadata` → SP metadata XML.
+ *
+ * With single logout on a provider (`logoutUrl`):
+ *  - `POST /auth/saml/:provider/logout` → signed-in: ends every session of the
+ *    account here, then 302 to the IdP with a LogoutRequest.
+ *  - `GET|POST /auth/saml/:provider/slo` → the IdP's LogoutRequest (ends every
+ *    session of the account it names, 302 back with the LogoutResponse) or its
+ *    LogoutResponse to ours (302 to `logoutRedirect`, or 204).
  */
 export function samlRoutes(options: SamlRoutesOptions = {}): BasaltRoute[] {
   const saml = () => (ctx().container as Container).get(SAML_SERVICES).current()
@@ -918,5 +1057,52 @@ export function samlRoutes(options: SamlRoutesOptions = {}): BasaltRoute[] {
         return reply.code(200).header('content-type', 'application/xml').send((await saml()).metadata(params.provider))
       },
     }),
+    route({
+      method: 'POST',
+      url: '/auth/saml/:provider/logout',
+      meta: { auth: true, ...limit },
+      params: z.object({ provider: z.string() }),
+      async handler({ params, reply }) {
+        const service = await saml()
+        if (!service.hasSingleLogout(params.provider)) throw new SamlSingleLogoutUnavailableError(params.provider)
+        const user = ctx().user as { id: string; email?: unknown } | undefined
+        if (!user || typeof user.email !== 'string') throw new SamlResponseInvalidError('the signed-in account has no email')
+        const auth = (ctx().container as Container).get(AUTH)
+        const url = await service.logoutUrl(params.provider, user.email)
+        // Local first: whatever the IdP does next, this app has signed the person out.
+        await auth.revokeAllTokens(user.id)
+        const expired = auth.expiredSessionCookieHeader()
+        if (expired) reply.header('set-cookie', expired)
+        return reply.code(302).header('location', url).send()
+      },
+    }),
+    ...(['GET', 'POST'] as const).map((method) =>
+      route({
+        method,
+        url: '/auth/saml/:provider/slo',
+        meta: { ...limit },
+        params: z.object({ provider: z.string() }),
+        ...(method === 'GET'
+          ? { query: z.record(z.string(), z.string()) }
+          : { body: z.record(z.string(), z.string()) }),
+        async handler({ params, query, body, request, reply }) {
+          const service = await saml()
+          const raw = String(request.url)
+          const at = raw.indexOf('?')
+          const outcome = await service.singleLogout(params.provider, {
+            ...(method === 'GET'
+              ? { query: query as Record<string, string>, originalQuery: at === -1 ? '' : raw.slice(at + 1) }
+              : { body: body as Record<string, string> }),
+          })
+          if (outcome.kind === 'request') {
+            const expired = (ctx().container as Container).get(AUTH).expiredSessionCookieHeader()
+            if (expired) reply.header('set-cookie', expired)
+            return reply.code(302).header('location', outcome.redirect).send()
+          }
+          if (options.logoutRedirect) return reply.code(302).header('location', options.logoutRedirect).send()
+          return reply.code(204).send()
+        },
+      }),
+    ),
   ]
 }

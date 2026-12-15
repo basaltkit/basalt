@@ -1262,6 +1262,19 @@ export class Auth {
   }
 
   /**
+   * {@link revokeAllTokens} for the account with this email — what an identity
+   * provider's single logout asks for, since it names the person, not the
+   * local id. Returns the user id, or `undefined` when no account matches
+   * (nothing to end).
+   */
+  async revokeAllTokensForEmail(email: string): Promise<string | undefined> {
+    const user = await this.users.findByEmail(email)
+    if (!user) return undefined
+    await this.revokeAllTokens(user.id)
+    return user.id
+  }
+
+  /**
    * Creates a server-side session. With `amr` (from {@link login}), the
    * returned id — the value to put in the cookie — also carries those
    * authentication methods, HMAC-signed with the auth secret so a client cannot

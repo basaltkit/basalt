@@ -29,6 +29,47 @@ export interface ResourceConfig {
    * ```
    */
   fields?: Record<string, FieldConfig>
+  /**
+   * Master-detail: the collections that belong to one record of this
+   * resource, keyed by name — a team's members, a note's shares.
+   *
+   * ```ts
+   * const members = defineResource({ name: 'members', schema: MemberSchema, createSchema: CreateMemberSchema })
+   * const teams = defineResource({
+   *   name: 'teams', schema: TeamSchema,
+   *   relations: { members: { resource: members, foreignKey: 'teamId', label: 'Membros' } },
+   * })
+   * ```
+   *
+   * Render one with `RelatedList` (`@basaltkit/admin-react` /
+   * `@basaltkit/admin-shadcn`), or drive your own UI with
+   * {@link Resource.relation} and `scopedDataSource`.
+   */
+  relations?: Record<string, RelationConfig>
+}
+
+export interface RelationConfig {
+  /** The child resource. */
+  resource: Resource
+  /** The child's field that holds the parent's id (`teamId`). */
+  foreignKey: string
+  /** Heading of the detail. Default: the child resource's label. */
+  label?: string
+}
+
+/** A resolved relation: the config plus its name and label. */
+export interface Relation {
+  name: string
+  label: string
+  resource: Resource
+  foreignKey: string
+}
+
+export class UnknownRelationError extends Error {
+  constructor(resource: string, relation: string) {
+    super(`Resource "${resource}" has no relation "${relation}".`)
+    this.name = 'UnknownRelationError'
+  }
 }
 
 export type FormMode = 'create' | 'update'
@@ -86,6 +127,31 @@ export class Resource {
       if (!(key in errors)) errors[key] = issue.message
     }
     return { success: false, errors }
+  }
+
+  /** Every master-detail relation, in declaration order. */
+  relations(): Relation[] {
+    return Object.keys(this.config.relations ?? {}).map((name) => this.relation(name))
+  }
+
+  /** One relation by name; {@link UnknownRelationError} when there is none. */
+  relation(name: string): Relation {
+    const config = this.config.relations?.[name]
+    if (!config) throw new UnknownRelationError(this.name, name)
+    return { name, label: config.label ?? config.resource.label, resource: config.resource, foreignKey: config.foreignKey }
+  }
+
+  /**
+   * The child rows' scope for one parent record: `{ [foreignKey]: parent id }`.
+   * Throws when the parent has no id (an unsaved record has no detail yet).
+   */
+  relationScope(name: string, parent: Record<string, unknown>): Record<string, string | number> {
+    const relation = this.relation(name)
+    const id = parent[this.idField]
+    if (typeof id !== 'string' && typeof id !== 'number') {
+      throw new TypeError(`relationScope("${name}"): the parent record has no ${this.idField}`)
+    }
+    return { [relation.foreignKey]: id }
   }
 
   private schemaFor(mode: FormMode): z.ZodObject<z.ZodRawShape> | undefined {

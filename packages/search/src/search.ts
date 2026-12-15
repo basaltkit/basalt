@@ -234,6 +234,20 @@ export interface SearchServiceOptions {
    * `maxScan` may only lower it). Default {@link DEFAULT_MAX_SCAN}.
    */
   maxScan?: number
+  /**
+   * When the driver's `register` runs for the declared `indexes`:
+   *
+   * - `'boot'` (default) — once, at boot, outside any tenant (`searchPlugin`
+   *   does it). Right for a driver whose index is shared by every tenant
+   *   (Meilisearch, one Postgres table with a `tenant_id` column).
+   * - `'per-tenant'` — the first time each tenant (each context tenant, and
+   *   the no-tenant scope) uses search in this process, inside that tenant's
+   *   context: for a driver whose index lives in the tenant's own schema or
+   *   database (`search-postgres` over a schema-per-tenant client). A failure
+   *   is retried on the next call. `registerIndexes()` does it on demand (a
+   *   provisioning hook).
+   */
+  registerIndexes?: 'boot' | 'per-tenant'
 }
 
 /**
@@ -267,6 +281,9 @@ export class Search {
   private readonly maxLimit: number
   private readonly maxOffset: number
   private readonly maxScan: number
+  private readonly perTenantRegistration: boolean
+  /** Per tenant key (`''` without one): the registration this process did, or is doing. */
+  private readonly registered = new Map<string, Promise<void>>()
 
   constructor(
     options: SearchServiceOptions = {},
@@ -284,24 +301,60 @@ export class Search {
     this.maxLimit = positiveInteger('maxLimit', options.maxLimit, DEFAULT_MAX_LIMIT)
     this.maxOffset = positiveInteger('maxOffset', options.maxOffset, DEFAULT_MAX_OFFSET)
     this.maxScan = positiveInteger('maxScan', options.maxScan, DEFAULT_MAX_SCAN)
+    const mode = options.registerIndexes ?? 'boot'
+    if (mode !== 'boot' && mode !== 'per-tenant') throw new TypeError(`Search: registerIndexes must be 'boot' or 'per-tenant', got ${String(mode)}`)
+    this.perTenantRegistration = mode === 'per-tenant'
   }
 
-  index(indexName: string, document: SearchInput): Promise<void> {
-    return this.driver.index(indexName, this.resolveDocument(document))
+  /**
+   * Registers every declared index with the driver, in the current context —
+   * inside `tenancy.run(id, …)` that is the tenant's own schema or database.
+   * Idempotent on the bundled drivers. With `registerIndexes: 'per-tenant'`
+   * the service also does it on a tenant's first use.
+   */
+  async registerIndexes(): Promise<void> {
+    if (!this.driver.register) return
+    for (const index of this.definitions.values()) await this.driver.register(index)
   }
 
-  bulk(indexName: string, documents: SearchInput[]): Promise<void> {
-    return this.driver.bulk(indexName, documents.map((document) => this.resolveDocument(document)))
+  /** `'per-tenant'`: the current tenant's indexes are registered before its first operation. */
+  private async ready(): Promise<void> {
+    if (!this.perTenantRegistration || !this.driver.register) return
+    const tenant = (tryCtx() as { tenant?: { id?: unknown } } | undefined)?.tenant?.id
+    const key = typeof tenant === 'string' ? tenant : ''
+    let pending = this.registered.get(key)
+    if (!pending) {
+      pending = this.registerIndexes()
+      this.registered.set(key, pending)
+      // A backend that was down is tried again on the next call.
+      pending.catch(() => this.registered.delete(key))
+    }
+    await pending
+  }
+
+  async index(indexName: string, document: SearchInput): Promise<void> {
+    const resolved = this.resolveDocument(document)
+    await this.ready()
+    return this.driver.index(indexName, resolved)
+  }
+
+  async bulk(indexName: string, documents: SearchInput[]): Promise<void> {
+    const resolved = documents.map((document) => this.resolveDocument(document))
+    await this.ready()
+    return this.driver.bulk(indexName, resolved)
   }
 
   async remove(indexName: string, id: string, tenantId?: string): Promise<void> {
-    return this.driver.remove(indexName, this.tenant(tenantId), id)
+    const tenant = this.tenant(tenantId)
+    await this.ready()
+    return this.driver.remove(indexName, tenant, id)
   }
 
   async search(indexName: string, q: string, options: SearchOptions = {}): Promise<SearchResult> {
     const tenantId = this.tenant(options.tenantId)
     this.validatePagination(options)
     this.validateFilters(indexName, options.filters)
+    await this.ready()
     const base = {
       tenantId,
       q,
@@ -385,6 +438,7 @@ export class Search {
     if (scope !== ALL_TENANTS && !this.driver.clearTenant) {
       throw new SearchDriverCapabilityError('clearTenant', `reindex("${indexName}") for one tenant`)
     }
+    await this.ready()
 
     const declared = this.rules.filter((rule) => rule.index === indexName)
     if (declared.length === 0) {

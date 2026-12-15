@@ -23,3 +23,4 @@ export {
   type SqliteMigrationResult,
 } from './generate.js'
 export { generatorCommands } from './commands.js'
+export { addField, parseFieldSpec, FieldSpecError, FIELD_TYPES, type FieldSpec, type FieldType, type AddFieldResult } from './field.js'

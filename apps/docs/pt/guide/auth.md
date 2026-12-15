@@ -1187,6 +1187,18 @@ domínio é rejeitada. Com mais de um provider isto é **obrigatório** no arran
 controlas totalmente. O pacote recusa também arrancar com `@node-saml/node-saml`
 < 5.1.0 (CVEs de bypass de assinatura).
 
+**Logout único (SLO).** Um provider com `logoutUrl` (o URL de SLO do IdP),
+`logoutCallbackUrl` (o `…/auth/saml/:provider/slo` desta app) e `privateKey`
+(para assinar as mensagens de logout desta app) ganha mais duas rotas:
+- `POST /auth/saml/:provider/logout` termina aqui todas as sessões da conta autenticada e manda o browser ao IdP com um LogoutRequest assinado.
+- `GET|POST /auth/saml/:provider/slo` recebe as mensagens do IdP:
+  - um **LogoutRequest** (alguém saiu no IdP ou noutra app) termina todas as sessões e refresh tokens da conta que nomeia, e devolve o browser com o LogoutResponse;
+  - o **LogoutResponse** do IdP ao nosso pedido vai para `samlRoutes({ logoutRedirect })`, ou responde 204.
+
+Todas as mensagens de logout têm de vir assinadas. No binding Redirect, o
+node-saml sozinho aceita uma mensagem sem assinatura; este pacote recusa-a. A
+verificação `allowedEmailDomains` aplica-se como no login.
+
 ```ts
 samlPlugin({
   providers: [

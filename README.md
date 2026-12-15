@@ -164,6 +164,7 @@ the `saas` keyword on npm.
 | `@basaltkit/i18n` | Internationalization — context-resolved locale, typed catalogs with plurals, Intl formatting, zero deps |
 | `@basaltkit/exports` | Data exports — typed definitions → CSV/TSV/JSON/NDJSON, pluggable formatters, async via queue |
 | `@basaltkit/exports-xlsx` | XLSX formatter for `@basaltkit/exports` — a valid .xlsx with a built-in ZIP writer, zero deps |
+| `@basaltkit/text-extract` | Plain text from PDF/DOCX/ODT/RTF/text for search — PDF via optional `unpdf` in a worker with time/memory ceilings, ZIP-bomb-safe DOCX/ODT |
 | `@basaltkit/audit-viewer` | Read-only audit-trail browser — tenant-scoped filters, pagination, stats, self-contained HTML page |
 | `@basaltkit/api-keys-ui` | Self-contained page to create/list/revoke `@basaltkit/auth` API keys — zero deps, no build |
 | `@basaltkit/teams-ui` | Self-contained page to manage `@basaltkit/teams` — invitations & members, zero deps, no build |

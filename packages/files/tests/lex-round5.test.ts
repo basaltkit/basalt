@@ -84,3 +84,26 @@ describe('the default mode returns the record with its verdict', () => {
     await app.shutdown()
   })
 })
+
+describe("requireScan: { since: 'scanner' } — no date for the app to keep", () => {
+  it('serves files stored before there was a scanner; gates every upload made with one', async () => {
+    const disk = fakeDisk().disk
+    const store = new MemoryFileStore()
+    const before = new Files({ disk, store })
+    const old = await before.upload(Buffer.from('old'), { name: 'a.txt', contentType: 'text/plain' })
+
+    const failing: FileScanner = { scan: async () => { throw new Error('clamd down') } }
+    const after = new Files({ disk, store, scanner: failing, requireScan: { since: 'scanner' } })
+    expect((await after.download(old.id)).content.toString()).toBe('old')
+    const fresh = await after.upload(Buffer.from('new'), { name: 'b.txt', contentType: 'text/plain' })
+    expect(fresh.metadata?.['scan']).toEqual({ pending: true })
+    await expect(after.download(fresh.id)).rejects.toMatchObject({ status: 423 })
+    // A later scan of an old file that finds it infected stops it being served.
+    await after.markScanned(old.id, { clean: false, detail: 'Eicar' })
+    await expect(after.download(old.id)).rejects.toMatchObject({ status: 403 })
+  })
+
+  it('needs a scanner', () => {
+    expect(() => new Files({ disk: fakeDisk().disk, requireScan: { since: 'scanner' } })).toThrow(/needs a scanner/)
+  })
+})

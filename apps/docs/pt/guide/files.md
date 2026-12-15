@@ -439,6 +439,12 @@ os ficheiros já guardados. `requireScan: { since: new Date('2026-12-15') }` só
 trava os ficheiros carregados a partir daí; os mais antigos são servidos até uma
 análise os dar como não limpos — analisa o histórico com `scanFile()` num job.
 
+Com um `scanner` configurado, `requireScan: { since: 'scanner' }` faz o mesmo
+sem a app ter de guardar a data. Cada upload feito enquanto há scanner fica
+marcado `metadata.scan: { pending: true }` até ao veredicto, e é travado. Um
+ficheiro guardado antes de haver scanner não tem marca e é servido até uma
+análise o dar como não limpo.
+
 **Nenhum ficheiro por analisar guardado.** `scanFailure: 'delete'` remove um
 upload que o scanner não conseguiu julgar, em vez de o deixar em quarentena; o
 `file:scan-failed` diz `deleted: true` e o cliente volta a carregar.

@@ -152,6 +152,10 @@ By default `allowedTypes` trusts the client-declared `contentType` — an HTML p
 
 With `filesPlugin({ requireScan: true })`, `download()` / `downloadStream()` / `temporaryUrl()` (and `GET /files/:id/content`, `POST /files/:id/url`) throw `423 FILE_NOT_SCANNED` until `markScanned` reports the file clean, and `403 FILE_INFECTED` after a failed scan. Listing still shows every record with its scan state. The scanner reads the quarantined bytes with `files.download(id, tenantId, { bypassQuarantine: true })`.
 
+Switching the antivirus on in an app that already has files:
+- `requireScan: { since: date }` gates only files uploaded from that date.
+- `requireScan: { since: 'scanner' }` needs no date. Every upload made while a `scanner` is configured is marked `metadata.scan: { pending: true }` until its verdict, and is gated. Older files carry no mark and are served until a scan reports them not clean.
+
 ### Scanning with ClamAV (`scanner`)
 
 Pass a `FileScanner` and every upload is scanned as it lands. `clamavScanner()` talks to ClamAV's daemon (`clamd`) directly over its `zINSTREAM` protocol — no client library, no temp file:

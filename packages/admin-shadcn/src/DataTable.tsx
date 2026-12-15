@@ -7,11 +7,14 @@ export interface DataTableProps {
   rows: Record<string, unknown>[]
   onRowClick?: (row: Record<string, unknown>) => void
   emptyLabel?: string
+  /** Columns not to show — the foreign key in a detail table, where every row has the same. */
+  hiddenColumns?: string[]
 }
 
 /** shadcn-styled table rendering a resource's rows from its Zod-derived view model. */
-export function DataTable({ resource, rows, onRowClick, emptyLabel = 'No records' }: DataTableProps) {
-  const view = tableView(resource, rows)
+export function DataTable({ resource, rows, onRowClick, emptyLabel = 'No records', hiddenColumns }: DataTableProps) {
+  const full = tableView(resource, rows)
+  const view = hiddenColumns?.length ? { ...full, columns: full.columns.filter((c) => !hiddenColumns.includes(c.name)) } : full
 
   return (
     <Table>

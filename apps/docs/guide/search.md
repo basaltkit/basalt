@@ -222,6 +222,27 @@ Callers without the hook are untouched: one driver call, same behaviour.
 policy for its list form instead — see
 [Policies decide one object, not a list](/guide/authorization#policies-decide-one-object-not-a-list).
 
+## Searching inside documents
+
+To find a word inside an uploaded PDF or Word file, index its text.
+[`@basaltkit/text-extract`](/reference/packages/text-extract) reads PDF (with
+the optional `unpdf` peer, in a worker thread), DOCX, ODT, RTF and text. It
+returns the text page by page, or in chunks of about 3000 characters:
+
+```ts
+import { extractText } from '@basaltkit/text-extract'
+
+const { content } = await files.download(file.id)
+const text = await extractText({ content, contentType: file.contentType, name: file.name })
+if (text.status === 'extracted') {
+  await search.bulk('documents', text.parts.map((part) => ({ id: `${file.id}:${part.number}`, fileId: file.id, text: part.text })))
+}
+```
+
+Run it in a job, not in the upload request: a 2000-page PDF takes seconds.
+`extractText` never throws on a file it cannot read. It returns a status
+(`no_text` for a scan that needs OCR, `too_large`, `failed`…) for the UI to show.
+
 ## Rebuilding an index
 
 A rule fed by events knows only what was created after the rule existed. Add
@@ -328,6 +349,24 @@ tenant — the same isolation guarantee, no extra infrastructure.
 `table` may be schema-qualified (`table: 'app.search'`); the GIN index is named
 with the separator flattened (`app_search_tsv_idx`), because Postgres does not
 allow a schema-qualified index name. It still lands in the table's own schema.
+
+### An index in each tenant's schema: `registerIndexes: 'per-tenant'`
+
+With schema-per-tenant, the search table can live in each tenant's own schema.
+Give the driver a client that runs on the request's `db()`, and isolation comes
+from the connection instead of a `tenant_id` filter. The indexes must then be
+registered inside each tenant's context, not once at boot, where there is no
+tenant:
+
+```ts
+searchPlugin({ driver, indexes: [PARTIES, DOCUMENTS], registerIndexes: 'per-tenant' })
+```
+
+Nothing is registered at boot. A tenant's indexes are registered in its own
+context the first time it uses search in the process (`index`, `bulk`,
+`remove`, `search`, `reindex`). A failure is retried on the next call. To do it
+up front, for example when a tenant is provisioned, call
+`search.registerIndexes()` inside `tenancy.run(id, …)`.
 
 ### Under row-level security, add `searchFunction`
 

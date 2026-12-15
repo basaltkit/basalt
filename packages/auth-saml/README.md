@@ -65,6 +65,25 @@ Three routes per provider:
 | `POST /auth/saml/:provider/acs` | The IdP POSTs the signed `SAMLResponse` here; on a valid assertion **from the browser that started the login** the user is logged in. Responds with JSON tokens, or pass `samlRoutes({ successRedirect })` to bounce back to your SPA. |
 | `GET  /auth/saml/:provider/metadata` | SP metadata XML — hand it to the IdP admin to register the app. |
 
+### Single logout (SLO)
+
+Set `logoutUrl` (the IdP's SLO URL) and `logoutCallbackUrl` (this app's
+`…/auth/saml/:provider/slo`) on a provider. Set `privateKey` too, to sign this
+app's logout messages: most IdPs require it, and the IdP needs the matching
+certificate. Two more routes then answer:
+
+| Route | Purpose |
+|---|---|
+| `POST /auth/saml/:provider/logout` | Signed-in user (`meta.auth`): every session and refresh token of the account ends **here**, then a 302 to the IdP with a signed LogoutRequest. |
+| `GET\|POST /auth/saml/:provider/slo` | The IdP's **LogoutRequest** ends every session of the account it names, then a 302 back with the LogoutResponse. The IdP's **LogoutResponse** to our request goes to `samlRoutes({ logoutRedirect })`, or answers 204. |
+
+Every logout message must be signed by the IdP:
+- **Redirect binding**: a message without `Signature`/`SigAlg` is refused (node-saml on its own would accept it), and so is a `SigAlg` outside `signatureAlgorithms`.
+- **POST binding**: the XML signature is checked against `idpCert`.
+- An email outside `allowedEmailDomains` is refused.
+
+Errors: `400 AUTH_SAML_RESPONSE_INVALID`, or `404 AUTH_SAML_SLO_UNAVAILABLE` for a provider without `logoutUrl`. `Saml.logoutUrl(name, email)` and `Saml.singleLogout(name, input)` are there for custom routes.
+
 The user is matched by **email** (find-or-create, passwordless); a validated
 assertion is trusted, so `emailVerified` is set. Read the email from a specific
 attribute with `emailAttribute` on the provider — then **only** that attribute is
@@ -83,7 +102,7 @@ parse the `application/x-www-form-urlencoded` ACS POST. Register it after `authP
 
 | Option | Type | Default | Purpose |
 |---|---|---|---|
-| `providers` | `SamlProvider[]` | — (required) | IdPs: `name`, `entryPoint`, `idpCert`, `issuer`, `callbackUrl`, optional `emailAttribute`, `allowedEmailDomains` (required with several IdPs), `allowAnyEmailDomain`, `wantAuthnResponseSigned` (default `true`; `false` for IdPs such as AD FS / Entra ID that sign only the assertion), `acceptedClockSkewMs` (default 0, at most 5 min), `signatureAlgorithms` / `digestAlgorithms` (XML-DSig algorithm URIs accepted; default RSA/ECDSA-SHA256/384/512 and SHA-256/384/512), `allowSha1` (legacy opt-in: also accept SHA-1). |
+| `providers` | `SamlProvider[]` | — (required) | IdPs: `name`, `entryPoint`, `idpCert`, `issuer`, `callbackUrl`, optional `emailAttribute`, `allowedEmailDomains` (required with several IdPs), `allowAnyEmailDomain`, `wantAuthnResponseSigned` (default `true`; `false` for IdPs such as AD FS / Entra ID that sign only the assertion), `acceptedClockSkewMs` (default 0, at most 5 min), `signatureAlgorithms` / `digestAlgorithms` (XML-DSig algorithm URIs accepted; default RSA/ECDSA-SHA256/384/512 and SHA-256/384/512), `allowSha1` (legacy opt-in: also accept SHA-1), and for single logout `logoutUrl`, `logoutCallbackUrl` and `privateKey`. |
 | `bindToBrowser` | `boolean` | `true` | Login-CSRF protection: bind each SP-initiated login to the browser that started it (see *Security notes*). |
 | `validateInResponseTo` | `'never' \| 'ifPresent' \| 'always'` | `'always'` | Replay protection — bind the response to an AuthnRequest this SP issued. `'ifPresent'` opts in to IdP-initiated SSO. |
 | `cacheProvider` | `SamlCacheProvider` | node-saml's in-process cache | Where outstanding AuthnRequest ids live. **Required on multi-replica deployments.** |
