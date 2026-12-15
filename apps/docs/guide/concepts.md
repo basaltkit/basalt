@@ -322,7 +322,8 @@ is skipped. The app's mappers run first, then those packages add to the
 `HTTP_ERROR_MAPPERS` bucket. Mapping changes what the **client** receives: the
 reporter (`onError`) still gets the original error, under the mapped status.
 `prismaPlugin` adds one by default — `P2002` → 409 `DB_UNIQUE_VIOLATION`
-(with `details.fields`), `P2003` → 409, `P2025` → 404, an unreachable database
+(with `details.fields`, read back from the index name when a driver adapter
+reports only the index), `P2003` → 409, `P2025` → 404, an unreachable database
 → 503 (`prismaPlugin({ httpErrors: false })` turns it off). Validation `issues`
 keep Zod's own text: localize Zod with `z.config(z.locales.pt())`.
 

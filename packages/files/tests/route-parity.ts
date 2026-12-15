@@ -9,7 +9,7 @@ import { GUARDED_META_BUCKET, HttpError, type RequestEnricher, type RouteGuard }
 import { afterEach, describe, expect, it } from 'vitest'
 import { chunked, contentType, multipart } from '../../http/tests/multipart-fixtures.js'
 import type { ParityDriver, Send } from '../../http/tests/adapter-parity.js'
-import { DEFAULT_MAX_FILE_SIZE, Files, MemoryFileStore, fileRoutes, filesPlugin, type FileRecord } from '../src/index.js'
+import { DEFAULT_MAX_FILE_SIZE, Files, MemoryFileStore, fileRoutes, filesPlugin, type FileRecord, type FileScanner } from '../src/index.js'
 import { fakeDisk } from './fixtures.js'
 
 /** A 300 KiB PDF: past any single socket read, so a buffered path would show. */
@@ -48,7 +48,7 @@ export function fileRoutesParitySuite(adapter: string, driver: ParityDriver): vo
     let send: Send
 
     const boot = async (
-      plugin: { requireScan?: boolean } = {},
+      plugin: { requireScan?: boolean; scanner?: FileScanner } = {},
       routes: Parameters<typeof fileRoutes>[0] = { upload: { maxBytes: 2 * 1024 * 1024, maxFiles: 2 } },
       options: { streaming?: boolean } = {},
     ) => {
@@ -82,6 +82,27 @@ export function fileRoutesParitySuite(adapter: string, driver: ParityDriver): vo
     }
 
     const as = (user: string, tenant: string) => ({ 'x-user': user, 'x-tenant': tenant })
+
+    it("fileRoutes({ scan: 'reject' }): an infected upload is 422 and nothing is kept (E23)", async () => {
+      const scanner: FileScanner = { scan: async (content) => ({ clean: !content.includes('EICAR') }) }
+      await boot({ scanner }, { upload: { maxBytes: 2 * 1024 * 1024, maxFiles: 2 }, scan: 'reject' })
+      const infected = Buffer.concat([PDF.subarray(0, 64), Buffer.from('EICAR')])
+      const post = (data: Buffer) =>
+        send({
+          method: 'POST',
+          url: '/files',
+          headers: { 'content-type': contentType(), ...as('alice', 'acme') },
+          body: multipart([{ name: 'doc', filename: 'a.pdf', type: 'application/pdf', data }]),
+        })
+      const refused = await post(infected)
+      expect(refused.status).toBe(422)
+      expect((refused.json as { error: { code: string } }).error.code).toBe('FILE_INFECTED')
+      expect(await store.list('acme')).toEqual([])
+      expect(disk.driver.files.size).toBe(0)
+      const clean = await post(PDF.subarray(0, 64))
+      expect(clean.status).toBe(201)
+      expect(await store.list('acme')).toHaveLength(1)
+    })
 
     it('uploads straight into storage through POST /files', async () => {
       await boot()

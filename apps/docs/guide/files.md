@@ -405,9 +405,10 @@ await files.markScanned(id, { clean: await antivirus.check(content) }, tenantId)
 
 For ClamAV there is nothing to write: `clamavScanner()` streams the bytes to
 `clamd` over its `zINSTREAM` protocol, and `filesPlugin({ scanner })` scans
-every upload as it lands. A scanner that cannot judge (daemon down, timeout,
-file over `StreamMaxLength`) never fails the upload and never marks it clean:
-the file stays quarantined and `file:scan-failed` is emitted, for a job to retry
+every upload before `upload()` returns. The record it returns carries the
+verdict. By default, a scanner that cannot judge (daemon down, timeout, file
+over `StreamMaxLength`) never fails the upload and never marks it clean: the
+file stays quarantined and `file:scan-failed` is emitted, for a job to retry
 with `scanFile(files, scanner, id, tenantId)`.
 
 ```ts
@@ -424,6 +425,19 @@ reports them not clean — scan the backlog with `scanFile()` in a job.
 **No unscanned file kept.** `scanFailure: 'delete'` removes an upload the
 scanner could not judge instead of keeping it quarantined; `file:scan-failed`
 says `deleted: true`, and the client uploads again.
+
+**Refusing the upload instead.** With `scan: 'reject'`, the scan decides the
+upload: an infected file throws `422 FILE_INFECTED`, and a scanner that cannot
+judge throws `503 FILE_SCAN_UNAVAILABLE`. Either way nothing is kept, and no
+`file:uploaded` or `file:deleted` is emitted. Pass it per upload,
+`files.upload(content, { …, scan: 'reject' })`, or for `POST /files` with
+`fileRoutes({ scan: 'reject' })`.
+
+**Bytes the server produced.** A sealed PDF or a generated report does not
+need the antivirus, and must not be deleted when `clamd` is down. Upload it
+with `scan: 'skip'`: it is not scanned, and is recorded as clean
+(`scan.detail: 'skipped'`) so `requireScan` serves it. Never pass it for bytes
+a client sent.
 
 Signed URLs need a driver that supports them: `s3`, GCS and Azure do, the
 `local` driver throws `TemporaryUrlUnsupportedError`

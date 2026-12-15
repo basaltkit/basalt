@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { Transform, type Readable } from 'node:stream'
 import { BasaltError, runWithContext, tryCtx, type DurationInput, type HookBus } from '@basaltkit/core'
 import { StorageContentLengthInvalidError, StorageContentLengthMismatchError, type Disk } from '@basaltkit/storage'
+import { scanFile, type FileScanner } from './scan.js'
 import {
   MemoryFileStore,
   type FileMetadata,
@@ -72,6 +73,22 @@ export class FileInfectedError extends BasaltError {
   readonly status = 403
   constructor() {
     super('FILE_INFECTED', 'File failed its scan and cannot be served.')
+  }
+}
+
+/** An upload with `scan: 'reject'` was reported not clean by the scanner. Nothing was kept. */
+export class FileRejectedInfectedError extends BasaltError {
+  readonly status = 422
+  constructor() {
+    super('FILE_INFECTED', 'The file failed its scan and was not stored.')
+  }
+}
+
+/** An upload with `scan: 'reject'` could not be scanned (scanner down, timeout). Nothing was kept; retry later. */
+export class FileScanUnavailableError extends BasaltError {
+  readonly status = 503
+  constructor() {
+    super('FILE_SCAN_UNAVAILABLE', 'The file could not be scanned and was not stored. Try again later.')
   }
 }
 
@@ -203,6 +220,20 @@ export interface FilesOptions {
    * Per call: `download(id, tenant, { verify })`. Default `false`.
    */
   verifyDownloads?: boolean
+  /**
+   * Scans every upload before `upload()` returns (e.g. `clamavScanner()`), and
+   * records the verdict with `markScanned` — the record `upload()` returns
+   * carries it. What a verdict or a scanner failure does is the upload's
+   * {@link UploadInput.scan}; by default the file is kept either way (and,
+   * under `requireScan`, served only once clean).
+   */
+  scanner?: FileScanner
+  /**
+   * Default-mode uploads the `scanner` could not judge: `'keep'` (default —
+   * stored, unscanned) or `'delete'` (removed; `file:scan-failed` reports
+   * `deleted: true`).
+   */
+  scanFailure?: 'keep' | 'delete'
   now?: () => number
 }
 
@@ -226,6 +257,21 @@ export interface UploadInput {
    * one.
    */
   contentLength?: number
+  /**
+   * What the `scanner` does with this upload:
+   *
+   * - default — scanned, the verdict recorded; the upload succeeds whatever it
+   *   says (an infected file is kept, and never served under `requireScan`);
+   * - `'reject'` — scanned before `upload()` returns: not clean throws
+   *   {@link FileRejectedInfectedError} (422), a scanner failure throws
+   *   {@link FileScanUnavailableError} (503), and either way nothing is kept.
+   *   Needs a `scanner`;
+   * - `'skip'` — not scanned: for bytes the server produced itself (a sealed
+   *   PDF, a generated report). Recorded as clean with
+   *   `scan.detail: 'skipped'`, so `requireScan` serves it — never pass it
+   *   for bytes a client sent.
+   */
+  scan?: 'reject' | 'skip'
 }
 
 /**
@@ -236,6 +282,11 @@ export interface UploadInput {
  * unscoped read or write would cross tenants. Without it there is no tenant
  * dimension and nothing to cross.
  */
+function isClean(record: FileRecord): boolean {
+  const scan = record.metadata?.['scan']
+  return scan !== null && typeof scan === 'object' && !Array.isArray(scan) && scan['clean'] === true
+}
+
 export function resolveFileTenant(explicit: string | undefined, tenancyActive: boolean): string | undefined {
   // The context tenant wins: an explicit value is only honoured when it agrees
   // with it, or when there is no context tenant at all (jobs, CLI, scripts).
@@ -341,6 +392,8 @@ export class Files {
   /** Files created before this (epoch ms) are served without a clean scan. */
   private readonly requireScanSince: number | undefined
   private readonly verifyDownloads: boolean
+  private readonly scanner: FileScanner | undefined
+  private readonly scanFailure: 'keep' | 'delete'
   private readonly now: () => number
   /** Per-scope tail of the upload chain — see {@link Files.serialized}. */
   private readonly quotaQueues = new Map<string, Promise<unknown>>()
@@ -370,6 +423,8 @@ export class Files {
       throw new TypeError('Files: requireScan.since must be a valid date')
     }
     this.verifyDownloads = options.verifyDownloads === true
+    this.scanner = options.scanner
+    this.scanFailure = options.scanFailure === 'delete' ? 'delete' : 'keep'
     this.now = options.now ?? Date.now
   }
 
@@ -391,6 +446,10 @@ export class Files {
    * are buffered (at most `maxSize` of them) and written with `disk.put`.
    */
   async upload(content: UploadContent, input: UploadInput): Promise<FileRecord> {
+    if (input.scan !== undefined && input.scan !== 'reject' && input.scan !== 'skip') {
+      throw new TypeError(`Files: scan must be 'reject' or 'skip', got ${String(input.scan)}`)
+    }
+    if (input.scan === 'reject' && !this.scanner) throw new TypeError("Files: scan: 'reject' needs a scanner (filesPlugin({ scanner }))")
     const tenantId = this.tenant(input.tenantId)
     const scope = tenantId ?? SINGLE_TENANT_SCOPE
     const declared = input.contentLength
@@ -424,8 +483,7 @@ export class Files {
     }
 
     const record = quotaEnforced ? await this.serialized(scope, store) : await store()
-    await this.hooks?.emit('file:uploaded', { file: record })
-    return record
+    return this.afterWrite(record, input, tenantId)
   }
 
   /**
@@ -475,8 +533,7 @@ export class Files {
     }
 
     const record = this.maxTotalBytes !== undefined ? await this.serialized(scope, store) : await store()
-    await this.hooks?.emit('file:uploaded', { file: record })
-    return record
+    return this.afterWrite(record, input, tenantId)
   }
 
   private async writeStreamed(
@@ -796,6 +853,62 @@ export class Files {
     await this.inTenant(resolved, () => this.disk.delete(record.path))
     await this.store.delete(scope, id)
     await this.hooks?.emit('file:deleted', { tenantId: scope, id })
+  }
+
+  /**
+   * After the bytes and the record are stored: the upload's scan, then
+   * `file:uploaded` for what was kept. A rejected upload is removed without
+   * `file:uploaded` or `file:deleted` — as far as listeners know, it never was.
+   */
+  private async afterWrite(record: FileRecord, input: UploadInput, tenantId: string | undefined): Promise<FileRecord> {
+    if (input.scan === 'skip') {
+      const marked = await this.markScanned(record.id, { clean: true, detail: 'skipped' }, tenantId)
+      await this.hooks?.emit('file:uploaded', { file: marked })
+      return marked
+    }
+    const scanner = this.scanner
+    if (!scanner) {
+      await this.hooks?.emit('file:uploaded', { file: record })
+      return record
+    }
+    const discard = async () => {
+      const scope = tenantId ?? SINGLE_TENANT_SCOPE
+      await this.inTenant(tenantId, () => this.disk.delete(record.path))
+      await this.store.delete(scope, record.id)
+    }
+    if (input.scan === 'reject') {
+      let scanned: FileRecord
+      try {
+        scanned = await scanFile(this, scanner, record.id, tenantId)
+      } catch (error) {
+        await discard()
+        await this.hooks?.emit('file:scan-failed', { file: record, error, deleted: true })
+        throw new FileScanUnavailableError()
+      }
+      if (!isClean(scanned)) {
+        await discard()
+        throw new FileRejectedInfectedError()
+      }
+      await this.hooks?.emit('file:uploaded', { file: scanned })
+      return scanned
+    }
+    // Default: announced first (as before the scan moved here), then judged.
+    await this.hooks?.emit('file:uploaded', { file: record })
+    try {
+      return await scanFile(this, scanner, record.id, tenantId)
+    } catch (error) {
+      let deleted = false
+      if (this.scanFailure === 'delete') {
+        try {
+          await this.delete(record.id, tenantId)
+          deleted = true
+        } catch {
+          // Kept after all: still unscanned, still quarantined under requireScan.
+        }
+      }
+      await this.hooks?.emit('file:scan-failed', { file: record, error, ...(deleted ? { deleted } : {}) })
+      return record
+    }
   }
 
   /** Records the result of an out-of-band scan (antivirus, moderation, …). */

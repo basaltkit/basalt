@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createApp, ensureMetadata } from '@basaltkit/core'
 import { errorResponderFor } from '@basaltkit/http'
-import { prismaErrorMapper, prismaPlugin } from '../src/index.js'
+import { createPrismaErrorMapper, prismaErrorMapper, prismaPlugin, UniqueIndexes } from '../src/index.js'
 
 /** A stand-in with the shape Prisma's errors have: a class name and a code. */
 class PrismaClientKnownRequestError extends Error {
@@ -77,6 +77,75 @@ describe('prismaPlugin registers the mapper', () => {
     await app.boot()
     expect(ensureMetadata(app.container).get('http:error-mappers')).toEqual([])
     expect(errorResponderFor(app.container)(new PrismaClientKnownRequestError('x', 'P2002')).status).toBe(500)
+    await app.shutdown()
+  })
+})
+
+describe('UniqueIndexes (P2002 that names only the index)', () => {
+  // `client._runtimeDataModel` as a generated client ships it (Prisma 6/7): the
+  // table, the field names — no unique indexes, no column names.
+  const central = {
+    _runtimeDataModel: {
+      models: {
+        Client: {
+          dbName: 'clients',
+          schema: null,
+          fields: [
+            { name: 'id', kind: 'scalar', type: 'String' },
+            { name: 'clientNumber', kind: 'scalar', type: 'Int' },
+            { name: 'tenantId', kind: 'scalar', type: 'String' },
+            { name: 'tax', kind: 'scalar', type: 'String' },
+            { name: 'tax_id', kind: 'scalar', type: 'String' },
+            { name: 'office', kind: 'object', type: 'Office', relationName: 'ClientToOffice' },
+          ],
+        },
+        Office: { dbName: null, schema: null, fields: [{ name: 'code', kind: 'scalar', type: 'String' }] },
+      },
+    },
+  }
+  const tenants = {
+    _runtimeDataModel: { models: { Matter: { dbName: 'clients', schema: null, fields: [{ name: 'clientNumber', kind: 'scalar', type: 'String' }, { name: 'year', kind: 'scalar', type: 'Int' }] } } },
+  }
+  const indexes = new UniqueIndexes()
+  indexes.learn(central)
+  indexes.learn(central) // learned once
+  indexes.learn(tenants)
+  indexes.learn(null)
+  indexes.learn({})
+  const map = createPrismaErrorMapper({ uniqueIndex: indexes.lookup })
+  const byIndex = (index: string, modelName?: string) =>
+    map(new PrismaClientKnownRequestError('x', 'P2002', { ...(modelName ? { modelName } : {}), driverAdapterError: { cause: { constraint: { index } } } }))!.details
+
+  it('@unique and @@unique by the default name (table from @@map or the model)', () => {
+    expect(byIndex('clients_clientNumber_key', 'Client')).toEqual({ fields: ['clientNumber'] })
+    expect(byIndex('clients_tenantId_clientNumber_key', 'Client')).toEqual({ fields: ['tenantId', 'clientNumber'] })
+    expect(byIndex('Office_code_key', 'Office')).toEqual({ fields: ['code'] })
+    expect(byIndex('Office_code_key')).toEqual({ fields: ['code'] })
+  })
+
+  it('two models on the same table: modelName decides; without it, only a name both read the same', () => {
+    expect(byIndex('clients_clientNumber_key', 'Matter')).toEqual({ fields: ['clientNumber'] })
+    expect(byIndex('clients_clientNumber_key')).toEqual({ fields: ['clientNumber'] })
+    expect(byIndex('clients_clientNumber_year_key')).toEqual({ fields: ['clientNumber', 'year'] })
+  })
+
+  it('never guesses: two readings, a map: name, a mapped column, a cut name, a relation, the id', () => {
+    expect(byIndex('clients_tax_id_key', 'Client')).toBeUndefined() // `tax_id` or `tax` + `id`
+    expect(byIndex('clients_custom_unique', 'Client')).toBeUndefined()
+    expect(byIndex('clients_client_number_key', 'Client')).toBeUndefined()
+    expect(byIndex(`clients_${'clientNumber_'.repeat(5)}key`, 'Client')).toBeUndefined()
+    expect(byIndex('clients_office_key', 'Client')).toBeUndefined()
+    expect(byIndex('clients_pkey', 'Client')).toBeUndefined()
+    expect(byIndex('clients_clientNumber_key', 'Unknown')).toBeUndefined()
+  })
+
+  it('the plugin learns the client it hands out', async () => {
+    const app = createApp({ plugins: [prismaPlugin({ client: { ...central, $disconnect: async () => {} } })] })
+    await app.boot()
+    const { body } = errorResponderFor(app.container)(
+      new PrismaClientKnownRequestError('x', 'P2002', { modelName: 'Client', driverAdapterError: { cause: { constraint: { index: 'clients_clientNumber_key' } } } }),
+    )
+    expect(body.error.details).toEqual({ fields: ['clientNumber'] })
     await app.shutdown()
   })
 })

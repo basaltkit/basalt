@@ -422,7 +422,8 @@ await files.markScanned(id, { clean: await antivirus.check(content) }, tenantId)
 
 Para o ClamAV não há nada a escrever: o `clamavScanner()` envia os bytes ao
 `clamd` pelo protocolo `zINSTREAM`, e o `filesPlugin({ scanner })` analisa cada
-upload à chegada. Um scanner que não consegue julgar (daemon em baixo, timeout,
+upload antes de o `upload()` devolver. O registo devolvido já traz o veredicto.
+Por omissão, um scanner que não consegue julgar (daemon em baixo, timeout,
 ficheiro acima do `StreamMaxLength`) nunca faz falhar o upload nem o marca
 limpo: o ficheiro fica em quarentena e é emitido `file:scan-failed`, para um job
 tentar de novo com `scanFile(files, scanner, id, tenantId)`.
@@ -441,6 +442,19 @@ análise os dar como não limpos — analisa o histórico com `scanFile()` num j
 **Nenhum ficheiro por analisar guardado.** `scanFailure: 'delete'` remove um
 upload que o scanner não conseguiu julgar, em vez de o deixar em quarentena; o
 `file:scan-failed` diz `deleted: true` e o cliente volta a carregar.
+
+**Recusar o upload.** Com `scan: 'reject'`, é a análise que decide o upload: um
+ficheiro infectado lança `422 FILE_INFECTED` e um scanner que não consegue
+julgar lança `503 FILE_SCAN_UNAVAILABLE`. Nos dois casos não fica nada guardado,
+e não é emitido `file:uploaded` nem `file:deleted`. Passa-o por upload,
+`files.upload(content, { …, scan: 'reject' })`, ou para o `POST /files` com
+`fileRoutes({ scan: 'reject' })`.
+
+**Bytes produzidos pelo servidor.** Um PDF selado ou um relatório gerado não
+precisa do antivírus, e não pode ser apagado quando o `clamd` está em baixo.
+Carrega-o com `scan: 'skip'`: não é analisado e fica registado como limpo
+(`scan.detail: 'skipped'`), por isso o `requireScan` serve-o. Nunca o uses
+para bytes enviados por um cliente.
 
 Os URLs assinados precisam de um driver que os suporte: `s3`, GCS e Azure
 suportam, o driver `local` lança `TemporaryUrlUnsupportedError`

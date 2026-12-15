@@ -6,6 +6,8 @@ export {
   FileTypeMismatchError,
   FileNotScannedError,
   FileInfectedError,
+  FileRejectedInfectedError,
+  FileScanUnavailableError,
   StorageQuotaExceededError,
   FileNotFoundError,
   FileIntegrityError,

@@ -78,10 +78,13 @@ declare module '@basaltkit/http' {
      * key are refused (403 `AUTH_APIKEY_NOT_ALLOWED`), whatever the key's scopes.
      * Key management and MFA routes declare it.
      *
-     * `'required'` is the opposite: only an API key will do, and a request with
-     * none (or one that did not verify) is answered 401 `AUTH_APIKEY_REQUIRED`
-     * with a `WWW-Authenticate: Bearer` challenge — what machine clients such as
-     * a SCIM identity provider expect, instead of a 403 for a missing scope.
+     * `'required'` is the opposite: only an API key will do. A request with none
+     * is answered 401 `AUTH_APIKEY_REQUIRED` with a `WWW-Authenticate: Bearer`
+     * challenge — what machine clients such as a SCIM identity provider expect,
+     * instead of a 403 for a missing scope. One whose key did not verify
+     * (unknown, revoked, expired) is answered 401 `AUTH_APIKEY_INVALID` with
+     * `error="invalid_token"`, on this route only — `rejectInvalid` does the
+     * same for every route.
      */
     apiKey?: boolean | 'required'
   }
@@ -108,9 +111,10 @@ export class ApiKeyAmbiguousError extends BasaltError {
 }
 
 /**
- * A presented API key is unknown, revoked, expired or malformed. Thrown only
- * with `apiKeysPlugin({ rejectInvalid: true })`; by default such a request
- * continues as anonymous.
+ * A presented API key is unknown, revoked, expired or malformed. Thrown on a
+ * route with `meta.apiKey: 'required'`, and on every route with
+ * `apiKeysPlugin({ rejectInvalid: true })`; elsewhere such a request continues
+ * as anonymous.
  */
 export class ApiKeyInvalidError extends BasaltError {
   readonly status = 401
@@ -187,6 +191,9 @@ export interface ApiKeysPluginOptions extends ApiKeysOptions {
   rejectInvalid?: boolean
 }
 
+/** Requests that presented an API key that did not verify (and went on as anonymous). */
+const presentedInvalid = new WeakSet<object>()
+
 const tenantOf = (context: RequestContext): string | undefined =>
   (context as { tenant?: { id?: unknown } }).tenant?.id as string | undefined
 
@@ -257,6 +264,8 @@ export function apiKeysPlugin(options: ApiKeysPluginOptions = {}) {
             reply?.header('WWW-Authenticate', INVALID_TOKEN_CHALLENGE)
             throw new ApiKeyInvalidError()
           }
+          // A route that takes only a key says so precisely (the guard).
+          presentedInvalid.add(context)
           return
         }
 
@@ -282,6 +291,10 @@ export function apiKeysPlugin(options: ApiKeysPluginOptions = {}) {
         const key = context.apiKey
         const meta = route.meta as Record<string, unknown> | undefined
         if (!key && meta?.['apiKey'] === 'required') {
+          if (presentedInvalid.has(context)) {
+            reply?.header('WWW-Authenticate', INVALID_TOKEN_CHALLENGE)
+            throw new ApiKeyInvalidError()
+          }
           reply?.header('WWW-Authenticate', 'Bearer')
           throw new ApiKeyRequiredError()
         }
