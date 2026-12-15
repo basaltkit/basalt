@@ -210,8 +210,13 @@ export interface FilesOptions {
    * or epoch ms): files stored before the antivirus was switched on are served
    * unscanned — unless a later scan reported them not clean — while a job
    * scans the backlog with `scanFile()`.
+   *
+   * `{ since: 'scanner' }` needs no date: every upload made while a `scanner`
+   * is configured is marked (`metadata.scan: { pending: true }` until its
+   * verdict) and gated; a file stored before there was a scanner carries no
+   * mark and is served until a scan says otherwise.
    */
-  requireScan?: boolean | { since: Date | number }
+  requireScan?: boolean | { since: Date | number | 'scanner' }
   /**
    * Hash every download and compare it with the SHA-256 recorded at upload.
    * A mismatch throws {@link FileIntegrityError} (buffered `download`) or
@@ -391,6 +396,8 @@ export class Files {
   private readonly requireScan: boolean
   /** Files created before this (epoch ms) are served without a clean scan. */
   private readonly requireScanSince: number | undefined
+  /** `requireScan: { since: 'scanner' }`: only uploads marked by a scanner are gated. */
+  private readonly requireScanMarked: boolean
   private readonly verifyDownloads: boolean
   private readonly scanner: FileScanner | undefined
   private readonly scanFailure: 'keep' | 'delete'
@@ -418,7 +425,10 @@ export class Files {
     this.checkQuota = options.checkQuota
     const rs = options.requireScan
     this.requireScan = rs === true || (typeof rs === 'object' && rs !== null)
-    this.requireScanSince = typeof rs === 'object' && rs !== null ? (rs.since instanceof Date ? rs.since.getTime() : rs.since) : undefined
+    this.requireScanMarked = typeof rs === 'object' && rs !== null && rs.since === 'scanner'
+    if (this.requireScanMarked && !options.scanner) throw new TypeError("Files: requireScan: { since: 'scanner' } needs a scanner")
+    this.requireScanSince =
+      typeof rs === 'object' && rs !== null && rs.since !== 'scanner' ? (rs.since instanceof Date ? rs.since.getTime() : rs.since) : undefined
     if (this.requireScanSince !== undefined && !Number.isFinite(this.requireScanSince)) {
       throw new TypeError('Files: requireScan.since must be a valid date')
     }
@@ -450,6 +460,8 @@ export class Files {
       throw new TypeError(`Files: scan must be 'reject' or 'skip', got ${String(input.scan)}`)
     }
     if (input.scan === 'reject' && !this.scanner) throw new TypeError("Files: scan: 'reject' needs a scanner (filesPlugin({ scanner }))")
+    // Marked as awaiting its verdict: what `requireScan: { since: 'scanner' }` gates on.
+    if (this.scanner && input.scan !== 'skip') input = { ...input, metadata: { ...(input.metadata ?? {}), scan: { pending: true } } }
     const tenantId = this.tenant(input.tenantId)
     const scope = tenantId ?? SINGLE_TENANT_SCOPE
     const declared = input.contentLength
@@ -933,6 +945,8 @@ export class Files {
     if (clean === false) throw new FileInfectedError()
     // Stored before the gate existed: served until a scan says otherwise.
     if (this.requireScanSince !== undefined && record.createdAt < this.requireScanSince) return
+    // Stored before there was a scanner: no mark, served until a scan says otherwise.
+    if (this.requireScanMarked && (scan === null || typeof scan !== 'object' || Array.isArray(scan))) return
     // Fail closed: a timestamp without a clean verdict is not a clean scan.
     if (record.scannedAt === undefined || record.scannedAt === null || clean !== true) throw new FileNotScannedError()
   }

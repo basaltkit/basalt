@@ -56,6 +56,13 @@ export interface SearchPluginOptions {
    */
   failOnRegisterError?: boolean
   /**
+   * When the driver registers the `indexes`: `'boot'` (default — once, at
+   * boot, outside any tenant) or `'per-tenant'` (on each tenant's first use,
+   * inside its context — for an index that lives in the tenant's own schema or
+   * database). See `SearchServiceOptions.registerIndexes`.
+   */
+  registerIndexes?: 'boot' | 'per-tenant'
+  /**
    * Largest `limit` one search may ask for; above it `search()` throws
    * `SearchPaginationError` (400). Default 1000.
    */
@@ -94,6 +101,7 @@ export function searchPlugin(options: SearchPluginOptions = {}) {
               ...(options.maxLimit !== undefined ? { maxLimit: options.maxLimit } : {}),
               ...(options.maxOffset !== undefined ? { maxOffset: options.maxOffset } : {}),
               ...(options.maxScan !== undefined ? { maxScan: options.maxScan } : {}),
+              ...(options.registerIndexes !== undefined ? { registerIndexes: options.registerIndexes } : {}),
             },
             () => metadata.get('tenancy:active').length > 0,
           ),
@@ -102,7 +110,9 @@ export function searchPlugin(options: SearchPluginOptions = {}) {
     async boot({ container, hooks }) {
       const search = container.get(SEARCH)
 
-      if (driver.register) {
+      // 'per-tenant': nothing to register outside a tenant — each tenant's
+      // indexes are registered in its own context on first use.
+      if (driver.register && options.registerIndexes !== 'per-tenant') {
         for (const index of options.indexes ?? []) {
           try {
             await driver.register(index)
