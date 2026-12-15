@@ -1,5 +1,5 @@
 import type { LocaleSpec } from './formatters.js'
-import { DelimitedParseError, parseDelimited, type DelimitedInput, type ParseDelimitedOptions } from './parse.js'
+import { DelimitedParseError, parseDelimited, type DelimitedInput, type DelimitedRecord, type ParseDelimitedOptions } from './parse.js'
 
 /** Built-in cell parsers. A function parser receives the trimmed, non-empty text and returns the value (or throws). */
 export type ImportParser = 'text' | 'integer' | 'decimal' | 'date' | ((value: string) => unknown)
@@ -64,6 +64,9 @@ export type ImportIssueCode =
   | 'AMBIGUOUS_DECIMAL'
   | 'INVALID_DATE'
   | 'INVALID_VALUE'
+  // applyImport — the row is not written
+  | 'DUPLICATE_KEY'
+  | 'APPLY_FAILED'
 
 /** A problem tied to a physical line of the file and, when it applies, a column key (or the raw header). */
 export interface ImportIssue {
@@ -218,13 +221,59 @@ function parseCell(text: string, parser: ImportParser, locale: LocaleSpec): unkn
 }
 
 /**
+ * A record of an already-parsed sheet (e.g. `readXlsx` from
+ * `@basaltkit/exports-xlsx`). `typed[i]` marks a cell whose text is canonical —
+ * a number written as `String(n)`, a date as ISO `yyyy-mm-dd` — so it is read
+ * with `.` decimals and ISO dates whatever the definition's locale (a
+ * spreadsheet stores numbers, not their display).
+ */
+export interface ImportRecord extends DelimitedRecord {
+  typed?: readonly boolean[]
+}
+
+/** Input that is already split into records instead of delimited text. */
+export interface ImportRecordSource {
+  records: AsyncIterable<ImportRecord> | Iterable<ImportRecord>
+}
+
+export type ImportInput = DelimitedInput | ImportRecordSource
+
+export interface ReadImportOptions<T> {
+  /**
+   * The user's column mapping, from a mapping screen: file header → column key,
+   * or `null` to ignore that header. Headers it does not list fall back to the
+   * definition's synonyms. Matched like synonyms (case, accents, whitespace).
+   * A key the definition does not have throws `TypeError`.
+   */
+  mapping?: Readonly<Record<string, (keyof T & string) | null>>
+}
+
+const isRecordSource = (input: ImportInput): input is ImportRecordSource =>
+  typeof input === 'object' && input !== null && !(input instanceof Uint8Array) && 'records' in input
+
+async function* limitRecords(source: ImportRecordSource, max: number): AsyncGenerator<ImportRecord> {
+  let count = 0
+  for await (const record of source.records) {
+    count += 1
+    if (count > max) throw new DelimitedParseError('TOO_MANY_ROWS', record.line, `more than ${max - 1} rows`)
+    yield record
+  }
+}
+
+const CANONICAL: LocaleSpec = { decimal: '.', date: 'iso' }
+
+/**
  * Reads a delimited file against an import definition. It never throws on bad
  * data: file-level problems (a malformed file, a missing or duplicate column,
  * too many rows) come back as errors with no rows at all, and each bad row is
  * left out with one error per bad cell — `{ line, column, code, message }`,
  * ready for a preview screen. Cells are trimmed; an empty optional cell is `null`.
  */
-export async function readImport<T>(definition: ImportDefinition<T>, input: DelimitedInput): Promise<ImportResult<T>> {
+export async function readImport<T>(
+  definition: ImportDefinition<T>,
+  input: ImportInput,
+  options: ReadImportOptions<T> = {},
+): Promise<ImportResult<T>> {
   // A definition built without defineImport gets the same up-front checks (a
   // header claimed by two columns would otherwise map silently to the last one).
   defineImport(definition)
@@ -236,20 +285,22 @@ export async function readImport<T>(definition: ImportDefinition<T>, input: Deli
   const warnings: ImportIssue[] = []
   const fileError = (issue: ImportIssue): ImportResult<T> => ({ rows: [], errors: [issue], warnings })
 
-  const options: ParseDelimitedOptions ={ maxRows: maxRows + 1 }
-  if (definition.delimiter !== undefined) options.delimiter = definition.delimiter
-  if (definition.bom !== undefined) options.bom = definition.bom
-  if (definition.maxFieldLength !== undefined) options.maxFieldLength = definition.maxFieldLength
+  const parseOptions: ParseDelimitedOptions = { maxRows: maxRows + 1 }
+  if (definition.delimiter !== undefined) parseOptions.delimiter = definition.delimiter
+  if (definition.bom !== undefined) parseOptions.bom = definition.bom
+  if (definition.maxFieldLength !== undefined) parseOptions.maxFieldLength = definition.maxFieldLength
 
-  const byHeader = new Map<string, ImportColumn<T>>()
-  for (const column of definition.columns) for (const header of column.headers) byHeader.set(fold(header), column)
+  const byHeader = headerIndex(definition, options.mapping)
 
   let mapping: (ImportColumn<T> | undefined)[] | undefined
   let headerCount = 0
   let capped = false
 
   try {
-    for await (const record of parseDelimited(input, options)) {
+    const records: AsyncIterable<ImportRecord> = isRecordSource(input)
+      ? limitRecords(input, maxRows + 1)
+      : parseDelimited(input, parseOptions)
+    for await (const record of records) {
       if (!mapping) {
         // the header row
         headerCount = record.cells.length
@@ -258,7 +309,8 @@ export async function readImport<T>(definition: ImportDefinition<T>, input: Deli
         const fileErrors: ImportIssue[] = []
         for (const raw of record.cells) {
           const column = byHeader.get(fold(raw))
-          mapping.push(column)
+          mapping.push(column ?? undefined)
+          if (column === null) continue // the user chose to ignore it
           if (!column) {
             const issue: ImportIssue = { line: record.line, column: raw, code: 'UNKNOWN_COLUMN', message: `Unknown column "${raw}".` }
             if (definition.unknownColumns === 'error') fileErrors.push(issue)
@@ -311,7 +363,7 @@ export async function readImport<T>(definition: ImportDefinition<T>, input: Deli
             return
           }
           try {
-            value[column.key] = parseCell(text, column.parse ?? 'text', locale)
+            value[column.key] = parseCell(text, column.parse ?? 'text', record.typed?.[i] ? CANONICAL : locale)
           } catch (error) {
             if (!(error instanceof CellError)) throw error
             rowErrors.push({ line: record.line, column: column.key, code: error.code, message: error.message })
@@ -336,4 +388,187 @@ export async function readImport<T>(definition: ImportDefinition<T>, input: Deli
 
   if (!mapping) return fileError({ line: 1, code: 'EMPTY_FILE', message: 'The file is empty (no header row).' })
   return { rows, errors, warnings }
+}
+
+/** Header (folded) → column, or `null` for a header the user chose to ignore. */
+function headerIndex<T>(
+  definition: ImportDefinition<T>,
+  mapping: Readonly<Record<string, string | null>> | undefined,
+): Map<string, ImportColumn<T> | null> {
+  const byHeader = new Map<string, ImportColumn<T> | null>()
+  for (const column of definition.columns) for (const header of column.headers) byHeader.set(fold(header), column)
+  if (mapping === undefined) return byHeader
+  if (mapping === null || typeof mapping !== 'object') throw new TypeError(`Import "${definition.name}": mapping must be an object`)
+  const byKey = new Map(definition.columns.map((column) => [column.key as string, column]))
+  for (const [header, key] of Object.entries(mapping)) {
+    if (key === null) {
+      byHeader.set(fold(header), null)
+      continue
+    }
+    const column = typeof key === 'string' ? byKey.get(key) : undefined
+    if (!column) throw new TypeError(`Import "${definition.name}": mapping sends "${header}" to unknown column "${String(key)}"`)
+    byHeader.set(fold(header), column)
+  }
+  return byHeader
+}
+
+export interface InspectedImport {
+  /** Every header of the file, in order, with the column the definition would map it to (`null`: none). */
+  headers: { header: string; suggested: string | null }[]
+  /** Required columns no header maps to — what the mapping screen must ask for. */
+  missing: string[]
+  /** The first data rows, raw, for a preview. */
+  sample: string[][]
+  /** A file-level problem (malformed or empty file); `headers` is then empty. */
+  error?: ImportIssue
+}
+
+/**
+ * Reads only the header and a few rows, for a column-mapping screen: what each
+ * file header would map to, which required columns are still unmapped, and a
+ * raw preview. Pass the user's choices back as `readImport(def, input, { mapping })`.
+ */
+export async function inspectImport<T>(
+  definition: ImportDefinition<T>,
+  input: ImportInput,
+  options: { sampleRows?: number; mapping?: ReadImportOptions<T>['mapping'] } = {},
+): Promise<InspectedImport> {
+  defineImport(definition)
+  const sampleRows = options.sampleRows ?? 5
+  const byHeader = headerIndex(definition, options.mapping)
+  const parseOptions: ParseDelimitedOptions = { maxRows: sampleRows + 1 }
+  if (definition.delimiter !== undefined) parseOptions.delimiter = definition.delimiter
+  if (definition.bom !== undefined) parseOptions.bom = definition.bom
+  if (definition.maxFieldLength !== undefined) parseOptions.maxFieldLength = definition.maxFieldLength
+  const headers: InspectedImport['headers'] = []
+  const sample: string[][] = []
+  try {
+    const records: AsyncIterable<ImportRecord> = isRecordSource(input) ? limitRecords(input, Number.MAX_SAFE_INTEGER) : parseDelimited(input, parseOptions)
+    for await (const record of records) {
+      if (headers.length === 0 && sample.length === 0) {
+        for (const header of record.cells) headers.push({ header, suggested: byHeader.get(fold(header))?.key ?? null })
+        if (headers.length === 0) break
+        continue
+      }
+      sample.push(record.cells)
+      if (sample.length >= sampleRows) break
+    }
+  } catch (error) {
+    if (!(error instanceof DelimitedParseError)) throw error
+    // maxRows is our own cap here: reaching it only means the sample is full.
+    if (error.reason !== 'TOO_MANY_ROWS') {
+      return { headers: [], missing: [], sample: [], error: { line: error.line, code: error.reason, message: error.message } }
+    }
+  }
+  if (headers.length === 0) {
+    return { headers: [], missing: [], sample: [], error: { line: 1, code: 'EMPTY_FILE', message: 'The file is empty (no header row).' } }
+  }
+  const mapped = new Set(headers.map((h) => h.suggested))
+  const missing = definition.columns.filter((c) => c.required && !mapped.has(c.key)).map((c) => c.key as string)
+  return { headers, missing, sample }
+}
+
+export type ApplyOutcome = 'created' | 'updated' | 'unchanged'
+
+export interface ApplyImportOptions<T> {
+  /**
+   * The row's natural key (a client's NIF, a case number). Two rows of the file
+   * with the same key are refused (`DUPLICATE_KEY`, both lines named), and
+   * `apply` should upsert by it — so running the same file twice changes nothing.
+   */
+  key: (row: T) => string
+  /** Writes one row (upsert by `key`) and says what happened. Not called in a dry run. */
+  apply: (row: T, info: { line: number; key: string }) => Promise<ApplyOutcome | void> | ApplyOutcome | void
+  /**
+   * Which of these keys already exist — for a dry run's create/update plan.
+   * Called in batches of `batchSize`. Without it a dry run counts every row as `created`.
+   */
+  existing?: (keys: string[]) => Promise<Iterable<string>> | Iterable<string>
+  /** Validate and plan only: nothing is written. Default `false`. */
+  dryRun?: boolean
+  /** Stop at the first row `apply` rejects. Default `false`: report it and go on. */
+  stopOnError?: boolean
+  /** Keys per `existing` call. Default 500. */
+  batchSize?: number
+}
+
+export interface ApplyImportReport {
+  dryRun: boolean
+  created: number
+  updated: number
+  unchanged: number
+  /** Rows not written: duplicate keys and rows `apply` rejected (`APPLY_FAILED`, with its message). */
+  failed: ImportIssue[]
+  /** Set when `stopOnError` stopped the run: rows after this line were not attempted. */
+  stoppedAt?: number
+}
+
+/**
+ * Writes the rows of a `readImport` result — or, with `dryRun`, says what it
+ * would write. Rows are applied in file order, one at a time, through your
+ * `apply` (wrap it in your own transaction if the import must be all or
+ * nothing). Duplicate keys inside the file are refused before anything is
+ * written; a row `apply` rejects is reported with its line and the rest go on.
+ * Run it from a queue job for large files.
+ */
+export async function applyImport<T>(
+  result: Pick<ImportResult<T>, 'rows'>,
+  options: ApplyImportOptions<T>,
+): Promise<ApplyImportReport> {
+  if (typeof options?.key !== 'function' || typeof options.apply !== 'function') {
+    throw new TypeError('applyImport: key and apply must be functions')
+  }
+  const dryRun = options.dryRun ?? false
+  const report: ApplyImportReport = { dryRun, created: 0, updated: 0, unchanged: 0, failed: [] }
+  const firstLine = new Map<string, number>()
+  const keyed: { line: number; key: string; value: T }[] = []
+  for (const row of result.rows) {
+    const key = options.key(row.value)
+    if (typeof key !== 'string' || key === '') {
+      report.failed.push({ line: row.line, code: 'APPLY_FAILED', message: 'The row has no key.' })
+      continue
+    }
+    const first = firstLine.get(key)
+    if (first !== undefined) {
+      report.failed.push({ line: row.line, code: 'DUPLICATE_KEY', message: `Same key "${key}" as line ${first}.` })
+      continue
+    }
+    firstLine.set(key, row.line)
+    keyed.push({ line: row.line, key, value: row.value })
+  }
+
+  if (dryRun) {
+    const exists = new Set<string>()
+    if (options.existing) {
+      const size = options.batchSize ?? 500
+      for (let i = 0; i < keyed.length; i += size) {
+        for (const key of await options.existing(keyed.slice(i, i + size).map((r) => r.key))) exists.add(key)
+      }
+    }
+    for (const row of keyed) {
+      if (exists.has(row.key)) report.updated += 1
+      else report.created += 1
+    }
+    return report
+  }
+
+  for (const row of keyed) {
+    try {
+      const outcome = (await options.apply(row.value, { line: row.line, key: row.key })) ?? 'created'
+      if (outcome === 'updated') report.updated += 1
+      else if (outcome === 'unchanged') report.unchanged += 1
+      else report.created += 1
+    } catch (error) {
+      report.failed.push({
+        line: row.line,
+        code: 'APPLY_FAILED',
+        message: error instanceof Error ? error.message : 'The row could not be written.',
+      })
+      if (options.stopOnError) {
+        report.stoppedAt = row.line
+        break
+      }
+    }
+  }
+  return report
 }

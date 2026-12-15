@@ -300,3 +300,66 @@ quote, bom, maxRows, maxFieldLength })` é um iterador assíncrono RFC 4180 de
 (`bom: 'forbid'` recusa-o). O que o `createCsvFormatter` escreve volta a ser
 lido com o mesmo `delimiter` e `locale`: números e datas dão os mesmos valores,
 e o texto a que a protecção contra fórmulas acrescentou um `'` mantém-no.
+
+### Deixar o utilizador mapear as colunas
+
+Um ficheiro vindo de outro sistema raramente usa os teus cabeçalhos. O
+`inspectImport` lê só o cabeçalho e algumas linhas, para um ecrã de mapeamento
+mostrar a que coluna cada cabeçalho corresponderia e que colunas obrigatórias
+ainda não têm cabeçalho; as escolhas do utilizador voltam ao `readImport` como
+`mapping` (cabeçalho do ficheiro → chave da coluna, ou `null` para o ignorar).
+Os cabeçalhos que o mapeamento não refere continuam a corresponder por sinónimo.
+
+```ts
+import { inspectImport, readImport } from '@basaltkit/exports'
+
+const { headers, missing, sample } = await inspectImport(clients, file)
+// headers: [{ header: 'Contribuinte', suggested: null }, { header: 'Avença', suggested: 'fee' }, …]
+// missing: ['nif'] — pergunta ao utilizador que cabeçalho o tem
+
+const result = await readImport(clients, file, { mapping: { Contribuinte: 'nif', Notas: null } })
+```
+
+### Ficheiros Excel
+
+O `readXlsx` do `@basaltkit/exports-xlsx` transforma uma folha de um `.xlsx` em
+registos que o `readImport` e o `inspectImport` recebem tal como um CSV. Números
+e datas guardados como tal na folha são lidos de forma canónica, seja qual for o
+`locale` da importação — uma folha de cálculo guarda `1250.5`, não o que mostra,
+`1 250,50`. Sem dependências e com limites contra zip bombs.
+
+```ts
+import { readXlsx } from '@basaltkit/exports-xlsx'
+
+const sheet = readXlsx(upload, { sheet: 'Clientes' }) // ou 0; sheet.sheets lista todas
+const { rows, errors } = await readImport(clients, sheet)
+```
+
+### Simular, depois gravar — de forma idempotente
+
+O `applyImport` grava as linhas através do teu `apply` (um upsert pela chave
+natural da linha), pela ordem do ficheiro, e reporta por linha. Duas linhas com a
+mesma chave são recusadas (`DUPLICATE_KEY`) antes de se gravar o que quer que
+seja, uma linha em que o `apply` lança é reportada (`APPLY_FAILED`) e as outras
+seguem, e correr o mesmo ficheiro duas vezes não muda nada. Com `dryRun: true`
+não grava nada e, dado o `existing`, diz quantas linhas seriam criadas e quantas
+atualizadas — o ecrã de "confirmar importação".
+
+```ts
+import { applyImport } from '@basaltkit/exports'
+
+const options = {
+  key: (row) => row.nif,
+  existing: (nifs) => db.client.findMany({ where: { nif: { in: nifs } } }).then((cs) => cs.map((c) => c.nif)),
+  apply: async (row) => {
+    const before = await db.client.findUnique({ where: { nif: row.nif } })
+    await db.client.upsert({ where: { nif: row.nif }, create: row, update: row })
+    return before ? 'updated' : 'created'
+  },
+}
+const plan = await applyImport(result, { ...options, dryRun: true }) // { created: 412, updated: 88, failed: [...] }
+const done = await applyImport(result, options)
+```
+
+Corre um ficheiro grande num job da queue; envolve o `apply` na tua própria
+transação se a importação tiver de ser tudo ou nada.

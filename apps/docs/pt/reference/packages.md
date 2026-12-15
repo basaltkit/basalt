@@ -34,6 +34,7 @@ Cada um funciona por si só; juntos formam o framework. Cada pacote é versionad
 | `@basaltkit/mailer` | Emails declarativos tipados, drivers SMTP/log/memory, remetente por tenant |
 | `@basaltkit/inbound-mail` | Receber email: entregas assinadas em bytes em bruto a partir de um relay, parse MIME com limites e veredictos A-R/ARC de confiança, encaminhamento por endereço |
 | `@basaltkit/mailbox` | Ler uma caixa de correio: sincronização IMAP só de acréscimo (Gmail e Microsoft 365 por OAuth2) com cursor por pasta e entrega pelo menos uma vez |
+| `@basaltkit/signatures` | Assinaturas eletrónicas: ordem de assinatura, hooks do ciclo de vida, drivers de fornecedor com webhooks verificados, e um link driver incluído (links de uso único, evidência registada) |
 | `@basaltkit/scheduler` | Cron fluente: `schedule.job(X).daily().at('03:00')`; `defineReconciler` volta a despachar trabalho encalhado |
 
 ## Filas
@@ -58,6 +59,7 @@ Cada um funciona por si só; juntos formam o framework. Cada pacote é versionad
 | `@basaltkit/permissions-sqlite` · `@basaltkit/permissions-prisma` | Backends duráveis para o AccessStore de `@basaltkit/permissions` — SQLite (zero-dep) e Prisma (Postgres/MySQL) |
 | `@basaltkit/teams` | Tenants multi-utilizador — papéis, convites por email, adesão, guard `teamRole` |
 | `@basaltkit/teams-sqlite` · `@basaltkit/teams-prisma` | Backends duráveis para os stores de `@basaltkit/teams` — SQLite (`node:sqlite`, zero-dep) e Prisma (Postgres/MySQL) |
+| `@basaltkit/scim` | Provisionamento SCIM 2.0 — `/Users` e `/Groups` para um fornecedor de identidade (Entra ID, Okta, Google), filtros, PATCH, API key com scope, o teu diretório atrás de um contrato pequeno |
 | `@basaltkit/subscriptions` | Planos, trials, limites de funcionalidades, drivers de gateway, Checkout e Portal alojados, proporcionalidade |
 | `@basaltkit/subscriptions-sqlite` · `@basaltkit/subscriptions-prisma` | Backends duráveis para os stores de subscrição, utilização (`consume` atómico) e webhooks — SQLite (zero-dep) e Prisma (Postgres/MySQL) |
 | `@basaltkit/flags` | Feature flags — segmentação por tenant/utilizador, rollouts determinísticos |

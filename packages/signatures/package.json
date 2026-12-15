@@ -1,0 +1,65 @@
+{
+  "name": "@basaltkit/signatures",
+  "version": "0.0.0",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "description": "Electronic signatures for Basalt: send a document to be signed, track each signer (sent, signed, declined, expired, cancelled) with signing order and hooks, behind a driver contract for providers — plus a built-in link driver for simple electronic signatures with per-signer one-time links and recorded evidence. Adapter-agnostic.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@basaltkit/core": "workspace:^",
+    "@basaltkit/http": "workspace:^"
+  },
+  "peerDependencies": {
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@basaltkit/auth": "workspace:^",
+    "@basaltkit/express": "workspace:^",
+    "@basaltkit/fastify": "workspace:^",
+    "@basaltkit/hono": "workspace:^",
+    "@basaltkit/tsconfig": "workspace:^",
+    "@hono/node-server": "^2.1.11",
+    "@types/express": "^5.0.0",
+    "@types/node": "^26.6.5",
+    "express": "^5.3.0",
+    "hono": "^4.13.21",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5",
+    "zod": "^4.6.7"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/basaltkit/basalt.git",
+    "directory": "packages/signatures"
+  },
+  "homepage": "https://github.com/basaltkit/basalt/tree/main/packages/signatures#readme",
+  "bugs": "https://github.com/basaltkit/basalt/issues",
+  "keywords": [
+    "basalt",
+    "typescript",
+    "saas",
+    "e-signature",
+    "signature",
+    "documents"
+  ]
+}

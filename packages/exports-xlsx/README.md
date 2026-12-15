@@ -75,6 +75,25 @@ defineExport<Invoice>({
 - `widths` (by column index) or the columns' `width` hints become `<cols>`; `freezeHeader` freezes row 1.
 - `sheetName` is validated (1–31 chars, none of `[ ] : * ? / \`, no leading/trailing `'`) and XML-escaped.
 
+## Reading .xlsx (imports)
+
+`readXlsx(bytes, { sheet?, maxEntries?, maxEntryBytes?, maxTotalBytes? })` reads one sheet into records that `readImport` / `inspectImport` from `@basaltkit/exports` take like a CSV file:
+
+```ts
+import { readImport } from '@basaltkit/exports'
+import { readXlsx } from '@basaltkit/exports-xlsx'
+
+const sheet = readXlsx(upload, { sheet: 'Clientes' }) // name or 0-based position; default the first
+sheet.sheets // every sheet name, for a "which sheet?" choice
+const { rows, errors } = await readImport(clients, sheet)
+```
+
+- Shared strings, inline strings (rich runs joined) and formula results (the cached value) as text; booleans as `TRUE` / `FALSE`.
+- Numbers as `String(n)` and dates (a number with a date format, built-in or custom; 1900 and 1904 systems) as ISO `yyyy-mm-dd` — or the full instant when it has a time. Both are marked `typed`, so `readImport` reads them canonically whatever the import's `locale`.
+- Sparse cells keep their column; trailing empty cells are dropped, rows are padded to the header's width, wholly empty rows are skipped. `line` is the sheet's row number.
+- STORE and DEFLATE entries, no dependencies. Bounded: `maxEntries` (10 000), `maxEntryBytes` (64 MiB inflated, enforced while inflating whatever the header claims) and `maxTotalBytes` (256 MiB). ZIP64 and encrypted files are refused.
+- Errors: `XlsxReadError` with `code` `XLSX_NOT_A_ZIP`, `XLSX_NOT_A_WORKBOOK`, `XLSX_NO_SUCH_SHEET`, `XLSX_TOO_LARGE`, `XLSX_TOO_MANY_ENTRIES`, `XLSX_UNSUPPORTED` or `XLSX_CORRUPT`.
+
 ## Details
 
 - With the plain `xlsxFormatter`, **numbers** become numeric cells; **dates** become ISO text (use `createXlsxFormatter` for date cells); everything else becomes an *inline string* (with XML escaping). `null`/`undefined` produce empty cells.

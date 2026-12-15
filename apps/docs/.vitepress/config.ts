@@ -135,6 +135,7 @@ export default defineConfig({
                 { text: 'Autenticação', link: '/pt/guide/auth' },
                 { text: 'Autorização', link: '/pt/guide/authorization' },
                 { text: 'Equipas', link: '/pt/guide/teams' },
+                { text: 'Provisionamento SCIM', link: '/pt/guide/scim' },
                 { text: 'Subscrições', link: '/pt/guide/billing' },
                 { text: 'Pagamentos por referência', link: '/pt/guide/reference-payments' },
                 { text: 'Feature Flags', link: '/pt/guide/feature-flags' },
@@ -142,6 +143,7 @@ export default defineConfig({
                 { text: 'Notificações', link: '/pt/guide/notifications' },
                 { text: 'Mail de entrada', link: '/pt/guide/inbound-mail' },
                 { text: 'Caixa de correio', link: '/pt/guide/mailbox' },
+                { text: 'Assinaturas eletrónicas', link: '/pt/guide/signatures' },
               ],
             },
             {
@@ -282,6 +284,7 @@ export default defineConfig({
             { text: 'Authentication', link: '/guide/auth' },
             { text: 'Authorization', link: '/guide/authorization' },
             { text: 'Teams', link: '/guide/teams' },
+            { text: 'SCIM provisioning', link: '/guide/scim' },
             { text: 'Subscriptions', link: '/guide/billing' },
             { text: 'Reference & mobile-money payments', link: '/guide/reference-payments' },
             { text: 'Feature Flags', link: '/guide/feature-flags' },
@@ -289,6 +292,7 @@ export default defineConfig({
             { text: 'Notifications', link: '/guide/notifications' },
             { text: 'Inbound mail', link: '/guide/inbound-mail' },
             { text: 'Mailbox sync', link: '/guide/mailbox' },
+            { text: 'Electronic signatures', link: '/guide/signatures' },
           ],
         },
         {
