@@ -294,3 +294,65 @@ quote, bom, maxRows, maxFieldLength })` is an RFC 4180 async iterator of
 stripped (`bom: 'forbid'` rejects it). What `createCsvFormatter` writes reads
 back with the same `delimiter` and `locale`: numbers and dates parse to the same
 values, while text the formula guard prefixed keeps its leading `'`.
+
+### Let the user map the columns
+
+A file from another system rarely uses your headers. `inspectImport` reads
+only the header and a few rows, so a mapping screen can show what each header
+would map to and which required columns are still unmapped; the user's choices
+go back to `readImport` as `mapping` (file header → column key, or `null` to
+ignore it). Headers the mapping leaves out still match by synonym.
+
+```ts
+import { inspectImport, readImport } from '@basaltkit/exports'
+
+const { headers, missing, sample } = await inspectImport(clients, file)
+// headers: [{ header: 'Contribuinte', suggested: null }, { header: 'Avença', suggested: 'fee' }, …]
+// missing: ['nif'] — ask the user which header holds it
+
+const result = await readImport(clients, file, { mapping: { Contribuinte: 'nif', Notas: null } })
+```
+
+### Excel files
+
+`readXlsx` from `@basaltkit/exports-xlsx` turns one sheet of an `.xlsx` into
+records that `readImport` and `inspectImport` take exactly like a CSV file.
+Numbers and dates stored as such in the sheet are read canonically, whatever
+the import's `locale` — a spreadsheet stores `1250.5`, not its display
+`1 250,50`. Zero dependencies, bounded against zip bombs.
+
+```ts
+import { readXlsx } from '@basaltkit/exports-xlsx'
+
+const sheet = readXlsx(upload, { sheet: 'Clientes' }) // or 0; sheet.sheets lists them all
+const { rows, errors } = await readImport(clients, sheet)
+```
+
+### Dry run, then write — idempotently
+
+`applyImport` writes the rows through your `apply` (an upsert by the row's
+natural key), in file order, and reports per line. Two rows with the same key
+are refused (`DUPLICATE_KEY`) before anything is written, a row `apply` throws
+on is reported (`APPLY_FAILED`) and the rest go on, and running the same file
+twice changes nothing. With `dryRun: true` it writes nothing and, given
+`existing`, says how many rows would be created and how many updated — the
+"confirm import" screen.
+
+```ts
+import { applyImport } from '@basaltkit/exports'
+
+const options = {
+  key: (row) => row.nif,
+  existing: (nifs) => db.client.findMany({ where: { nif: { in: nifs } } }).then((cs) => cs.map((c) => c.nif)),
+  apply: async (row) => {
+    const before = await db.client.findUnique({ where: { nif: row.nif } })
+    await db.client.upsert({ where: { nif: row.nif }, create: row, update: row })
+    return before ? 'updated' : 'created'
+  },
+}
+const plan = await applyImport(result, { ...options, dryRun: true }) // { created: 412, updated: 88, failed: [...] }
+const done = await applyImport(result, options)
+```
+
+Run a large file from a queue job; wrap `apply` in your own transaction if the
+import must be all or nothing.

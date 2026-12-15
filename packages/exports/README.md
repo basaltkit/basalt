@@ -151,6 +151,8 @@ const { rows, errors, warnings } = await readImport(orders, file)
 
 Headers match by name ignoring case/accents/whitespace; with a comma decimal `1.250,50` is 1250.5 but `12.5` is `AMBIGUOUS_DECIMAL` (never guessed); dates are calendar-validated. The RFC 4180 reader underneath is exported as `parseDelimited(input, { delimiter, quote, bom, maxRows, maxFieldLength })` → async iterator of `{ line, cells }` (throws `DelimitedParseError`).
 
+Let the user map columns with `inspectImport` and `readImport(def, file, { mapping })`, read Excel with `readXlsx` from `@basaltkit/exports-xlsx`, and write with `applyImport` — a dry run first, then an idempotent upsert per row with a per-line report. See the [exports guide](https://basaltkit.dev/guide/exports#let-the-user-map-the-columns).
+
 ## API reference
 
 | API | Description |
@@ -166,7 +168,9 @@ Headers match by name ignoring case/accents/whitespace; with a comma decimal `1.
 | `csvFormatter`, `tsvFormatter`, `jsonFormatter`, `ndjsonFormatter` | Native formatters. |
 | `createCsvFormatter({ delimiter?, bom?, locale?, format? })` | A configured CSV formatter (BOM, delimiter, `LocaleSpec` number/date rendering). |
 | `defineImport<T>({ name, columns, locale?, delimiter?, bom?, maxRows?, maxFieldLength?, unknownColumns?, maxErrors? })` | Declares a typed CSV import; each column has `key`, `headers` (synonyms), `required?` and `parse?` (`'text' \| 'integer' \| 'decimal' \| 'date' \| fn`). |
-| `readImport(def, input)` | Reads a file → `{ rows: { line, value }[], errors, warnings }`; issues are `{ line, column?, code, message }`. Never throws on bad data. |
+| `readImport(def, input, { mapping? })` | Reads a file — or records, e.g. `readXlsx()` from `@basaltkit/exports-xlsx` — → `{ rows: { line, value }[], errors, warnings }`; issues are `{ line, column?, code, message }`. `mapping` is the user's choice: file header → column key, or `null` to ignore it. Never throws on bad data. |
+| `inspectImport(def, input, { sampleRows?, mapping? })` | Header + sample rows for a mapping screen → `{ headers: { header, suggested }[], missing, sample, error? }`. |
+| `applyImport(result, { key, apply, existing?, dryRun?, stopOnError?, batchSize? })` | Writes rows through `apply` (upsert by `key`) → `{ dryRun, created, updated, unchanged, failed, stoppedAt? }`; duplicate keys in the file are `DUPLICATE_KEY`, a row `apply` rejects is `APPLY_FAILED`. `dryRun` writes nothing and plans with `existing`. |
 | `parseDelimited(input, options?)` | RFC 4180 async iterator of `{ line, cells }`; throws `DelimitedParseError` (`CSV_<reason>`). |
 
 ## How it connects to other modules
