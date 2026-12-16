@@ -598,6 +598,29 @@ lock go (the memory bound is absolute).
 
 The application can react to authentication events: `auth:registered`, `auth:register_existing_email`, `auth:register_refused` (a registration policy refused a new account: `{ email, tenantId?, source: 'register' | 'social' }`), `auth:login`, `auth:login_failed`, `auth:logout`, `auth:verify_requested`, `auth:email_verified`, `auth:password_reset_requested`, `auth:password_reset`, `auth:mfa_enabled`, `auth:mfa_disabled`, `auth:apikey_issued`, `auth:apikey_revoked`, `auth:apikey_rotated`, `auth:apikey_updated` (changed field names only).
 
+**Events in the operation's transaction.** By default a hook runs after the
+stores have written, each in its own statement: an audit entry captured from
+`auth:login` cannot roll back with the login. Pass a `transaction` runner and
+stores that read the open transaction, and the writes of each successful
+operation run together with the hook that reports them:
+
+```ts
+const txs = new AsyncLocalStorage<Prisma.TransactionClient>()
+const transaction = <T>(fn: () => Promise<T>) =>
+  txs.getStore() ? fn() : prisma.$transaction((tx) => txs.run(tx, fn)) // join one already open
+const s = prismaAuthStores(() => txs.getStore() ?? prisma)
+
+authPlugin({ ...s, secret, transaction })
+apiKeysPlugin({ store: s.apiKeys, transaction })
+auditPlugin({ store, integrity, chaining: 'deferred', ambientTransaction: () => txs.getStore() })
+```
+
+The captured `auth:*` entry now commits or rolls back with the change. Failure
+events (`auth:login_failed`, `auth:mfa_failed`, `auth:apikey_rejected`, …) stay
+outside, so a refused attempt is recorded even though the operation throws.
+Passwords are hashed before the transaction opens. Every hook handler runs
+inside it, so send mail from an outbox rather than from the handler.
+
 ## API reference
 
 ### `authPlugin(options)` and the `Auth` class
@@ -609,6 +632,7 @@ Options (`AuthOptions` / `AuthPluginOptions` — the plugin accepts the same min
 | `users` | `UserSource` | Yes | — | Where users come from (your DB). Implement the optional `findByIds` for batched contact lookups. |
 | `secret` | `string` | Yes | — | Secret that signs the JWTs (HS256). |
 | `hasher` | `PasswordHasher` | No | `ScryptPasswordHasher` | Password hashing algorithm. |
+| `transaction` | `AuthTransactionRunner` | No | — | Runs a successful operation's writes and its hook as one unit (see *Events in the operation's transaction*). |
 | `sessions` | `SessionStore` | No | `MemorySessionStore` | Session storage. |
 | `refreshTokens` | `RefreshTokenStore` | No | `MemoryRefreshTokenStore` | Refresh token storage. `markUsed` must be a **compare-and-swap** — see below. |
 | `accessTtl` | `DurationInput` | No | `'15m'` | Access token validity. |

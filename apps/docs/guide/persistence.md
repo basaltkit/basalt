@@ -619,6 +619,14 @@ models and one SQL file (`audit_seal`, the guard trigger, `CACHE 1`). See
 [the setup steps](/reference/packages/audit-prisma#deferred-chaining-postgresql).
 MySQL has no deferred mode.
 
+The framework's own events can join the transaction too. `authPlugin({ transaction })`
+and `apiKeysPlugin({ transaction })` run each successful auth operation's writes
+together with its `auth:*` hook, and `prismaAuthStores(() => txs.getStore() ?? prisma)`
+makes the stores write through the open transaction. The captured entry then
+commits or rolls back with the login, reset or key it describes. Failure events
+(`auth:login_failed`, …) stay outside, so a refused attempt is still recorded. See
+[the auth reference](/reference/packages/auth#hooks-events).
+
 #### Attributing non-human callers {#attributing-non-human-callers}
 
 Inside a request the actor is `ctx().user?.id`, so a caller without a user (a

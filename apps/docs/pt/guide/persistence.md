@@ -638,6 +638,15 @@ dois modelos e um ficheiro SQL (`audit_seal`, o trigger de guarda, `CACHE 1`).
 Vê [os passos de instalação](/reference/packages/audit-prisma#deferred-chaining-postgresql).
 O MySQL não tem modo diferido.
 
+Os eventos do próprio framework também podem entrar na transacção. O
+`authPlugin({ transaction })` e o `apiKeysPlugin({ transaction })` correm as escritas
+de cada operação de auth bem-sucedida junto com o seu hook `auth:*`, e o
+`prismaAuthStores(() => txs.getStore() ?? prisma)` faz os stores escreverem pela
+transacção aberta. A entrada capturada confirma-se ou desfaz-se com o login, a
+reposição ou a chave que descreve. Os eventos de falha (`auth:login_failed`, …)
+ficam de fora, para que uma tentativa recusada fique registada na mesma. Vê
+[a referência do auth](/reference/packages/auth#hooks-events).
+
 #### Atribuir chamadores não humanos {#attributing-non-human-callers}
 
 Dentro de um pedido, o ator é `ctx().user?.id`, por isso um chamador sem

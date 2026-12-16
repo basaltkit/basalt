@@ -262,6 +262,15 @@ in its constructor, so you can mix backends.
 | `PrismaAccountLinkStore` | `AccountLinkStore` | `AuthAccountLink` |
 | `PrismaPasskeyStore` | `PasskeyStore` | `AuthPasskey` |
 
+### Writing through the open transaction
+
+Every store, and `prismaAuthStores`, also takes a function that returns the
+client to use for each call: `prismaAuthStores(() => txs.getStore() ?? prisma)`.
+With `authPlugin({ transaction })` the auth writes then run in the same
+transaction as the `auth:*` audit entries captured with them (see the
+`@basaltkit/auth` README, *Events in the operation's transaction*). The
+resolver is not called at construction, so the model check runs at first use.
+
 ### Bulk contact lookup (`findByIds`)
 
 `PrismaUserSource.findByIds(ids)` resolves a set of accounts in one

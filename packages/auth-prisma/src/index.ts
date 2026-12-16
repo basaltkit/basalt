@@ -148,6 +148,19 @@ interface PPasskey {
  * stores read back and convert), which is the half that matters for safety.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
+/**
+ * A Prisma client, or a function returning the one to use for each call — so
+ * the stores write through the transaction open in the current context:
+ * `() => txStorage.getStore() ?? prisma`. Pair it with `authPlugin({ transaction })`
+ * and the auth writes, and the `auth:*` audit entries captured with them, commit
+ * as one (BK-U23).
+ */
+export type PrismaAuthClientSource = PrismaAuthClient | (() => PrismaAuthClient)
+
+function resolveAuthClient(source: PrismaAuthClientSource): PrismaAuthClient {
+  return typeof source === 'function' ? source() : source
+}
+
 export interface PrismaAuthClient {
   authUser: {
     findUnique(a: any): Promise<PUser | null>
@@ -323,8 +336,13 @@ export class PrismaUserSource implements UserSource {
   private readonly idChunkSize: number
   private readonly limits: AuthColumnLimits | undefined
 
+  /** The client of this call: the one given, or what its resolver returns now (e.g. the open transaction). */
+  private get client(): PrismaAuthClient {
+    return resolveAuthClient(this.source)
+  }
+
   constructor(
-    private readonly client: PrismaAuthClient,
+    private readonly source: PrismaAuthClientSource,
     options: PrismaUserSourceOptions = {},
   ) {
     this.idChunkSize = Math.max(1, Math.trunc(options.idChunkSize ?? DEFAULT_ID_CHUNK_SIZE))
@@ -448,8 +466,13 @@ const toAuthToken = (r: PAuthToken): AuthTokenRecord => {
 export class PrismaAuthTokenStore implements AuthTokenStore {
   private readonly limits: AuthColumnLimits | undefined
 
+  /** The client of this call: the one given, or what its resolver returns now (e.g. the open transaction). */
+  private get client(): PrismaAuthClient {
+    return resolveAuthClient(this.source)
+  }
+
   constructor(
-    private readonly client: PrismaAuthClient,
+    private readonly source: PrismaAuthClientSource,
     options: PrismaAuthStoreOptions = {},
   ) {
     this.limits = limitsOf(options)
@@ -500,8 +523,13 @@ export class PrismaSessionStore implements SessionStore {
    */
   readonly touch?: (id: string, at: number) => Promise<void>
 
+  /** The client of this call: the one given, or what its resolver returns now (e.g. the open transaction). */
+  private get client(): PrismaAuthClient {
+    return resolveAuthClient(this.source)
+  }
+
   constructor(
-    private readonly client: PrismaAuthClient,
+    private readonly source: PrismaAuthClientSource,
     options: PrismaAuthStoreOptions = {},
   ) {
     this.limits = limitsOf(options)
@@ -578,8 +606,13 @@ const toRefresh = (r: PRefresh): RefreshRecord => {
 export class PrismaRefreshTokenStore implements RefreshTokenStore {
   private readonly limits: AuthColumnLimits | undefined
 
+  /** The client of this call: the one given, or what its resolver returns now (e.g. the open transaction). */
+  private get client(): PrismaAuthClient {
+    return resolveAuthClient(this.source)
+  }
+
   constructor(
-    private readonly client: PrismaAuthClient,
+    private readonly source: PrismaAuthClientSource,
     options: PrismaAuthStoreOptions = {},
   ) {
     this.limits = limitsOf(options)
@@ -771,8 +804,13 @@ const apiKeyError = (err: unknown): unknown =>
 export class PrismaApiKeyStore implements ApiKeyStore {
   private readonly limits: AuthColumnLimits | undefined
 
+  /** The client of this call: the one given, or what its resolver returns now (e.g. the open transaction). */
+  private get client(): PrismaAuthClient {
+    return resolveAuthClient(this.source)
+  }
+
   constructor(
-    private readonly client: PrismaAuthClient,
+    private readonly source: PrismaAuthClientSource,
     options: PrismaAuthStoreOptions = {},
   ) {
     this.limits = limitsOf(options)
@@ -883,8 +921,13 @@ export class PrismaApiKeyStore implements ApiKeyStore {
 export class PrismaMfaStore implements MfaStore {
   private readonly limits: AuthColumnLimits | undefined
 
+  /** The client of this call: the one given, or what its resolver returns now (e.g. the open transaction). */
+  private get client(): PrismaAuthClient {
+    return resolveAuthClient(this.source)
+  }
+
   constructor(
-    private readonly client: PrismaAuthClient,
+    private readonly source: PrismaAuthClientSource,
     options: PrismaAuthStoreOptions = {},
   ) {
     this.limits = limitsOf(options)
@@ -951,8 +994,13 @@ export class PrismaMfaStore implements MfaStore {
 export class PrismaTokenVersionStore implements TokenVersionStore {
   private readonly limits: AuthColumnLimits | undefined
 
+  /** The client of this call: the one given, or what its resolver returns now (e.g. the open transaction). */
+  private get client(): PrismaAuthClient {
+    return resolveAuthClient(this.source)
+  }
+
   constructor(
-    private readonly client: PrismaAuthClient,
+    private readonly source: PrismaAuthClientSource,
     options: PrismaAuthStoreOptions = {},
   ) {
     this.limits = limitsOf(options)
@@ -1064,8 +1112,13 @@ const toLink = (r: PAccountLink): AccountLink => ({
 export class PrismaAccountLinkStore implements AccountLinkStore {
   private readonly limits: AuthColumnLimits | undefined
 
+  /** The client of this call: the one given, or what its resolver returns now (e.g. the open transaction). */
+  private get client(): PrismaAuthClient {
+    return resolveAuthClient(this.source)
+  }
+
   constructor(
-    private readonly client: PrismaAuthClient,
+    private readonly source: PrismaAuthClientSource,
     options: PrismaAuthStoreOptions = {},
   ) {
     this.limits = limitsOf(options)
@@ -1142,8 +1195,13 @@ const toPasskey = (r: PPasskey): PasskeyCredential => {
 export class PrismaPasskeyStore implements PasskeyStore {
   private readonly limits: AuthColumnLimits | undefined
 
+  /** The client of this call: the one given, or what its resolver returns now (e.g. the open transaction). */
+  private get client(): PrismaAuthClient {
+    return resolveAuthClient(this.source)
+  }
+
   constructor(
-    private readonly client: PrismaAuthClient,
+    private readonly source: PrismaAuthClientSource,
     options: PrismaAuthStoreOptions = {},
   ) {
     this.limits = limitsOf(options)
@@ -1240,8 +1298,9 @@ function ensureModel(client: unknown, delegate: string, pkg: string): void {
   }
 }
 
-export function prismaAuthStores(client: PrismaAuthClient, options: PrismaAuthStoreOptions = {}): PrismaAuthStores {
-  ensureModel(client, 'authUser', PKG)
+export function prismaAuthStores(client: PrismaAuthClientSource, options: PrismaAuthStoreOptions = {}): PrismaAuthStores {
+  // A resolver is checked at first use: calling it here could run outside the context it reads.
+  if (typeof client !== 'function') ensureModel(client, 'authUser', PKG)
   return {
     users: new PrismaUserSource(client, options),
     sessions: new PrismaSessionStore(client, options),

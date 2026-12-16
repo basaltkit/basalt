@@ -87,6 +87,7 @@ export {
   type SignInAttempt,
   canonicalEmail,
   type AuthOptions,
+  type AuthTransactionRunner,
   type RegisterPolicy,
   type SessionCookieOptions,
   type TokenPair,
