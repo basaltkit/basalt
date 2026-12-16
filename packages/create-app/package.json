@@ -40,6 +40,8 @@
     "@basaltkit/generator": "workspace:^",
     "@basaltkit/logger": "workspace:^",
     "@basaltkit/mcp": "workspace:^",
+    "@basaltkit/permissions": "workspace:^",
+    "@basaltkit/permissions-prisma": "workspace:^",
     "@basaltkit/prisma": "workspace:^",
     "@basaltkit/subscriptions": "workspace:^",
     "@basaltkit/subscriptions-prisma": "workspace:^",

@@ -16,6 +16,22 @@ realmente entregou.
 
 [[toc]]
 
+## Começar pelo scaffold {#start-from-the-scaffold}
+
+```bash
+npm create basalt my-saas -- --tenancy=schema
+```
+
+escreve uma app que já segue as dez regras abaixo: dois schemas e clientes
+Prisma, stores sobre o plano em contexto, `tenantDb()` / `centralDb()`, a lista
+reservada, resolução pelo host com o header só em teste, `tenantBoundTokens()`,
+permissões por plano, uma rota de plataforma com `tenant: 'never'`, os comandos
+`platform:admin` e `tenant:owner`, e os sete testes de isolamento da Regra 10 em
+`tests/isolation.test.ts`. O README dela lista os primeiros comandos
+(`db:migrate`, `basalt tenant:migration:new init`, `basalt tenant:create demo`).
+O registo fica aberto mas sem privilégios nos dois planos; torna-o só por convite
+(Regra 5) quando juntares equipas.
+
 ## A forma numa imagem
 
 ```

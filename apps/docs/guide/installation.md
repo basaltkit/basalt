@@ -79,6 +79,7 @@ order:
 | `--name=<name>` | — | The name as a flag — how to create a project literally called `update`, `add`, `doctor` or `info` |
 | `--dir=<path>` | `./<name>` | Destination folder |
 | `--no-tenancy` | tenancy **on** | Skip multi-tenancy (`@basaltkit/tenancy`, header + subdomain resolvers) |
+| `--tenancy=schema` | shared database | One PostgreSQL schema per tenant: the two-plane app of the [multi-tenant pattern](/guide/multi-tenant-pattern#start-from-the-scaffold), with its seven isolation tests. Implies `--prisma` and the CLI; not with `--billing`, `--ui` or `--mcp` |
 | `--no-auth` | auth **on** | Skip authentication (`@basaltkit/auth`, `APP_SECRET`, `/auth/*`, `mfaRoutes()`) |
 | `--billing` | off | Include subscriptions and plans (`@basaltkit/subscriptions`) |
 | `--ui` | off | Add a React + shadcn `web/` frontend — see [Web UI](/guide/web-ui). **Forces pnpm** |

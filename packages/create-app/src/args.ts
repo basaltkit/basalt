@@ -8,6 +8,11 @@ Options:
                   project command: update, add, doctor, info)
   --dir=<path>    Target directory (default: ./<name>)
   --no-tenancy    Skip multi-tenancy
+  --tenancy=schema
+                  One PostgreSQL schema per tenant: the two-plane app of the
+                  multi-tenant pattern guide (central + tenant Prisma schemas,
+                  platform routes, the seven isolation tests). Implies
+                  --prisma and the CLI; not with --billing, --ui or --mcp
   --no-auth       Skip authentication
   --billing       Include subscriptions/billing
   --ui            Scaffold a web/ frontend (React + shadcn + SDK)
@@ -49,6 +54,8 @@ export interface Flags {
   cli: boolean
   mcp: boolean
   prisma: boolean
+  /** `schema` with `--tenancy=schema`; the shared-database mode otherwise. */
+  tenancyMode?: 'shared' | 'schema'
   /** Tri-state: undefined = decide from the environment (TTY yes, CI no). */
   install?: boolean
   git?: boolean
@@ -69,8 +76,15 @@ export function parseArgs(argv: string[]): Flags {
     yes: false,
     offline: false,
   }
-  for (const token of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i] as string
     if (token === '--no-tenancy') flags.tenancy = false
+    else if (token === '--tenancy=schema' || (token === '--tenancy' && argv[i + 1] === 'schema')) {
+      flags.tenancy = true
+      flags.tenancyMode = 'schema'
+      flags.prisma = true
+      if (token === '--tenancy') i++
+    } else if (token === '--tenancy=shared' || token === '--tenancy') flags.tenancy = true
     else if (token === '--no-auth') flags.auth = false
     else if (token === '--billing') flags.billing = true
     else if (token === '--ui') flags.ui = true

@@ -93,6 +93,8 @@ export function inferOptions(dir: string, pkg: PackageJson, manifest: ProjectMan
     cli: existsSync(join(dir, 'bin', 'basalt.ts')),
     mcp: has('@basaltkit/mcp'),
     prisma: has('@prisma/client') || has('prisma'),
+    // A tenant plane of its own (`--tenancy=schema`): the tree says so.
+    ...(existsSync(join(dir, 'prisma', 'tenants', 'schema.prisma')) ? { tenancyMode: 'schema' as const } : {}),
   }
 }
 

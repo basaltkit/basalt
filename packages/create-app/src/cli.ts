@@ -8,6 +8,7 @@ import {
   resolveRunDefaults,
   runWizard,
   ttyPrompter,
+  SchemaModeConflictError,
   TargetNotEmptyError,
   WizardCancelledError,
 } from './index.js'
@@ -126,6 +127,7 @@ try {
     cli: flags.cli,
     mcp: flags.mcp,
     prisma: flags.prisma,
+    ...(flags.tenancyMode ? { tenancyMode: flags.tenancyMode } : {}),
     // New apps get the latest published version of every dependency (with the
     // bundled ranges as an offline fallback); --offline skips the registry.
     resolveLatest: resolvesLatest(flags),
@@ -177,9 +179,16 @@ try {
     // the app asserts at boot that it reached the MIGRATED database.
     // .env is already written with a local URL (pnpm dev / pnpm basalt load it).
     steps.push(`# start PostgreSQL, or edit ${envPrefix(result.options.name)}_DATABASE_URL in .env`)
-    steps.push(`${pm} run db:migrate   # creates the tables`)
-    // Prisma 7's `migrate dev` no longer seeds: the demo tenant is its own step.
-    if (flags.tenancy) steps.push(`${pm} run db:seed      # the demo tenant the resolvers expect`)
+    steps.push(`${pm} run db:migrate   # creates the ${flags.tenancyMode === 'schema' ? 'central plane' : 'tables'}`)
+    if (flags.tenancyMode === 'schema') {
+      // The tenant plane: its first migration is written from the tenant schema,
+      // then each tenant gets its own PostgreSQL schema at creation.
+      steps.push(`${pm} run basalt tenant:migration:new init   # the tenant plane's first migration`)
+      steps.push(`${pm} run basalt tenant:create demo --name=Demo   # demo.localhost`)
+    } else if (flags.tenancy) {
+      // Prisma 7's `migrate dev` no longer seeds: the demo tenant is its own step.
+      steps.push(`${pm} run db:seed      # the demo tenant the resolvers expect`)
+    }
   }
   steps.push(`${pm} run dev${flags.ui ? '        # API on :3000' : ''}`)
   // `web` is a pnpm workspace member (pnpm-workspace.yaml); `dev:web` runs its
@@ -190,7 +199,7 @@ try {
     `Later: \`${basaltCommand(pm, 'update')}\` updates the dependencies, \`${basaltCommand(pm, 'add ui|cli|mcp')}\` adds a feature, \`${basaltCommand(pm, 'doctor')}\` checks the project.\n`,
   )
 } catch (error) {
-  if (error instanceof TargetNotEmptyError) {
+  if (error instanceof TargetNotEmptyError || error instanceof SchemaModeConflictError) {
     console.error(error.message)
     process.exit(1)
   }

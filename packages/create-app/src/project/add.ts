@@ -20,6 +20,7 @@ import {
   readmeMcpSection,
   readmeUiSection,
   routesTs,
+  schemaMode,
   versionOf,
   webDevScript,
   type ProjectOptions,
@@ -311,6 +312,11 @@ export async function planAdd(ctx: ProjectContext, feature: AddableFeature, opti
   const regenOptions: ProjectOptions | undefined = ctx.manifest ? { ...ctx.manifest.options, [feature]: true } : undefined
   let versions: VersionResolution | undefined
 
+  if (schemaMode(ctx.options) && feature !== 'cli') {
+    throw new AddRefusedError(
+      `\`add ${feature}\` does not support a schema-per-tenant app (--tenancy=schema) yet: it would wire the shared-database mode. Add it by hand.`,
+    )
+  }
   if (feature === 'ui') {
     if (ctx.pm !== 'pnpm') {
       throw new AddRefusedError(

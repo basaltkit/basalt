@@ -19,6 +19,8 @@ export const SCAFFOLD_VERSIONS: Readonly<Record<string, string>> = {
   '@basaltkit/logger': '^1.4.0',
   '@basaltkit/mailer': '^2.2.0',
   '@basaltkit/mcp': '^6.1.0',
+  '@basaltkit/permissions': '^5.3.0',
+  '@basaltkit/permissions-prisma': '^3.2.0',
   '@basaltkit/prisma': '^4.6.0',
   '@basaltkit/sdk': '^2.1.0',
   '@basaltkit/subscriptions': '^6.1.0',
