@@ -177,8 +177,64 @@ aborting the transaction: retry it like a serialization failure. On PostgreSQL t
 Prisma store takes a transaction-scoped advisory lock on the chain first, so
 concurrent transactions take turns instead.
 
+#### Deferred chaining (`chaining: 'deferred'`)
+
+With `{ tx }` in the default (`'inline'`) mode the chain's lock is held from the
+`record()` to the COMMIT: every writer of a chain takes turns for the rest of its
+transaction, and inside REPEATABLE READ / SERIALIZABLE the head is read from the
+transaction's snapshot, so concurrent writers fail with a serialization error.
+Under load that turns into queues of transactions holding connections.
+
+`chaining: 'deferred'` (PostgreSQL, `@basaltkit/audit-prisma` ≥ 2.4) removes the
+chain from the request path:
+
+```ts
+auditPlugin({
+  store: prismaAuditStore(prisma).store,
+  integrity: { mode: 'hash-chain', key: env.AUDIT_CHAIN_KEY, erasable: true },
+  chaining: 'deferred',
+  ambientTransaction: () => currentTx(), // your AsyncLocalStorage, optional
+})
+
+await prisma.$transaction(async (tx) => {
+  await tx.unit.create({ data })
+  await audit.record('unit.created', { id: data.id }, { tx }) // one INSERT, no lock
+})
+```
+
+- `record()` **stages** the entry through `tx` — one insert into `audit_staged`,
+  sealed with an HMAC under the chain key (`computeAuditStagedMac`). It commits
+  or rolls back with the change: no entry without its change, no change without
+  its entry.
+- A background **sealer** (started by the plugin; `container.get(AUDIT_SEALER)`)
+  reads committed staged rows in staging order, checks each seal, computes the
+  chain links and calls `audit_seal()`, which moves them into `audit_entries`.
+  Several processes may run one: they take turns per chain (`pg_try_advisory_xact_lock`).
+- **Order.** Staging order follows real time (`CACHE 1`). If operation X committed
+  before operation Y began, X is chained before Y. Operations that overlap may be
+  chained in either order; the entries of one transaction keep theirs.
+- **Lag.** Entries reach `trail()` once sealed (by default within ~0.5 s; kick
+  the sealer after a commit to make it immediate). Watch `audit.stagedStatus()`
+  and `audit.sealerStatus()`; `audit:staged --max-age=<s>` and
+  `audit:verify --staged --max-staged-age=<s>` exit 1 for a monitor.
+- **Tamper.** An entry altered while staged no longer matches its seal: the
+  sealer refuses that batch (`AuditStagedTamperError`), chains nothing of it and
+  reports itself `halted`. Find it with `audit:staged --verify`; set it aside with
+  `audit.quarantineStaged(id, { reasonRef, authorizedBy }, ownerStore)` /
+  `createAuditQuarantineCommand()` — run with the database **owner's**
+  credentials, never the app's. The entry is kept whole in
+  `audit_staged_quarantine`, and an `audit:staged-quarantined` attestation (id,
+  staging position, content digest, seal, reason, authorizer) is chained.
+- **Permissions.** The application role gets `INSERT, SELECT` on `audit_staged`,
+  `USAGE` on its sequence and `EXECUTE` on `audit_seal` — no `UPDATE`, `DELETE`
+  or `TRUNCATE`. A guard trigger refuses any removal outside `audit_seal` even to
+  the owner (short of disabling the trigger).
+- **Guard.** With `ambientTransaction`, a `record()` without `{ tx }` — or with
+  another `tx` — while a transaction is open throws `AuditOutsideTransactionError`
+  (in either mode), and hook/event captures join the open transaction.
+
 The `audit:` event prefix is **reserved** for framework events. Today only
-`'audit:redacted'` is enforced — `record('audit:redacted', …)` throws a
+`'audit:redacted'` and `'audit:staged-quarantined'` are enforced — `record('audit:redacted', …)` throws a
 `TypeError`, because only `audit.redact()` may write it — but do not name your
 own events `audit:*`: a later major will reserve the whole prefix.
 

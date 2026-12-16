@@ -608,6 +608,36 @@ sua vez (libertado no `COMMIT`/`ROLLBACK`). Um conflito que ainda assim aconteç
 `AuditChainConflictError` (409) e aborta a tua transacção: repete-a como qualquer
 falha de serialização.
 
+#### Encadeamento diferido: sem lock da cadeia na tua transacção {#audit-deferred-chaining}
+
+No modo inline acima, cada transacção que regista numa cadeia segura o lock da
+cadeia desde o `record()` até ao `COMMIT`: quem escreve espera a sua vez e, em
+`Serializable`, ainda pode haver conflitos. Em PostgreSQL, `chaining: 'deferred'`
+tira o lock do caminho do pedido:
+
+```ts
+auditPlugin({
+  store: new PrismaAuditStore(prisma),
+  integrity: { mode: 'hash-chain', key: process.env.AUDIT_CHAIN_KEY! },
+  chaining: 'deferred',
+  ambientTransaction: () => txStorage.getStore(), // opcional: recusa um record() fora da transacção aberta
+})
+```
+
+O `record(…, { tx })` passa a só **pôr a entrada em espera**: um insert na tua
+transacção, selado com um HMAC sob a chave da cadeia, que se confirma ou desfaz
+com a alteração. Um selador em segundo plano (um por processo; vários processos
+revezam-se por cadeia) encadeia as entradas confirmadas pela ordem em que
+entraram, e elas aparecem no `trail()` depois de seladas. Uma entrada alterada
+enquanto espera pára o selador (`AuditStagedTamperError`) até o dono a pôr de
+quarentena. Os hooks disparados dentro da `ambientTransaction` juntam-se a ela. O
+`audit:verify --staged --max-staged-age` avisa quando o selador fica para trás.
+
+Precisa do `@basaltkit/audit` ≥ 3.6 e do `@basaltkit/audit-prisma` ≥ 2.4: mais
+dois modelos e um ficheiro SQL (`audit_seal`, o trigger de guarda, `CACHE 1`).
+Vê [os passos de instalação](/reference/packages/audit-prisma#deferred-chaining-postgresql).
+O MySQL não tem modo diferido.
+
 #### Atribuir chamadores não humanos {#attributing-non-human-callers}
 
 Dentro de um pedido, o ator é `ctx().user?.id`, por isso um chamador sem

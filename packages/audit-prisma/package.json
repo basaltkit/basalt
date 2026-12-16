@@ -4,7 +4,7 @@
   "engines": {
     "node": ">=22.5.0"
   },
-  "description": "Prisma-backed implementation of the @basaltkit/audit AuditStore (append-only trail) \u2014 the production reference backend (PostgreSQL/MySQL). Bring your own PrismaClient; ships a reference schema.",
+  "description": "Prisma-backed implementation of the @basaltkit/audit AuditStore (append-only trail) — the production reference backend (PostgreSQL/MySQL). Bring your own PrismaClient; ships a reference schema.",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -14,11 +14,13 @@
       "import": "./dist/index.js"
     },
     "./schema.prisma": "./prisma/schema.prisma",
-    "./schema.mysql.prisma": "./prisma/schema.mysql.prisma"
+    "./schema.mysql.prisma": "./prisma/schema.mysql.prisma",
+    "./sql/postgres/audit-staged.sql": "./sql/postgres/audit-staged.sql"
   },
   "files": [
     "dist",
-    "prisma"
+    "prisma",
+    "sql"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -31,7 +33,12 @@
   "devDependencies": {
     "@basaltkit/audit": "workspace:^",
     "@basaltkit/tsconfig": "workspace:^",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
     "@types/node": "^26.6.5",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1",
+    "prisma": "7.10.1",
     "typescript": "^7.0.2",
     "vitest": "^5.0.5"
   },
