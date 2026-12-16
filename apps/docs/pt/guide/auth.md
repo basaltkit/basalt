@@ -310,7 +310,15 @@ remove-o com `authRoutes({ rateLimit: { limit, windowMs } })` /
 `authRoutes({ rateLimit: false })`. Sem `securityPlugin({ rateLimit })` nada o
 aplica, e o adapter imprime um `console.warn` no arranque com o nome destas rotas
 (o arranque não é recusado) — regista o limiter, ou silencia o aviso com
-`allowUnguardedMeta: ['rateLimit']` no adapter. Independentemente disso, o `Auth` envia no
+`allowUnguardedMeta: ['rateLimit']` no adapter.
+
+Um início de sessão (`POST /auth/login`, `/auth/login/mfa`, `/auth/login/redeem`)
+devolve os tokens **e** abre uma sessão no servidor com o seu cookie. Um cliente que
+só usa os tokens bearer (uma SPA que envia `Authorization`) nunca apresenta esse
+cookie, e a sessão ficaria no store até expirar: `authRoutes({ session: false })`
+entrega só os tokens — sem sessão, sem cookie.
+
+Independentemente disso, o `Auth` envia no
 máximo 3 emails de reposição e 3 de verificação por conta a cada 15 minutos
 (`emailRequestThrottle`): pedidos a mais continuam a responder `200` mas não criam
 token, por isso os endpoints não servem para inundar um utilizador de emails nem
@@ -1193,7 +1201,7 @@ controlas totalmente. O pacote recusa também arrancar com `@node-saml/node-saml
 **Logout único (SLO).** Um provider com `logoutUrl` (o URL de SLO do IdP),
 `logoutCallbackUrl` (o `…/auth/saml/:provider/slo` desta app) e `privateKey`
 (para assinar as mensagens de logout desta app) ganha mais duas rotas:
-- `POST /auth/saml/:provider/logout` termina aqui todas as sessões da conta autenticada e manda o browser ao IdP com um LogoutRequest assinado.
+- `POST /auth/saml/:provider/logout` termina aqui todas as sessões da conta autenticada e manda o browser ao IdP com um LogoutRequest assinado. Uma SPA chama-a com `fetch`, que não segue um 302 para outra origem: com `Accept: application/json` (e sem `text/html`) responde `200 { url }`, e a página navega para lá.
 - `GET|POST /auth/saml/:provider/slo` recebe as mensagens do IdP:
   - um **LogoutRequest** (alguém saiu no IdP ou noutra app) termina todas as sessões e refresh tokens da conta que nomeia, e devolve o browser com o LogoutResponse;
   - o **LogoutResponse** do IdP ao nosso pedido vai para `samlRoutes({ logoutRedirect })`, ou responde 204.
@@ -1338,6 +1346,34 @@ oauthRoutes({
 })
 samlRoutes({ successRedirect: '/sso/done', mfaRedirect: '/sso/code', delivery: 'code' })
 ```
+
+### Quando um login SSO falha {#sso-errors}
+
+O callback e o ACS são páginas onde o browser está, por isso um erro em JSON deixa a
+pessoa numa página em branco. Com `errorRedirect`, uma falha sobre a qual ela pode
+agir — um 4xx: state expirado ou reutilizado, asserção recusada, conta ou domínio
+não permitidos, a pessoa cancelou no fornecedor — devolve o browser à app com o
+código no fragmento:
+
+```ts
+oauthRoutes({ callbackBaseUrl, successRedirect: '/sso/done', errorRedirect: '/sso/erro' })
+// → /sso/erro#error=AUTH_OAUTH_STATE_INVALID
+samlRoutes({ successRedirect: '/sso/done', errorRedirect: '/#/sso' })
+// um hash router mantém a rota: /#/sso?error=AUTH_SAML_RESPONSE_INVALID
+```
+
+Um caminho fica no host para onde o login voltou. Uma falha do servidor (um 5xx,
+como o token endpoint do fornecedor a falhar) continua a responder JSON, para ficar
+no log.
+
+Quando o fornecedor devolve o browser com `?error=…` em vez de um código (RFC 6749
+§4.1.2.1 — `access_denied` quando a pessoa cancela), o callback OAuth verifica o
+`state` tal como para um código (assinado, este fornecedor, este tenant, preso a
+este browser, dentro do prazo), gasta-o e falha com `401 AUTH_OAUTH_DENIED` e
+`details.error` (o código do fornecedor, nunca o texto livre). Com `errorRedirect`
+fica `#error=AUTH_OAUTH_DENIED&provider_error=access_denied`. Um callback de erro
+forjado ou reutilizado é `AUTH_OAUTH_STATE_INVALID`; um callback sem código nem erro
+é `400 AUTH_OAUTH_CALLBACK_INVALID`.
 
 ## Reposição de password (ponta a ponta)
 
@@ -1842,12 +1878,13 @@ ambos.
 | `stateTtlMs` | `number` | `600_000` (10m) | Quanto tempo um `state` assinado se mantém válido — a janela para concluir o redirecionamento |
 | `fetch` | `typeof fetch` | `fetch` global | Cliente HTTP injetado (testes) |
 | `now` | `() => number` | `Date.now` | Relógio injetável (testes) |
-| `mfa` | `'required' \| 'skip'` | `'required'` | Uma conta existente com MFA ativo é recusada (`AUTH_MFA_REQUIRED`); `'skip'` só para um IdP que impõe o seu próprio MFA |
+| `mfa` | `'required' \| 'skip' \| 'provider'` | `'required'` | Uma conta existente com MFA ativo é recusada (`AUTH_MFA_REQUIRED`); `'provider'` conta o segundo fator do IdP como o da sessão (`amr: ['fed', 'mfa']`), `'skip'` não pede código sem isso — ambos só para um IdP que impõe o seu próprio MFA |
 | `timeoutMs` | `number` | `10_000` | Prazo de cada pedido a um fornecedor (token endpoint, userinfo) |
 | `subjectConflict` | `'refuse' \| 'link'` | `'refuse'` | Um subject diferente de um fornecedor que afirme o email de uma conta já ligada a esse fornecedor: recusado (`AUTH_ACCOUNT_LINK_CONFLICT`), ou também ligado (`'link'`, só para um IdP que reemite subjects) |
 | `callbackBaseUrl` (rotas) | `string \| ({ host, tenantId }) => string \| undefined` | — (obrigatório) | URL base pública da tua app; o redirect URI é `${callbackBaseUrl}/auth/oauth/:provider/callback` e tem de ser registado em cada fornecedor. Uma função serve tenants com domínio próprio ([detalhes](#sso-domains-handoff)) |
 | `successRedirect` (rotas) | `string` | — (resposta JSON) | Devolve o browser para aqui (um URL, ou um caminho no host do callback) em vez de responder JSON — o fluxo para SPA |
 | `delivery` (rotas) | `'fragment' \| 'code'` | `'fragment'` | `'fragment'`: `#access_token=…&refresh_token=…`. `'code'`: um `#login_code=…` de uso único, preso ao browser, trocado em `POST /auth/login/redeem` |
+| `errorRedirect` (rotas) | `string` | — (erro JSON) | Manda o browser para aqui numa falha 4xx, com `#error=<código>` (e `provider_error` numa recusa) — [detalhes](#sso-errors) |
 | `bindingCookie` (rotas) | `{ secure?, maxAgeSeconds? }` | secure salvo com `NODE_ENV` `development`/`test`, 15 min | O cookie HttpOnly que liga o fluxo ao browser (`__Host-basalt_oauth` quando secure) |
 | `rateLimit` (rotas) | `{ limit, windowMs } \| false` | 10 / min por ip e rota | `meta.rateLimit` nas duas rotas (aplicado pelo `securityPlugin` do http) |
 

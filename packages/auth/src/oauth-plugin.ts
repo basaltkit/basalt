@@ -1,10 +1,10 @@
-import { createToken, ctx, definePlugin, isProductionEnvironment, type Container } from '@basaltkit/core'
+import { BasaltError, createToken, ctx, definePlugin, isProductionEnvironment, type Container } from '@basaltkit/core'
 import { route, type BasaltRoute } from '@basaltkit/http'
 import { z } from 'zod'
 import { AUTH } from './plugin.js'
 import { MfaRequiredError } from './auth.js'
 import { ACCOUNT_META, DEFAULT_AUTH_RATE_LIMIT } from './routes.js'
-import { OAuth, OAuthProviderConfigError, type OAuthOptions, type OAuthProvider, stripTrailingSlashes } from './oauth.js'
+import { OAuth, OAuthCallbackInvalidError, OAuthDeniedError, OAuthProviderConfigError, type OAuthOptions, type OAuthProvider, stripTrailingSlashes } from './oauth.js'
 import { PerTenant, type PerTenantOptions, type ProvidersSource } from './per-tenant.js'
 import { deliverLogin, isPath, resolveCallbackBase, resolveTarget, type CallbackBase, type LoginDelivery } from './login-delivery.js'
 
@@ -104,6 +104,18 @@ export interface OAuthRoutesOptions {
    */
   mfaRedirect?: string
   /**
+   * Where to send the browser when the login fails for a reason it can act on
+   * (a 4xx: expired or replayed state, the user cancelled at the provider —
+   * `AUTH_OAUTH_DENIED` —, a refused account or domain): the callback is a page
+   * the browser is on, so it gets a 302 here instead of a JSON error. The code
+   * travels in the fragment: `#error=AUTH_OAUTH_STATE_INVALID` (plus
+   * `&provider_error=access_denied` for a denial). A target that already has a
+   * fragment (a hash router: `/#/sso`) gets them appended as its query
+   * (`/#/sso?error=…`). A path stays on the callback's own host. A server-side
+   * failure (5xx) still answers JSON, so it is logged. Omitted → JSON errors.
+   */
+  errorRedirect?: string
+  /**
    * The HttpOnly cookie that binds a login to the browser that started it.
    * `secure` defaults to true unless `NODE_ENV` is explicitly `development`
    * or `test` (an unset NODE_ENV counts as production); when secure, the cookie is named
@@ -141,6 +153,31 @@ export async function federatedLogin<T>(
     url.hash = fragment
     return { mfaRedirect: url.toString() }
   }
+}
+
+/**
+ * Turns a failed federated login into the redirect of `errorRedirect` (see
+ * {@link OAuthRoutesOptions.errorRedirect}); rethrows when there is no target
+ * or the failure is not the client's (not a 4xx {@link BasaltError}). Shared
+ * with the SAML routes.
+ */
+export function federatedFailure(target: string | undefined, err: unknown, base?: string): string {
+  if (target === undefined || !(err instanceof BasaltError)) throw err
+  const status = (err as { status?: unknown }).status
+  if (typeof status !== 'number' || status < 400 || status >= 500) throw err
+  const params = new URLSearchParams({ error: err.code })
+  if (err instanceof OAuthDeniedError) params.set('provider_error', err.providerError)
+  const hash = target.indexOf('#')
+  if (hash !== -1) {
+    // A hash router: the route is the fragment, the error its query.
+    const fragment = target.slice(hash + 1)
+    const joined = `${target.slice(0, hash)}#${fragment}${fragment.includes('?') ? '&' : '?'}${params.toString()}`
+    return base === undefined || !isPath(target) ? joined : resolveTarget(joined, base).toString()
+  }
+  if (base === undefined && isPath(target)) return `${target}#${params.toString()}`
+  const url = base !== undefined ? resolveTarget(target, base) : new URL(target)
+  url.hash = params.toString()
+  return url.toString()
 }
 
 const readCookie = (header: unknown, name: string): string | undefined => {
@@ -193,22 +230,33 @@ export function oauthRoutes(options: OAuthRoutesOptions): BasaltRoute[] {
       url: '/auth/oauth/:provider/callback',
       meta: { ...ACCOUNT_META, ...limit },
       params: z.object({ provider: z.string() }),
-      query: z.object({ code: z.string().max(4096), state: z.string().max(4096) }),
+      // RFC 6749 §4.1.2.1: the provider returns either a code or an error.
+      query: z.object({
+        code: z.string().max(4096).optional(),
+        state: z.string().max(4096).optional(),
+        error: z.string().max(256).optional(),
+        error_description: z.string().max(1024).optional(),
+      }),
       async handler({ params, query, request, reply }) {
         // Single-use: the binding cookie is cleared whatever the outcome.
         reply.header('set-cookie', cookie('', 0))
         const base = await baseFor(request.headers as Record<string, unknown>)
-        const result = await federatedLogin(
-          options.mfaRedirect,
-          async () =>
-            (await oauth()).callback(params.provider, {
-              code: query.code,
-              state: query.state,
-              redirectUri: redirectUri(base, params.provider),
-              binding: readCookie(request.headers.cookie, cookieName),
-            }),
-          base,
-        )
+        const binding = readCookie(request.headers.cookie, cookieName)
+        let result: Awaited<ReturnType<OAuth['callback']>> | { mfaRedirect: string }
+        try {
+          result = await federatedLogin(
+            options.mfaRedirect,
+            async () => {
+              const service = await oauth()
+              if (query.error !== undefined) service.denied(params.provider, { error: query.error, state: query.state, binding })
+              if (query.code === undefined) throw new OAuthCallbackInvalidError()
+              return service.callback(params.provider, { code: query.code, state: query.state, redirectUri: redirectUri(base, params.provider), binding })
+            },
+            base,
+          )
+        } catch (err) {
+          return reply.code(302).header('location', federatedFailure(options.errorRedirect, err, base)).send()
+        }
         if ('mfaRedirect' in result) return reply.code(302).header('location', result.mfaRedirect).send()
         const { user, tokens } = result
         if (options.successRedirect) {

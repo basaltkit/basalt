@@ -74,7 +74,7 @@ certificate. Two more routes then answer:
 
 | Route | Purpose |
 |---|---|
-| `POST /auth/saml/:provider/logout` | Signed-in user (`meta.auth`): every session and refresh token of the account ends **here**, then a 302 to the IdP with a signed LogoutRequest. |
+| `POST /auth/saml/:provider/logout` | Signed-in user (`meta.auth`): every session and refresh token of the account ends **here**, then a 302 to the IdP with a signed LogoutRequest — or, with `Accept: application/json` (a SPA's `fetch`, which cannot follow a cross-origin 302), `200 { url }` for the page to open. |
 | `GET\|POST /auth/saml/:provider/slo` | The IdP's **LogoutRequest** ends every session of the account it names, then a 302 back with the LogoutResponse. The IdP's **LogoutResponse** to our request goes to `samlRoutes({ logoutRedirect })`, or answers 204. |
 
 Every logout message must be signed by the IdP:
@@ -90,10 +90,10 @@ attribute with `emailAttribute` on the provider — then **only** that attribute
 read, with no fallback (default: `email`, common email claims, or an email-shaped
 `NameID`).
 
-`samlRoutes({ successRedirect?, bindingCookie?, rateLimit? })`: the login and ACS
+`samlRoutes({ successRedirect?, errorRedirect?, bindingCookie?, rateLimit? })`: the login and ACS
 routes carry `meta.rateLimit` (10 per minute per ip and route by default, enforced by
 the http `securityPlugin`; `rateLimit: false` removes it). `bindingCookie` is
-`{ secure?, maxAgeSeconds? }` for the binding cookie (see *Security notes*).
+`{ secure?, maxAgeSeconds? }` for the binding cookie (see *Security notes*). `errorRedirect` sends the browser back to the app when the ACS refuses a login for a reason it can act on (a 4xx), with `#error=<code>` in the fragment (a target with a fragment, like `/#/sso`, gets `?error=…` appended), instead of a JSON error; a 5xx still answers JSON.
 
 `samlPlugin` is adapter-agnostic — the Fastify, Express and Hono adapters all
 parse the `application/x-www-form-urlencoded` ACS POST. Register it after `authPlugin`.

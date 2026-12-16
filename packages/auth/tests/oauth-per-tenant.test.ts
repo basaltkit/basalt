@@ -285,3 +285,63 @@ describe.each(availableAdapters)('OAuth callback per host, delivery: code (%s)',
     expect(forged.status).toBe(400)
   })
 })
+
+/** LexFirma E27 + E28 · a provider's ?error= callback, and failures sent back to the app instead of JSON. */
+describe.each(availableAdapters)('OAuth callback failures (%s)', (adapter) => {
+  const begin = async () => {
+    const start = await harness!.call({ method: 'GET', url: '/auth/oauth/entra' })
+    const state = new URL(String(start.headers['location'])).searchParams.get('state')!
+    const cookie = String([start.headers['set-cookie']].flat()[0]).split(';')[0]!
+    return { state, cookie }
+  }
+  const failing = (async () => ({ ok: false, status: 500, text: async () => 'boom' })) as unknown as typeof fetch
+  const routes = (extra: Partial<Parameters<typeof oauthRoutes>[0]> = {}) => oauthRoutes({ callbackBaseUrl: 'https://app.test', ...extra })
+  const plugins = (fetchImpl: typeof fetch = tokenFetch) => [
+    authPlugin({ users: new MemoryUserSource(), secret, hasher: fastHasher }),
+    oauthPlugin({ secret, fetch: fetchImpl, providers: [provider('apex')] }),
+  ]
+
+  it('?error=access_denied with a valid state → 401 AUTH_OAUTH_DENIED (the state is spent); a forged or replayed one → state invalid', async () => {
+    harness = await boot(adapter, plugins(), routes())
+    const { state, cookie } = await begin()
+    const url = `/auth/oauth/entra/callback?error=access_denied&error_description=${encodeURIComponent('User <b>cancelled</b>')}&state=${encodeURIComponent(state)}`
+    const denied = await harness.call({ method: 'GET', url, headers: { cookie } })
+    expect(denied.status).toBe(401)
+    expect(denied.body.error.code).toBe('AUTH_OAUTH_DENIED')
+    expect(denied.body.error.details).toEqual({ error: 'access_denied' })
+    expect(JSON.stringify(denied.body)).not.toContain('cancelled')
+    const replay = await harness.call({ method: 'GET', url, headers: { cookie } })
+    expect(replay.body.error.code).toBe('AUTH_OAUTH_STATE_INVALID')
+    const forged = await harness.call({ method: 'GET', url: '/auth/oauth/entra/callback?error=access_denied&state=x.y', headers: { cookie } })
+    expect(forged.body.error.code).toBe('AUTH_OAUTH_STATE_INVALID')
+    const other = await begin()
+    const noCookie = await harness.call({ method: 'GET', url: `/auth/oauth/entra/callback?error=access_denied&state=${encodeURIComponent(other.state)}` })
+    expect(noCookie.body.error.code).toBe('AUTH_OAUTH_STATE_INVALID')
+    const empty = await harness.call({ method: 'GET', url: `/auth/oauth/entra/callback?state=${encodeURIComponent(other.state)}`, headers: { cookie: other.cookie } })
+    expect(empty.status).toBe(400)
+    expect(empty.body.error.code).toBe('AUTH_OAUTH_CALLBACK_INVALID')
+  })
+
+  it('errorRedirect: a 4xx goes back to the app (path on the callback host, hash routers kept); a 5xx stays JSON', async () => {
+    harness = await boot(adapter, plugins(), routes({ errorRedirect: '/sso/erro' }))
+    const a = await begin()
+    const denied = await harness.call({ method: 'GET', url: `/auth/oauth/entra/callback?error=access_denied&state=${encodeURIComponent(a.state)}`, headers: { cookie: a.cookie } })
+    expect(denied.status).toBe(302)
+    expect(denied.headers['location']).toBe('https://app.test/sso/erro#error=AUTH_OAUTH_DENIED&provider_error=access_denied')
+    const expired = await harness.call({ method: 'GET', url: '/auth/oauth/entra/callback?code=c&state=x.y', headers: { cookie: a.cookie } })
+    expect(expired.headers['location']).toBe('https://app.test/sso/erro#error=AUTH_OAUTH_STATE_INVALID')
+    await harness.close()
+
+    harness = await boot(adapter, plugins(), routes({ errorRedirect: '/#/sso' }))
+    const b = await begin()
+    const hashRouter = await harness.call({ method: 'GET', url: `/auth/oauth/entra/callback?error=login_required&state=${encodeURIComponent(b.state)}`, headers: { cookie: b.cookie } })
+    expect(hashRouter.headers['location']).toBe('https://app.test/#/sso?error=AUTH_OAUTH_DENIED&provider_error=login_required')
+    await harness.close()
+
+    harness = await boot(adapter, plugins(failing), routes({ errorRedirect: '/sso/erro' }))
+    const c = await begin()
+    const upstream = await harness.call({ method: 'GET', url: `/auth/oauth/entra/callback?code=c&state=${encodeURIComponent(c.state)}`, headers: { cookie: c.cookie } })
+    expect(upstream.status).toBe(502)
+    expect(upstream.body.error.code).toBe('AUTH_OAUTH_EXCHANGE_FAILED')
+  })
+})
