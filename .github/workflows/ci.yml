@@ -155,6 +155,12 @@ jobs:
       - name: Integration tests (real PostgreSQL)
         run: pnpm --filter pg-integration test:integration
 
+      - name: Deferred audit chaining (real PostgreSQL)
+        # A superuser URL: the test creates and drops its own database and role.
+        run: pnpm --filter @basaltkit/audit-prisma exec vitest run tests/postgres-staged.test.ts
+        env:
+          BASALT_TEST_PG_URL: postgresql://basalt:basalt@localhost:5432/basalt_test
+
   # Prisma 8 readiness (release candidate): schema-per-tenant on @prisma/orm-postgres,
   # the RC pinned by apps/prisma8-integration and the lockfile. The harness works in its
   # own database (basalt_prisma8) on this server, so it never touches the Prisma 7

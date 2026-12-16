@@ -449,6 +449,9 @@ export function assertSessionOptions(options: Pick<AuthOptions, 'sessionCookie' 
   resolveSessionIdle(options.sessionIdleTtl, options.sessions)
 }
 
+/** Runs `fn` inside one transaction and returns its result: see {@link AuthOptions.transaction}. */
+export type AuthTransactionRunner = <T>(fn: () => Promise<T>) => Promise<T>
+
 export interface AuthOptions {
   users: UserSource
   secret: string
@@ -474,6 +477,19 @@ export interface AuthOptions {
   sessionIdleTtl?: DurationInput
   sessionCookie?: SessionCookieOptions
   hooks?: HookBus
+  /**
+   * Runs the writes of a successful operation and the hook that reports it as
+   * one unit — `(fn) => prisma.$transaction((tx) => txStorage.run(tx, fn))`,
+   * with stores that read the open transaction (`new PrismaUserSource(() =>
+   * txStorage.getStore() ?? prisma)`). With `auditPlugin({ chaining: 'deferred',
+   * ambientTransaction })` the captured `auth:*` entry then commits or rolls
+   * back with the change it describes. Join a transaction already open in the
+   * context rather than nest. Hooks run inside it: send mail through an outbox.
+   * Failure events (`auth:login_failed`, `auth:mfa_failed`, …) stay outside, so
+   * the refused attempt is recorded although the operation throws. Password
+   * hashing happens before it opens. Default: no transaction (BK-U23).
+   */
+  transaction?: AuthTransactionRunner
   /** Brute-force lockout (per email). Enabled by default; pass `false` to disable. */
   loginThrottle?: LoginThrottle | false
   /**
@@ -609,6 +625,7 @@ export class Auth {
   private readonly sessionTouchEveryMs: number
   private readonly sessionCookie: Required<SessionCookieOptions>
   private readonly hooks: HookBus | undefined
+  private readonly transaction: AuthTransactionRunner | undefined
   private readonly throttle: LoginThrottle | undefined
   private readonly ipThrottle: LoginThrottle | undefined
   private readonly requestThrottle: LoginThrottle | undefined
@@ -646,6 +663,7 @@ export class Auth {
     this.sessionTouchEveryMs = Math.min(MAX_SESSION_TOUCH_INTERVAL_MS, (this.sessionIdleMs ?? 0) / 4)
     this.sessionCookie = resolveSessionCookie(options.sessionCookie)
     this.hooks = options.hooks
+    this.transaction = options.transaction
     const shared = options.throttleStore ? { store: options.throttleStore } : {}
     this.throttle =
       options.loginThrottle === false
@@ -703,9 +721,18 @@ export class Auth {
     if (opts.emailVerified === true && typeof this.users.update !== 'function') throw new UserUpdateUnsupportedError()
     const email = canonicalEmail(rawEmail)
     if (await this.users.findByEmail(email)) throw new EmailTakenError()
-    const user = await this.createUser(email, await this.hasher.hash(password), opts.emailVerified === true)
-    await this.hooks?.emit('auth:registered', { user: publicUser(user) })
+    const passwordHash = await this.hasher.hash(password)
+    const user = await this.atomic(async () => {
+      const created = await this.createUser(email, passwordHash, opts.emailVerified === true)
+      await this.hooks?.emit('auth:registered', { user: publicUser(created) })
+      return created
+    })
     return publicUser(user)
+  }
+
+  /** The writes of a successful operation and its hook, in `options.transaction` when set. */
+  private atomic<T>(fn: () => Promise<T>): Promise<T> {
+    return this.transaction ? this.transaction(fn) : fn()
   }
 
   /**
@@ -832,14 +859,13 @@ export class Auth {
       // the account unverified rather than fail after the row exists: a
       // half-done first login would leave an unlinked, unverified row that
       // every later login refuses to adopt (`AUTH_SOCIAL_LINK_REFUSED`).
-      user = await this.createUser(
-        email,
-        await this.hasher.hash(randomBytes(32).toString('hex')),
-        options.emailVerified === true,
-        'keep',
-      )
+      const passwordHash = await this.hasher.hash(randomBytes(32).toString('hex'))
+      user = await this.atomic(async () => {
+        const fresh = await this.createUser(email, passwordHash, options.emailVerified === true, 'keep')
+        await this.hooks?.emit('auth:registered', { user: publicUser(fresh) })
+        return fresh
+      })
       created = true
-      await this.hooks?.emit('auth:registered', { user: publicUser(user) })
     } else {
       if (options.emailVerified !== true) throw new SocialLinkRefusedError()
       if (identity && options.subjectConflict !== 'link' && user.emailVerified) {
@@ -860,11 +886,12 @@ export class Auth {
 
   /** Records the link; a concurrent first login that bound the subject elsewhere wins. */
   private async linkIdentity(identity: { provider: string; subject: string }, user: AuthUser, email: string): Promise<void> {
-    const inserted = await this.accountLinks.create({ ...identity, userId: user.id, email, createdAt: Date.now() })
-    if (inserted) {
-      await this.hooks?.emit('auth:account_linked', { user: publicUser(user), provider: identity.provider })
-      return
-    }
+    const inserted = await this.atomic(async () => {
+      const ok = await this.accountLinks.create({ ...identity, userId: user.id, email, createdAt: Date.now() })
+      if (ok) await this.hooks?.emit('auth:account_linked', { user: publicUser(user), provider: identity.provider })
+      return ok
+    })
+    if (inserted) return
     const existing = await this.accountLinks.find(identity.provider, identity.subject)
     if (existing?.userId !== user.id) throw new AccountLinkConflictError()
   }
@@ -996,8 +1023,11 @@ export class Auth {
     await this.assertCanSignIn(user)
     await this.assertSignInMethod(user, via)
     const claims = await this.customClaims(user, 'social', amr)
-    const tokens = await this.issueTokens(user.id, undefined, amr, claims)
-    await this.hooks?.emit('auth:login', { user: publicUser(user) })
+    const tokens = await this.atomic(async () => {
+      const issued = await this.issueTokens(user.id, undefined, amr, claims)
+      await this.hooks?.emit('auth:login', { user: publicUser(user) })
+      return issued
+    })
     return { user: publicUser(user), tokens, created, amr }
   }
 
@@ -1007,20 +1037,20 @@ export class Auth {
    * every credential they may hold is revoked before the verified owner gets in.
    */
   private async adoptUnverifiedAccount(user: AuthUser): Promise<AuthUser> {
-    if (!this.users.update) throw new SocialLinkRefusedError()
-    const adopted =
-      (await this.users.update(user.id, {
-        passwordHash: await this.hasher.hash(randomBytes(32).toString('hex')),
-        emailVerified: true,
-      })) ?? user
-    await this.refreshTokens.revokeAllForUser?.(user.id)
-    await this.sessions.deleteAllForUser?.(user.id)
-    await this.tokenVersions?.increment(user.id)
-    await this.mfa.delete(user.id)
-    // A provider account linked by whoever registered it is a login credential too.
-    await this.accountLinks.deleteAllForUser(user.id)
-    await this.hooks?.emit('auth:social_account_adopted', { user: publicUser(adopted) })
-    return adopted
+    const update = this.users.update?.bind(this.users)
+    if (!update) throw new SocialLinkRefusedError()
+    const passwordHash = await this.hasher.hash(randomBytes(32).toString('hex'))
+    return this.atomic(async () => {
+      const adopted = (await update(user.id, { passwordHash, emailVerified: true })) ?? user
+      await this.refreshTokens.revokeAllForUser?.(user.id)
+      await this.sessions.deleteAllForUser?.(user.id)
+      await this.tokenVersions?.increment(user.id)
+      await this.mfa.delete(user.id)
+      // A provider account linked by whoever registered it is a login credential too.
+      await this.accountLinks.deleteAllForUser(user.id)
+      await this.hooks?.emit('auth:social_account_adopted', { user: publicUser(adopted) })
+      return adopted
+    })
   }
 
   /**
@@ -1063,11 +1093,11 @@ export class Auth {
       await this.hooks?.emit('auth:register_existing_email', { email })
       return
     }
-    const user = await this.users.create({
-      email,
-      passwordHash: await this.hasher.hash(password),
+    const passwordHash = await this.hasher.hash(password)
+    await this.atomic(async () => {
+      const user = await this.users.create({ email, passwordHash })
+      await this.hooks?.emit('auth:registered', { user: publicUser(user) })
     })
-    await this.hooks?.emit('auth:registered', { user: publicUser(user) })
   }
 
   /** Verifies credentials without side effects. Null on failure. */
@@ -1163,8 +1193,11 @@ export class Auth {
     const claims = await this.customClaims(user, 'login', amr)
     await this.throttle?.reset(key)
     if (ipKey) await this.ipThrottle?.release(ipKey)
-    const tokens = await this.issueTokens(user.id, undefined, amr, claims)
-    await this.hooks?.emit('auth:login', { user: publicUser(user) })
+    const tokens = await this.atomic(async () => {
+      const issued = await this.issueTokens(user.id, undefined, amr, claims)
+      await this.hooks?.emit('auth:login', { user: publicUser(user) })
+      return issued
+    })
     return { user: publicUser(user), tokens, amr }
   }
 
@@ -1406,12 +1439,14 @@ export class Auth {
 
   async logout(sessionId: string): Promise<void> {
     const { rawId } = this.parseSessionId(sessionId)
-    const session = await this.sessions.find(rawId)
-    await this.sessions.delete(rawId)
-    if (session) {
-      const user = await this.users.findById(session.userId)
-      if (user) await this.hooks?.emit('auth:logout', { user: publicUser(user) })
-    }
+    await this.atomic(async () => {
+      const session = await this.sessions.find(rawId)
+      await this.sessions.delete(rawId)
+      if (session) {
+        const user = await this.users.findById(session.userId)
+        if (user) await this.hooks?.emit('auth:logout', { user: publicUser(user) })
+      }
+    })
   }
 
   // --- email verification --------------------------------------------------
@@ -1425,16 +1460,22 @@ export class Auth {
   async requestEmailVerification(email: string): Promise<{ user: PublicUser; token: string } | null> {
     const user = await this.users.findByEmail(canonicalEmail(email))
     if (!user || !(await this.allowEmailRequest('verify_email', user.id))) return null
-    const token = await this.issueOneTimeToken(user.id, 'verify_email', this.verificationTtl)
-    await this.hooks?.emit('auth:verify_requested', { user: publicUser(user), token })
+    const token = await this.atomic(async () => {
+      const minted = await this.issueOneTimeToken(user.id, 'verify_email', this.verificationTtl)
+      await this.hooks?.emit('auth:verify_requested', { user: publicUser(user), token: minted })
+      return minted
+    })
     return { user: publicUser(user), token }
   }
 
   /** Consumes a verification token and marks the user's email verified. */
   async verifyEmail(token: string): Promise<PublicUser> {
-    const record = await this.consumeToken(token, 'verify_email')
-    const user = await this.updateUser(record.userId, { emailVerified: true })
-    await this.hooks?.emit('auth:email_verified', { user: publicUser(user) })
+    const user = await this.atomic(async () => {
+      const record = await this.consumeToken(token, 'verify_email')
+      const verified = await this.updateUser(record.userId, { emailVerified: true })
+      await this.hooks?.emit('auth:email_verified', { user: publicUser(verified) })
+      return verified
+    })
     return publicUser(user)
   }
 
@@ -1460,8 +1501,11 @@ export class Auth {
   async requestPasswordReset(email: string): Promise<{ user: PublicUser; token: string } | null> {
     const user = await this.users.findByEmail(canonicalEmail(email))
     if (!user || !(await this.allowEmailRequest('reset_password', user.id))) return null
-    const token = await this.issueOneTimeToken(user.id, 'reset_password', this.resetTtl)
-    await this.hooks?.emit('auth:password_reset_requested', { user: publicUser(user), token })
+    const token = await this.atomic(async () => {
+      const minted = await this.issueOneTimeToken(user.id, 'reset_password', this.resetTtl)
+      await this.hooks?.emit('auth:password_reset_requested', { user: publicUser(user), token: minted })
+      return minted
+    })
     return { user: publicUser(user), token }
   }
 
@@ -1470,18 +1514,20 @@ export class Auth {
    * session/refresh token for the user (a reset logs everyone else out).
    */
   async resetPassword(token: string, newPassword: string): Promise<PublicUser> {
-    const record = await this.consumeToken(token, 'reset_password')
-    const user = await this.updateUser(record.userId, {
-      passwordHash: await this.hasher.hash(newPassword),
+    const passwordHash = await this.hasher.hash(newPassword)
+    const user = await this.atomic(async () => {
+      const record = await this.consumeToken(token, 'reset_password')
+      const updated = await this.updateUser(record.userId, { passwordHash })
+      // A reset must lock out anyone already in — both token-based clients and
+      // active server-side sessions (cookie logins survived this before).
+      await this.refreshTokens.revokeAllForUser?.(updated.id)
+      await this.sessions.deleteAllForUser?.(updated.id)
+      // Bump the token version so outstanding access tokens are rejected before
+      // their TTL expires (no-op unless a TokenVersionStore is configured).
+      await this.tokenVersions?.increment(updated.id)
+      await this.hooks?.emit('auth:password_reset', { user: publicUser(updated) })
+      return updated
     })
-    // A reset must lock out anyone already in — both token-based clients and
-    // active server-side sessions (cookie logins survived this before).
-    await this.refreshTokens.revokeAllForUser?.(user.id)
-    await this.sessions.deleteAllForUser?.(user.id)
-    // Bump the token version so outstanding access tokens are rejected before
-    // their TTL expires (no-op unless a TokenVersionStore is configured).
-    await this.tokenVersions?.increment(user.id)
-    await this.hooks?.emit('auth:password_reset', { user: publicUser(user) })
     return publicUser(user)
   }
 
@@ -1558,13 +1604,15 @@ export class Auth {
     if (step === null) throw new MfaInvalidCodeError()
 
     const recoveryCodes = Array.from({ length: 10 }, () => this.generateRecoveryCode())
-    await this.mfa.set(userId, {
-      secret: record.secret,
-      enabled: true,
-      recoveryCodes: recoveryCodes.map((c) => this.hashRecoveryCode(c)),
+    await this.atomic(async () => {
+      await this.mfa.set(userId, {
+        secret: record.secret,
+        enabled: true,
+        recoveryCodes: recoveryCodes.map((c) => this.hashRecoveryCode(c)),
+      })
+      const user = await this.users.findById(userId)
+      if (user) await this.hooks?.emit('auth:mfa_enabled', { user: publicUser(user) })
     })
-    const user = await this.users.findById(userId)
-    if (user) await this.hooks?.emit('auth:mfa_enabled', { user: publicUser(user) })
     return { recoveryCodes }
   }
 
@@ -1572,9 +1620,11 @@ export class Auth {
   async disableMfa(userId: string, code: string): Promise<void> {
     if (!(await this.isMfaEnabled(userId))) throw new MfaNotEnrolledError()
     if (!(await this.verifyMfaCode(userId, code))) throw new MfaInvalidCodeError()
-    await this.mfa.delete(userId)
-    const user = await this.users.findById(userId)
-    if (user) await this.hooks?.emit('auth:mfa_disabled', { user: publicUser(user) })
+    await this.atomic(async () => {
+      await this.mfa.delete(userId)
+      const user = await this.users.findById(userId)
+      if (user) await this.hooks?.emit('auth:mfa_disabled', { user: publicUser(user) })
+    })
   }
 
   /**

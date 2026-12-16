@@ -589,6 +589,44 @@ reading its head, so concurrent transactions extending the same chain take turns
 `AuditChainConflictError` (409) and aborts your transaction: retry it like any
 serialization failure.
 
+#### Deferred chaining: no chain lock in your transaction {#audit-deferred-chaining}
+
+With the inline mode above, every transaction that records into a chain holds the
+chain's lock from the `record()` to its `COMMIT`: writers take turns, and under
+`Serializable` they can still conflict. On PostgreSQL, `chaining: 'deferred'`
+removes the lock from the request path:
+
+```ts
+auditPlugin({
+  store: new PrismaAuditStore(prisma),
+  integrity: { mode: 'hash-chain', key: process.env.AUDIT_CHAIN_KEY! },
+  chaining: 'deferred',
+  ambientTransaction: () => txStorage.getStore(), // optional: refuses a record() outside the open transaction
+})
+```
+
+`record(…, { tx })` now only **stages** the entry: one insert in your
+transaction, sealed with an HMAC under the chain key, so it commits or rolls back
+with the change. A background sealer (one per process; several processes take
+turns per chain) chains the committed entries in staging order, and they appear
+in `trail()` once sealed. An entry altered while staged stops the sealer
+(`AuditStagedTamperError`) until the owner quarantines it. Hooks fired inside the
+`ambientTransaction` join it. `audit:verify --staged --max-staged-age` alerts on
+a sealer that has fallen behind.
+
+It needs `@basaltkit/audit` ≥ 3.6 and `@basaltkit/audit-prisma` ≥ 2.4: two more
+models and one SQL file (`audit_seal`, the guard trigger, `CACHE 1`). See
+[the setup steps](/reference/packages/audit-prisma#deferred-chaining-postgresql).
+MySQL has no deferred mode.
+
+The framework's own events can join the transaction too. `authPlugin({ transaction })`
+and `apiKeysPlugin({ transaction })` run each successful auth operation's writes
+together with its `auth:*` hook, and `prismaAuthStores(() => txs.getStore() ?? prisma)`
+makes the stores write through the open transaction. The captured entry then
+commits or rolls back with the login, reset or key it describes. Failure events
+(`auth:login_failed`, …) stay outside, so a refused attempt is still recorded. See
+[the auth reference](/reference/packages/auth#hooks-events).
+
 #### Attributing non-human callers {#attributing-non-human-callers}
 
 Inside a request the actor is `ctx().user?.id`, so a caller without a user (a

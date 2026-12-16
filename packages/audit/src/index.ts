@@ -1,15 +1,18 @@
-import { createHmac, randomBytes } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { createToken, definePlugin, ensureMetadata, tryCtx, type RequestContext } from '@basaltkit/core'
 import { EVENTS } from '@basaltkit/events'
 import {
   AUDIT_CHAIN_GENESIS,
   AUDIT_ERASED,
   AUDIT_REDACTED_EVENT,
+  AUDIT_STAGED_QUARANTINED_EVENT,
   AUDIT_SYSTEM_CHAIN,
   AuditChainConflictError,
   AuditEntryNotFoundError,
   AuditRedactionConflictError,
   AuditRedactionRefusedError,
+  AuditOutsideTransactionError,
+  AuditStagedTamperError,
   assertAuditKeyId,
   assertIntegrityKey,
   auditChainKey,
@@ -17,6 +20,8 @@ import {
   auditRedactionState,
   auditStableJson,
   checkAuditHash,
+  checkAuditStagedMac,
+  computeAuditStagedMac,
   type AuditIntegrityKey,
   type AuditSigningKey,
   computeAuditHashV2,
@@ -162,6 +167,14 @@ export interface AuditRedactionWrite {
   redaction: AuditRedactionMarker
   /** Appended in the same transaction, with `append()`'s `(chain, seq)` conflict semantics. */
   attestation: AuditEntry
+  /**
+   * The attestation linked to a given head. A store that serializes with the
+   * deferred sealer (it takes the chain's lock) calls it UNDER that lock, with
+   * the head read in its transaction, and appends what it returns instead of
+   * `attestation` — so a sealer moving the head cannot make the attestation
+   * conflict. Other stores ignore it and append `attestation`.
+   */
+  link?: (head: AuditChainHead | undefined) => AuditEntry
 }
 
 export interface AuditQuery {
@@ -340,6 +353,122 @@ export interface AuditStore {
   lockChain?(tenantId: string | undefined): Promise<void>
 }
 
+// ─── Deferred chaining (RFC 0006) ────────────────────────────────────────────
+
+/**
+ * An entry waiting to be chained (`chaining: 'deferred'`): the draft as
+ * `record()` built it — no `seq`, `prevHash`, `hash` or `nonce` yet — and the
+ * seal of its content ({@link computeAuditStagedMac}).
+ */
+export interface AuditStagedEntry extends AuditEntry {
+  readonly mac: string
+  /** When it was staged (epoch ms), as the store records it. */
+  readonly stagedAt?: number | undefined
+  /** The store's staging order (opaque, increasing). */
+  readonly pos?: string | undefined
+}
+
+/** The chain position the sealer gives one staged entry. */
+export interface AuditSealLink {
+  id: string
+  seq: number
+  prevHash: string
+  hash: string
+  nonce?: string | undefined
+}
+
+/**
+ * Called by {@link AuditStore.sealChain} inside its transaction, with the
+ * oldest staged rows of the chain (in staging order) and the chain head read
+ * in that transaction. Returns their links — or throws
+ * {@link AuditStagedTamperError}, which must abort the transaction.
+ */
+export type AuditSealLinker = (rows: AuditStagedEntry[], head: AuditChainHead | undefined) => AuditSealLink[]
+
+/** What is waiting to be chained. */
+export interface AuditStagedStats {
+  count: number
+  /** `stagedAt` of the oldest staged entry (epoch ms), `undefined` when none. */
+  oldestStagedAt: number | undefined
+}
+
+/** One quarantined staged entry, as {@link Audit.quarantineStaged} returns it. */
+export interface AuditQuarantineResult {
+  /** The entry as it was found in staging. */
+  entry: AuditStagedEntry
+  /** Whether its content still matched its seal. */
+  macValid: boolean
+  /** The `audit:staged-quarantined` attestation appended to the chain. */
+  attestation: AuditEntry
+}
+
+/**
+ * The staging half of a store (`chaining: 'deferred'`). A store implements all
+ * of it or none; `Audit` checks at construction.
+ */
+export interface AuditStagingStore {
+  /** Writes one staged entry (inside the caller's transaction when the store came from `inTransaction`). */
+  stage(entry: AuditStagedEntry): Promise<void>
+  /** Chains (tenant ids, `undefined` = system) that have staged entries. */
+  stagedChains(): Promise<Array<string | undefined>>
+  /**
+   * One sealing batch of one chain, atomically: take the chain's sealer lock
+   * WITHOUT waiting (another sealer holds it → return -1), read at most `limit`
+   * staged rows of the chain in staging order and the chain head, call `link`,
+   * then move exactly those rows into the chain with those links and remove
+   * them from staging. Returns how many were sealed. On any error nothing is
+   * written. The rows are selected by staging order with no high-water mark:
+   * a row that commits late is simply among the oldest of a later batch.
+   */
+  sealChain(tenantId: string | undefined, limit: number, link: AuditSealLinker): Promise<number>
+  stagedStats(): Promise<AuditStagedStats>
+  /** Staged rows after `afterPos` (exclusive) in staging order, at most `limit` — for `verifyStaged()`. */
+  readStaged(range: { afterPos?: string | undefined; limit: number }): Promise<AuditStagedEntry[]>
+}
+
+/**
+ * Removes one staged entry WITHOUT chaining it, keeping it in a quarantine
+ * record, and appends the attestation `make` builds — atomically, under the
+ * chain's sealer lock. Only a store opened with the database owner's
+ * credentials can do it: the application's role cannot remove staged entries.
+ */
+export interface AuditQuarantineStore {
+  quarantineStaged(
+    entryId: string,
+    record: { reasonRef: string; authorizedBy: string },
+    make: (entry: AuditStagedEntry, head: AuditChainHead | undefined) => { attestation: AuditEntry; macValid: boolean },
+  ): Promise<AuditQuarantineResult>
+}
+
+/**
+ * What every staging store must check before it moves a batch (the SQL store
+ * does it in the database): the links start right after the head, are
+ * contiguous, and name exactly the rows read, in staging order.
+ */
+export function assertSealBatch(rows: readonly AuditStagedEntry[], links: readonly AuditSealLink[], head: AuditChainHead | undefined): void {
+  if (links.length !== rows.length) throw new TypeError('sealChain: one link per staged row')
+  let seq = head?.seq ?? 0
+  let prev = head?.hash ?? AUDIT_CHAIN_GENESIS
+  for (let i = 0; i < links.length; i++) {
+    const l = links[i]!
+    if (l.id !== rows[i]!.id) throw new TypeError('sealChain: links out of staging order')
+    if (l.seq !== seq + 1 || l.prevHash !== prev) throw new AuditChainConflictError(rows[i]!.tenantId, l.seq)
+    seq = l.seq
+    prev = l.hash
+  }
+}
+
+function isStagingStore(store: AuditStore): store is AuditStore & AuditStagingStore {
+  const s = store as Partial<AuditStagingStore>
+  return (
+    typeof s.stage === 'function' &&
+    typeof s.stagedChains === 'function' &&
+    typeof s.sealChain === 'function' &&
+    typeof s.stagedStats === 'function' &&
+    typeof s.readStaged === 'function'
+  )
+}
+
 /**
  * Deep-frozen copy of a payload: history handed out by `record()` / `trail()`
  * must not be editable through a nested reference (that would silently change
@@ -369,10 +498,82 @@ function deepFreeze<T>(value: T): T {
   return value
 }
 
-export class MemoryAuditStore implements AuditStore {
+export class MemoryAuditStore implements AuditStore, AuditStagingStore, AuditQuarantineStore {
   private readonly entries: AuditEntry[] = []
   /** `(chain, seq)` pairs taken — the in-memory equivalent of the SQL unique index. */
   private readonly chainSlots = new Set<string>()
+  /** Entries waiting to be chained (`chaining: 'deferred'`), in staging order. */
+  private readonly staged: AuditStagedEntry[] = []
+  private stagePos = 0
+  /** Quarantined staged entries, with who authorized it and why. */
+  readonly quarantined: Array<{ entry: AuditStagedEntry; reasonRef: string; authorizedBy: string; attestationId: string }> = []
+  private sealing = false
+
+  async stage(entry: AuditStagedEntry): Promise<void> {
+    if (this.staged.some((e) => e.id === entry.id) || this.entries.some((e) => e.id === entry.id)) {
+      throw new TypeError(`MemoryAuditStore: entry ${entry.id} is already staged or chained`)
+    }
+    this.staged.push(Object.freeze({ ...entry, payload: frozenPayload(entry.payload), pos: String(++this.stagePos), stagedAt: entry.stagedAt ?? Date.now() }))
+  }
+
+  async stagedChains(): Promise<Array<string | undefined>> {
+    return [...new Set(this.staged.map((e) => auditChainKey(e.tenantId)))].map(parseAuditChainKey)
+  }
+
+  async sealChain(tenantId: string | undefined, limit: number, link: AuditSealLinker): Promise<number> {
+    if (this.sealing) return -1
+    this.sealing = true
+    try {
+      const chain = auditChainKey(tenantId)
+      const rows = this.staged.filter((e) => auditChainKey(e.tenantId) === chain).slice(0, limit)
+      if (rows.length === 0) return 0
+      const links = link(rows, await this.chainHead(tenantId))
+      assertSealBatch(rows, links, await this.chainHead(tenantId))
+      // Synchronous from here: the move is one atomic step in memory.
+      for (let i = 0; i < rows.length; i++) {
+        const { mac: _mac, stagedAt: _stagedAt, pos: _pos, ...entry } = rows[i]!
+        const l = links[i]!
+        const slot = `${chain}#${l.seq}`
+        this.chainSlots.add(slot)
+        this.entries.push(Object.freeze({ ...entry, seq: l.seq, prevHash: l.prevHash, hash: l.hash, ...(l.nonce !== undefined ? { nonce: l.nonce } : {}) }))
+        this.staged.splice(this.staged.indexOf(rows[i]!), 1)
+      }
+      return rows.length
+    } finally {
+      this.sealing = false
+    }
+  }
+
+  async stagedStats(): Promise<AuditStagedStats> {
+    return { count: this.staged.length, oldestStagedAt: this.staged.reduce<number | undefined>((m, e) => (m === undefined || e.stagedAt! < m ? e.stagedAt : m), undefined) }
+  }
+
+  async readStaged(range: { afterPos?: string | undefined; limit: number }): Promise<AuditStagedEntry[]> {
+    assertAuditLimit(range.limit)
+    const after = range.afterPos === undefined ? 0 : Number(range.afterPos)
+    return this.staged.filter((e) => Number(e.pos) > after).slice(0, range.limit)
+  }
+
+  async quarantineStaged(
+    entryId: string,
+    record: { reasonRef: string; authorizedBy: string },
+    make: (entry: AuditStagedEntry, head: AuditChainHead | undefined) => { attestation: AuditEntry; macValid: boolean },
+  ): Promise<AuditQuarantineResult> {
+    const entry = this.staged.find((e) => e.id === entryId)
+    if (entry === undefined) throw new AuditEntryNotFoundError()
+    const { attestation, macValid } = make(entry, await this.chainHead(entry.tenantId))
+    await this.append(attestation)
+    this.staged.splice(this.staged.indexOf(entry), 1)
+    this.quarantined.push({ entry, ...record, attestationId: attestation.id })
+    return { entry, macValid, attestation }
+  }
+
+  /** Test helper: what a writer with direct access to the staging table could do. */
+  tamperStaged(entryId: string, change: Partial<AuditEntry>): void {
+    const i = this.staged.findIndex((e) => e.id === entryId)
+    if (i < 0) throw new AuditEntryNotFoundError()
+    this.staged[i] = Object.freeze({ ...this.staged[i]!, ...change })
+  }
 
   async append(entry: AuditEntry): Promise<void> {
     if (entry.seq !== undefined) {
@@ -1102,6 +1303,32 @@ export interface AuditOptions {
    * `undefined` for an entry about nothing in particular.
    */
   subject?: AuditSubjectResolver
+  /**
+   * When a chained entry gets its place in the chain.
+   *
+   * - `'inline'` (default): `record()` reads the head and appends the chained
+   *   entry at once — through the caller's transaction with `{ tx }`, under a
+   *   lock held until it ends. Every writer of a chain takes turns from that
+   *   moment to its COMMIT, and inside a REPEATABLE READ / SERIALIZABLE
+   *   transaction the head is read from the transaction's snapshot, so
+   *   concurrent writers fail with a conflict.
+   * - `'deferred'`: `record()` only STAGES the entry (one insert, through the
+   *   caller's transaction with `{ tx }`, so it commits or rolls back with the
+   *   change), sealed with {@link computeAuditStagedMac}. A single sealer
+   *   ({@link Audit.seal}, run by the plugin in the background) later chains the
+   *   committed staged entries. No lock in the request path, any isolation
+   *   level. Needs `integrity: 'hash-chain'` and a store implementing
+   *   {@link AuditStagingStore}. Entries reach `trail()` once sealed.
+   */
+  chaining?: 'inline' | 'deferred'
+  /**
+   * The transaction open in the current async context, if any (the app's own
+   * AsyncLocalStorage). With it, `record()` without `{ tx }` while a
+   * transaction is open — or with a `tx` that is not that one — throws
+   * {@link AuditOutsideTransactionError} instead of writing outside it; in
+   * `'deferred'` mode, hook and event captures join that transaction.
+   */
+  ambientTransaction?: () => unknown
 }
 
 /** Derives an entry's subject from its event and raw payload — see {@link AuditOptions.subject}. */
@@ -1473,6 +1700,16 @@ export class Audit {
   private readonly fieldPolicyKey: PseudonymizationKey | undefined
   /** Per-chain in-process mutex: appends to one chain run one at a time. */
   private readonly chainLocks = new Map<string, Promise<void>>()
+  private readonly deferred: boolean
+  private readonly ambientTransaction: (() => unknown) | undefined
+  private readonly sealState: {
+    lastAttemptAt: number | undefined
+    lastSuccessAt: number | undefined
+    lastError: { code: string; message: string; at: number } | undefined
+    halted: boolean
+    sealedTotal: number
+    errorsTotal: number
+  } = { lastAttemptAt: undefined, lastSuccessAt: undefined, lastError: undefined, halted: false, sealedTotal: 0, errorsTotal: 0 }
 
   constructor(
     private readonly store: AuditStore,
@@ -1523,6 +1760,22 @@ export class Audit {
     const fields = compileFieldPolicies(options.fieldPolicies, options.fieldPolicyKey)
     this.fieldPolicies = fields.policies
     this.fieldPolicyKey = fields.key
+    const chaining = options.chaining ?? 'inline'
+    if (chaining !== 'inline' && chaining !== 'deferred') throw new TypeError(`Unknown audit chaining mode: ${String(chaining)}`)
+    this.deferred = chaining === 'deferred'
+    if (this.deferred) {
+      if (!this.chainEnabled) throw new TypeError("Audit chaining 'deferred' needs integrity 'hash-chain': there is nothing to defer without a chain")
+      if (!isStagingStore(store)) {
+        throw new TypeError(
+          "Audit chaining 'deferred' needs a store implementing stage/stagedChains/sealChain/stagedStats/readStaged " +
+            '(MemoryAuditStore, @basaltkit/audit-prisma >= 2.3 with the AuditStaged model).',
+        )
+      }
+    }
+    if (options.ambientTransaction !== undefined && typeof options.ambientTransaction !== 'function') {
+      throw new TypeError('Audit: options.ambientTransaction must be a function () => tx | undefined')
+    }
+    this.ambientTransaction = options.ambientTransaction
   }
 
   /**
@@ -1543,14 +1796,235 @@ export class Audit {
     if (event === AUDIT_REDACTED_EVENT) {
       throw new TypeError(`audit.record: "${AUDIT_REDACTED_EVENT}" is reserved — only Audit.redact() writes it`)
     }
+    if (event === AUDIT_STAGED_QUARANTINED_EVENT) {
+      throw new TypeError(`audit.record: "${AUDIT_STAGED_QUARANTINED_EVENT}" is reserved — only Audit.quarantineStaged() writes it`)
+    }
     const draft = this.build('manual', event, payload, scope)
+    const ambient = this.ambientTransaction?.()
+    if (ambient !== undefined && ambient !== null) {
+      if (scope?.tx === undefined) throw new AuditOutsideTransactionError('missing-tx', event)
+      if (scope.tx !== ambient) throw new AuditOutsideTransactionError('foreign-tx', event)
+    }
+    if (this.deferred) return this.stageEntry(draft, scope?.tx)
     if (scope?.tx !== undefined) return this.appendInTransaction(draft, scope.tx)
     return this.append(draft)
   }
 
   /** @internal used by the plugin's hook/event taps. */
   async capture(source: 'hook' | 'event', event: string, payload: unknown): Promise<void> {
-    await this.append(this.build(source, event, payload))
+    const draft = this.build(source, event, payload)
+    if (this.deferred) {
+      // A hook fired inside an open transaction joins it: the entry then exists
+      // if and only if that transaction commits.
+      const ambient = this.ambientTransaction?.()
+      await this.stageEntry(draft, ambient === null ? undefined : ambient)
+      return
+    }
+    await this.append(draft)
+  }
+
+  // ─── Deferred chaining ──────────────────────────────────────────────────────
+
+  /** `chaining: 'deferred'`: the draft, sealed, into staging (through `tx` when given). */
+  private async stageEntry(draft: AuditEntry, tx: unknown): Promise<AuditEntry> {
+    let store: AuditStore = this.store
+    if (tx !== undefined) {
+      if (typeof this.store.inTransaction !== 'function') {
+        throw new TypeError(`audit.record: { tx } needs a store that writes inside a transaction (inTransaction) — ${this.store.constructor.name} does not`)
+      }
+      store = this.store.inTransaction(tx)
+    }
+    if (!isStagingStore(store)) throw new TypeError(`audit: the store's inTransaction() returned a store without stage()`)
+    const mac = computeAuditStagedMac(draft, this.signer)
+    await store.stage(Object.freeze({ ...draft, mac }))
+    return draft
+  }
+
+  /** The key ring a staged seal is checked against (empty = unkeyed chain). */
+  private stagedKeys(): ReadonlyMap<string, AuditIntegrityKey> {
+    return this.verifyKeys
+  }
+
+  /**
+   * Chains one batch of committed staged entries of every chain that has some
+   * (`chaining: 'deferred'`). Safe to call from several processes at once: a
+   * chain another sealer is working on is skipped (`busy`). Throws
+   * {@link AuditStagedTamperError} — and seals nothing of that chain — when an
+   * entry no longer matches its seal; the sealer stays `halted` until a batch
+   * of that chain succeeds again (after {@link quarantineStaged}).
+   */
+  async seal(options: { limit?: number } = {}): Promise<{ sealed: number; busy: boolean }> {
+    const store = this.stagingStore()
+    const limit = options.limit ?? AUDIT_SCAN_PAGE
+    assertAuditLimit(limit)
+    if (limit < 1) throw new TypeError('seal: limit must be at least 1')
+    this.sealState.lastAttemptAt = Date.now()
+    let sealed = 0
+    let busy = false
+    try {
+      for (const tenantId of await store.stagedChains()) {
+        let firstLink: AuditSealLink | undefined
+        const n = await store.sealChain(tenantId, limit, (rows, head) => {
+          const links = this.linkStaged(rows, head)
+          firstLink = links[0]
+          return links
+        })
+        if (n < 0) busy = true
+        else sealed += n
+        if (n > 0 && firstLink?.nonce !== undefined && this.nonceRoundTrip !== true) {
+          const stored = await this.store.get!(firstLink.id)
+          this.nonceRoundTrip = stored?.nonce === firstLink.nonce
+          if (!this.nonceRoundTrip) throw this.nonceLost()
+        }
+      }
+    } catch (error) {
+      this.sealState.errorsTotal++
+      this.sealState.halted = error instanceof AuditStagedTamperError
+      this.sealState.lastError = {
+        code: (error as { code?: string }).code ?? (error as Error).name ?? 'Error',
+        message: String((error as Error).message ?? error).slice(0, 500),
+        at: Date.now(),
+      }
+      throw error
+    }
+    this.sealState.sealedTotal += sealed
+    this.sealState.lastSuccessAt = Date.now()
+    this.sealState.halted = false
+    return { sealed, busy }
+  }
+
+  /** Links staged rows after `head`, refusing any whose content no longer matches its seal. */
+  private linkStaged(rows: AuditStagedEntry[], head: AuditChainHead | undefined): AuditSealLink[] {
+    let seq = head?.seq ?? 0
+    let prevHash = head?.hash ?? AUDIT_CHAIN_GENESIS
+    const keys = this.stagedKeys()
+    return rows.map((row) => {
+      if (!checkAuditStagedMac(row, keys)) throw new AuditStagedTamperError(row.id)
+      const { mac: _mac, stagedAt: _stagedAt, pos: _pos, ...draft } = row
+      const linked: AuditEntry = {
+        ...draft,
+        ...(this.erasable ? { nonce: randomBytes(32).toString('hex') } : {}),
+        seq: ++seq,
+        prevHash,
+      }
+      const hash = this.erasable ? computeAuditHashV3(linked, this.signer) : computeAuditHashV2(linked, this.signer)
+      prevHash = hash
+      return { id: row.id, seq: linked.seq!, prevHash: linked.prevHash!, hash, ...(linked.nonce !== undefined ? { nonce: linked.nonce } : {}) }
+    })
+  }
+
+  /** What the sealer has done: for health checks and metrics. */
+  sealerStatus(): {
+    lastAttemptAt: number | undefined
+    lastSuccessAt: number | undefined
+    lastError: { code: string; message: string; at: number } | undefined
+    halted: boolean
+    sealedTotal: number
+    errorsTotal: number
+  } {
+    return { ...this.sealState }
+  }
+
+  /** What is waiting to be chained, and how long the oldest has waited. */
+  async stagedStatus(now = Date.now()): Promise<{ count: number; oldestAgeMs: number | undefined }> {
+    const stats = await this.stagingStore().stagedStats()
+    return { count: stats.count, oldestAgeMs: stats.oldestStagedAt === undefined ? undefined : Math.max(0, now - stats.oldestStagedAt) }
+  }
+
+  /**
+   * Checks the seal of EVERY staged entry without chaining any: finds an entry
+   * altered while waiting, even while the sealer is stopped. Returns the ids of
+   * those that do not match (at most 100 listed).
+   */
+  async verifyStaged(): Promise<{ checked: number; tampered: string[] }> {
+    const store = this.stagingStore()
+    const keys = this.stagedKeys()
+    const tampered: string[] = []
+    let checked = 0
+    let afterPos: string | undefined
+    for (;;) {
+      const rows = await store.readStaged({ afterPos, limit: AUDIT_SCAN_PAGE })
+      for (const row of rows) {
+        checked++
+        if (!checkAuditStagedMac(row, keys) && tampered.length < MAX_UNVERIFIED) tampered.push(row.id)
+      }
+      if (rows.length < AUDIT_SCAN_PAGE) break
+      afterPos = rows[rows.length - 1]!.pos
+      if (afterPos === undefined) throw new TypeError('readStaged: rows must carry their staging position (pos)')
+    }
+    return { checked, tampered }
+  }
+
+  /**
+   * The controlled removal of a staged entry WITHOUT chaining it — the only
+   * one. Run it with a store opened under the database OWNER's credentials
+   * (the application's role cannot remove staged entries). Atomically, under
+   * the chain's sealer lock: the entry is kept, whole, in the quarantine
+   * record with `reasonRef` and `authorizedBy`, and an
+   * `audit:staged-quarantined` attestation is appended to its chain with its
+   * id, staging position, event, seal, whether the seal still matched, a
+   * SHA-256 of the content found, the reason and the authorizer — so the
+   * chain itself shows the entry was set aside.
+   */
+  async quarantineStaged(
+    entryId: string,
+    request: { reasonRef: string; authorizedBy: string },
+    ownerStore: AuditQuarantineStore,
+  ): Promise<AuditQuarantineResult> {
+    if (typeof entryId !== 'string' || entryId === '') throw new TypeError('quarantineStaged: entryId must be a non-empty string')
+    const { reasonRef, authorizedBy } = request ?? ({} as never)
+    if (typeof reasonRef !== 'string' || !/^[\x20-\x7e]{1,128}$/.test(reasonRef)) {
+      throw new TypeError('quarantineStaged: reasonRef must be 1–128 printable characters (a ticket or decision reference, not free text)')
+    }
+    if (!isScopeId(authorizedBy)) throw new TypeError('quarantineStaged: authorizedBy must name who authorized it')
+    if (ownerStore === null || typeof ownerStore?.quarantineStaged !== 'function') {
+      throw new TypeError('quarantineStaged: needs a store implementing quarantineStaged (opened with the owner credentials)')
+    }
+    const keys = this.stagedKeys()
+    return ownerStore.quarantineStaged(entryId, { reasonRef, authorizedBy }, (entry, head) => {
+      const macValid = checkAuditStagedMac(entry, keys)
+      const { mac, stagedAt: _stagedAt, pos, ...content } = entry
+      const draft: AuditEntry = {
+        id: randomUUID(),
+        source: 'manual',
+        event: AUDIT_STAGED_QUARANTINED_EVENT,
+        payload: frozenPayload({
+          entryId: entry.id,
+          pos: pos ?? null,
+          event: entry.event,
+          at: entry.at,
+          mac,
+          macValid,
+          contentSha256: createHash('sha256').update(auditStableJson({ ...content, payload: entry.payload ?? null })).digest('hex'),
+          reasonRef,
+          authorizedBy,
+        }),
+        actorId: authorizedBy,
+        tenantId: entry.tenantId,
+        requestId: undefined,
+        at: Date.now(),
+      }
+      const linked: AuditEntry = {
+        ...draft,
+        ...(this.erasable ? { nonce: randomBytes(32).toString('hex') } : {}),
+        seq: (head?.seq ?? 0) + 1,
+        prevHash: head?.hash ?? AUDIT_CHAIN_GENESIS,
+      }
+      const hash = this.erasable ? computeAuditHashV3(linked, this.signer) : computeAuditHashV2(linked, this.signer)
+      return { attestation: Object.freeze({ ...linked, hash }), macValid }
+    })
+  }
+
+  private stagingStore(): AuditStore & AuditStagingStore {
+    if (!this.deferred || !isStagingStore(this.store)) {
+      throw new TypeError("audit: staging is only available with chaining: 'deferred'")
+    }
+    return this.store
+  }
+
+  /** Whether this instance stages entries (`chaining: 'deferred'`). */
+  get chainingMode(): 'inline' | 'deferred' {
+    return this.deferred ? 'deferred' : 'inline'
   }
 
   /**
@@ -1718,7 +2192,7 @@ export class Audit {
             ...(userAgent !== undefined ? { userAgent } : {}),
             redaction,
           })
-          const attestation = await this.chainLink({
+          const draft: AuditEntry = {
             id: attestationId,
             source: 'manual',
             event: AUDIT_REDACTED_EVENT,
@@ -1740,7 +2214,13 @@ export class Audit {
             requestId: context?.requestId,
             ...this.requestFields(context, AUDIT_REDACTED_EVENT),
             at: Date.now(),
-          })
+          }
+          const attestation = await this.chainLink(draft)
+          // Linked again under the store's lock, when it takes one (ADR-055 §13).
+          let stored = attestation
+          const link = this.chainEnabled
+            ? (head: AuditChainHead | undefined) => (stored = this.linkTo(draft, head))
+            : undefined
           try {
             await store.redact({
               id: row.id,
@@ -1750,9 +2230,10 @@ export class Audit {
               userAgent,
               redaction,
               attestation,
+              ...(link ? { link } : {}),
             })
-            await this.assertNonceRoundTrip(attestation)
-            return { entry: redacted, attestation, changed: true, residual }
+            await this.assertNonceRoundTrip(stored)
+            return { entry: redacted, attestation: stored, changed: true, residual }
           } catch (error) {
             // A concurrent redaction of the same entry won: re-read it and merge
             // into its newer state.
@@ -2196,7 +2677,13 @@ export class Audit {
   private async chainLink(draft: AuditEntry, store: ChainStore = this.store as ChainStore): Promise<AuditEntry> {
     if (!this.chainEnabled) return Object.freeze(draft)
     if (this.erasable && this.nonceRoundTrip === false) throw this.nonceLost()
-    const head = await store.chainHead(draft.tenantId)
+    return this.linkTo(draft, await store.chainHead(draft.tenantId))
+  }
+
+  /** `draft` linked after `head`: its seq, prevHash, nonce (v3) and hash. */
+  private linkTo(draft: AuditEntry, head: AuditChainHead | undefined): AuditEntry {
+    if (!this.chainEnabled) return Object.freeze(draft)
+    if (this.erasable && this.nonceRoundTrip === false) throw this.nonceLost()
     const linked = {
       ...draft,
       ...(this.erasable ? { nonce: randomBytes(32).toString('hex') } : {}),
@@ -2447,7 +2934,150 @@ export interface AuditPluginOptions {
 
   /** What a captured hook or event is about: see {@link AuditOptions.subject}. */
   subject?: AuditSubjectResolver
+
+  /** `'inline'` (default) or `'deferred'`: see {@link AuditOptions.chaining}. */
+  chaining?: 'inline' | 'deferred'
+
+  /** The transaction open in the current async context: see {@link AuditOptions.ambientTransaction}. */
+  ambientTransaction?: () => unknown
+
+  /**
+   * The background sealer of `chaining: 'deferred'` (one per process; several
+   * processes take turns per chain). `false` runs none — then call
+   * `container.get(AUDIT_SEALER).drain()` yourself (tests, a separate worker).
+   */
+  seal?: AuditSealerOptions | false
 }
+
+export interface AuditSealerOptions {
+  /** How often it looks for staged entries when nothing kicks it. Default 500 ms. */
+  intervalMs?: number
+  /** Entries per sealing transaction. Default 500. */
+  batch?: number
+  /** Longest pause after consecutive failures (doubling from `intervalMs`). Default 5 000 ms. */
+  backoffMaxMs?: number
+  /** Called on every failed run. Default: logs (a tamper as an error that says the sealer stopped). */
+  onError?: (error: unknown) => void
+}
+
+/**
+ * Runs {@link Audit.seal} in the background: on a timer, and right away when
+ * kicked (after a commit that staged entries). One run at a time; a full batch
+ * runs again at once, so a backlog drains at batch speed; failures back off.
+ */
+export class AuditSealer {
+  private timer: ReturnType<typeof setTimeout> | undefined
+  private running: Promise<void> | undefined
+  private again = false
+  private stopped = true
+  private failures = 0
+  private readonly intervalMs: number
+  private readonly batch: number
+  private readonly backoffMaxMs: number
+  private readonly onError: (error: unknown) => void
+
+  constructor(
+    private readonly getAudit: () => Audit,
+    options: AuditSealerOptions = {},
+  ) {
+    this.intervalMs = positiveInt(options.intervalMs ?? 500, 'seal.intervalMs')
+    this.batch = positiveInt(options.batch ?? AUDIT_SCAN_PAGE, 'seal.batch')
+    this.backoffMaxMs = positiveInt(options.backoffMaxMs ?? 5_000, 'seal.backoffMaxMs')
+    this.onError =
+      options.onError ??
+      ((error) =>
+        console.error(
+          error instanceof AuditStagedTamperError
+            ? '[basalt:audit] sealer STOPPED: a staged entry was altered while waiting; nothing is chained until it is quarantined:'
+            : '[basalt:audit] sealing failed (staged entries are kept and retried):',
+          error,
+        ))
+  }
+
+  start(): void {
+    if (!this.stopped) return
+    this.stopped = false
+    this.schedule(0)
+  }
+
+  /** Stops the timer and waits for a run in progress. */
+  async stop(): Promise<void> {
+    this.stopped = true
+    if (this.timer !== undefined) clearTimeout(this.timer)
+    this.timer = undefined
+    await this.running
+  }
+
+  /** Seal soon (entries were just committed). Never throws, never waits. */
+  kick(): void {
+    if (this.stopped) return
+    if (this.running !== undefined) {
+      this.again = true
+      return
+    }
+    this.schedule(0)
+  }
+
+  /**
+   * Seals until nothing is left (or `maxBatches` ran). For tests, commands and
+   * a worker without the timer. Throws what sealing throws.
+   */
+  async drain(options: { maxBatches?: number } = {}): Promise<number> {
+    await this.running
+    const max = options.maxBatches ?? Number.POSITIVE_INFINITY
+    let total = 0
+    for (let i = 0; i < max; i++) {
+      const { sealed, busy } = await this.getAudit().seal({ limit: this.batch })
+      total += sealed
+      if (sealed === 0 && !busy) break
+      if (sealed === 0 && busy) await new Promise((r) => setTimeout(r, 20))
+    }
+    return total
+  }
+
+  status(): ReturnType<Audit['sealerStatus']> {
+    return this.getAudit().sealerStatus()
+  }
+
+  private schedule(delay: number): void {
+    if (this.stopped) return
+    if (this.timer !== undefined) clearTimeout(this.timer)
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      this.running = this.runOnce().finally(() => {
+        this.running = undefined
+      })
+    }, delay)
+    this.timer.unref?.()
+  }
+
+  private async runOnce(): Promise<void> {
+    let next = this.intervalMs
+    try {
+      const { sealed } = await this.getAudit().seal({ limit: this.batch })
+      this.failures = 0
+      if (sealed >= this.batch || this.again) next = 0
+    } catch (error) {
+      this.failures++
+      next = Math.min(this.backoffMaxMs, this.intervalMs * 2 ** Math.min(this.failures, 16))
+      try {
+        this.onError(error)
+      } catch {
+        // a failing logger must not stop the sealer
+      }
+    }
+    this.again = false
+    this.schedule(next)
+  }
+}
+
+function positiveInt(value: unknown, name: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new TypeError(`audit: ${name} must be a positive integer`)
+  return value
+}
+
+/** The background sealer of `chaining: 'deferred'` (registered by `auditPlugin`). */
+export const AUDIT_SEALER = createToken<AuditSealer>('audit:sealer')
 
 /**
  * `tenancy:created` and not `tenancy:**`.
@@ -2531,12 +3161,20 @@ export function auditPlugin(options: AuditPluginOptions = {}) {
         ...(options.fieldPolicyKey !== undefined ? { fieldPolicyKey: options.fieldPolicyKey } : {}),
         ...(options.actor !== undefined ? { actor: options.actor } : {}),
         ...(options.subject !== undefined ? { subject: options.subject } : {}),
+        ...(options.chaining !== undefined ? { chaining: options.chaining } : {}),
+        ...(options.ambientTransaction !== undefined ? { ambientTransaction: options.ambientTransaction } : {}),
       }
       container.singleton(
         AUDIT,
         () =>
           new Audit(options.store ?? new MemoryAuditStore(), options.redact ?? defaultAuditRedactor, tenancyActive, auditOptions),
       )
+      if (options.chaining === 'deferred') {
+        const sealer = new AuditSealer(() => container.get(AUDIT), options.seal === false ? {} : (options.seal ?? {}))
+        container.singleton(AUDIT_SEALER, () => sealer)
+        metadata.add('commands', createAuditSealCommand(() => container.get(AUDIT), () => sealer))
+        metadata.add('commands', createAuditStagedCommand(() => container.get(AUDIT)))
+      }
 
       if (options.requestContext === true) {
         // A string-keyed metadata bucket, not an import of @basaltkit/http: the
@@ -2570,7 +3208,15 @@ export function auditPlugin(options: AuditPluginOptions = {}) {
         }
       })
     },
-    boot({ container }) {
+    async boot({ container }) {
+      if (options.chaining === 'deferred') {
+        // Fail at boot, not on the first record(): the store must stage, and a
+        // SQL store must have its sealing function and guard installed.
+        container.get(AUDIT)
+        const store = options.store as { assertReady?: () => Promise<void> } | undefined
+        if (typeof store?.assertReady === 'function') await store.assertReady()
+        if (options.seal !== false) container.get(AUDIT_SEALER).start()
+      }
       if (eventPatterns.length === 0 || !container.has(EVENTS)) return
       const bus = container.get(EVENTS)
       bus.on('**', async (payload, meta) => {
@@ -2581,6 +3227,9 @@ export function auditPlugin(options: AuditPluginOptions = {}) {
           onCaptureError(error, { source: 'event', event: meta.name })
         }
       })
+    },
+    async shutdown({ container }) {
+      if (options.chaining === 'deferred' && container.has(AUDIT_SEALER)) await container.get(AUDIT_SEALER).stop()
     },
   })
 }
@@ -2640,13 +3289,15 @@ export function createAuditVerifyCommand(getAudit: () => Audit) {
   return {
     name: 'audit:verify',
     description: 'Verify the audit trail hash chain',
-    usage: '[--tenant=<id> | --all] [--from=<seq>] [--to=<seq>] [--expected-head=<seq>:<hash>] [--legacy-until=<ms>]',
+    usage: '[--tenant=<id> | --all] [--from=<seq>] [--to=<seq>] [--expected-head=<seq>:<hash>] [--legacy-until=<ms>] [--staged] [--max-staged-age=<s>]',
     flags: {
       '--tenant=<id>': "Verify that tenant's chain",
       '--all': 'Verify every chain (not with --tenant/--from/--to/--expected-head)',
       '--from=<seq>, --to=<seq>': 'Verify only that range of the chain',
       '--expected-head=<seq>:<hash>': 'Fail unless the chain still ends at a head a previous run printed',
       '--legacy-until=<ms>': 'Accept unhashed entries written before this epoch-ms',
+      '--staged': "chaining 'deferred': also check the seal of every entry waiting to be chained",
+      '--max-staged-age=<s>': "chaining 'deferred': fail when an entry has waited longer than this (seconds)",
     },
     async handle({ flags, io }: AuditVerifyCommandContext): Promise<number> {
       const all = bool(flags['all'], 'all')
@@ -2692,7 +3343,146 @@ export function createAuditVerifyCommand(getAudit: () => Audit) {
               }),
             ]
       for (const r of results) (r.ok ? io.log : io.error)(describeResult(r))
-      return results.every((r) => r.ok) ? 0 : 1
+      const stagedOk = await reportStaged(audit, flags, io, bool)
+      return results.every((r) => r.ok) && stagedOk ? 0 : 1
+    },
+  }
+}
+
+/**
+ * `--staged` / `--max-staged-age` of `audit:verify` and `audit:staged`: what
+ * waits to be chained. Prints a line; returns false when a seal does not match
+ * or the oldest entry waited too long.
+ */
+async function reportStaged(
+  audit: Audit,
+  flags: Record<string, string | boolean>,
+  io: AuditVerifyCommandContext['io'],
+  bool: (value: string | boolean | undefined, name: string) => boolean,
+): Promise<boolean> {
+  const checkSeals = bool(flags['staged'], 'staged')
+  const maxAge = flags['max-staged-age']
+  if (!checkSeals && maxAge === undefined) return true
+  if (audit.chainingMode !== 'deferred') throw new TypeError("--staged / --max-staged-age need chaining: 'deferred'")
+  let maxAgeMs: number | undefined
+  if (maxAge !== undefined) {
+    const n = Number(maxAge)
+    if (!Number.isSafeInteger(n) || n < 1) throw new TypeError('--max-staged-age must be a positive number of seconds')
+    maxAgeMs = n * 1000
+  }
+  let ok = true
+  const status = await audit.stagedStatus()
+  const age = status.oldestAgeMs === undefined ? 'none waiting' : `oldest waited ${Math.round(status.oldestAgeMs / 1000)} s`
+  if (maxAgeMs !== undefined && status.oldestAgeMs !== undefined && status.oldestAgeMs > maxAgeMs) {
+    ok = false
+    io.error(`staged: TOO OLD — ${status.count} waiting, ${age} (limit ${maxAgeMs / 1000} s): is the sealer running?`)
+  } else {
+    io.log(`staged: ${status.count} waiting, ${age}`)
+  }
+  if (checkSeals) {
+    const { checked, tampered } = await audit.verifyStaged()
+    if (tampered.length > 0) {
+      ok = false
+      io.error(`staged: TAMPERED — ${tampered.length} of ${checked} do not match their seal: ${tampered.join(', ')}`)
+    } else {
+      io.log(`staged: ${checked} seal(s) checked, all match`)
+    }
+  }
+  return ok
+}
+
+const flagBool = (value: string | boolean | undefined, name: string): boolean => {
+  if (value === undefined || value === false) return false
+  if (value === true) return true
+  const v = value.trim().toLowerCase()
+  if (v === '' || v === 'true' || v === '1' || v === 'yes') return true
+  if (v === 'false' || v === '0' || v === 'no') return false
+  throw new TypeError(`--${name} must be a boolean (true/false), got "${value}"`)
+}
+
+/** `audit:seal` — chain every staged entry now (chaining: 'deferred'). Exits 1 on failure. */
+export function createAuditSealCommand(getAudit: () => Audit, getSealer: () => AuditSealer) {
+  return {
+    name: 'audit:seal',
+    description: 'Chain the staged audit entries now',
+    usage: '',
+    flags: {},
+    async handle({ io }: AuditVerifyCommandContext): Promise<number> {
+      getAudit()
+      try {
+        const n = await getSealer().drain()
+        io.log(`sealed ${n} entr${n === 1 ? 'y' : 'ies'}`)
+        return 0
+      } catch (error) {
+        io.error(`sealing failed: ${String((error as Error).message ?? error)}`)
+        return 1
+      }
+    },
+  }
+}
+
+/** `audit:staged` — what waits to be chained; `--verify` checks every seal; `--max-age=<s>` fails on an old entry. */
+export function createAuditStagedCommand(getAudit: () => Audit) {
+  return {
+    name: 'audit:staged',
+    description: 'Show the audit entries waiting to be chained',
+    usage: '[--verify] [--max-age=<s>]',
+    flags: {
+      '--verify': 'Check the seal of every staged entry',
+      '--max-age=<s>': 'Exit 1 when the oldest has waited longer (seconds)',
+    },
+    async handle({ flags, io }: AuditVerifyCommandContext): Promise<number> {
+      const audit = getAudit()
+      const s = audit.sealerStatus()
+      io.log(
+        `sealer: ${s.halted ? 'HALTED (tampered entry)' : 'ok'}; sealed ${s.sealedTotal}; last success ${s.lastSuccessAt ? new Date(s.lastSuccessAt).toISOString() : 'never (this process)'}` +
+          (s.lastError ? `; last error ${s.lastError.code}: ${s.lastError.message}` : ''),
+      )
+      const ok = await reportStaged(audit, { staged: flags['verify'] ?? false, ...(flags['max-age'] !== undefined ? { 'max-staged-age': flags['max-age'] } : {}) }, io, flagBool)
+      return ok ? 0 : 1
+    },
+  }
+}
+
+/**
+ * `audit:staged:quarantine <id> --reason-ref=<ref> --authorized-by=<who>` —
+ * the controlled removal of a staged entry without chaining it
+ * ({@link Audit.quarantineStaged}). `getOwnerStore` opens a store with the
+ * database OWNER's credentials: an app registers this command only where
+ * those credentials are available (a CLI run by an operator), never in the
+ * server process.
+ */
+export function createAuditQuarantineCommand(
+  getAudit: () => Audit,
+  getOwnerStore: () => Promise<{ store: AuditQuarantineStore; close(): Promise<void> }>,
+) {
+  return {
+    name: 'audit:staged:quarantine',
+    description: 'Set a staged audit entry aside without chaining it (owner credentials)',
+    usage: '<entry-id> --reason-ref=<ticket> --authorized-by=<who>',
+    flags: {
+      '--reason-ref=<ticket>': 'The decision or ticket that authorizes it (1–128 printable characters)',
+      '--authorized-by=<who>': 'Who authorized it (recorded as the actor of the attestation)',
+    },
+    async handle({ flags, io, args }: AuditVerifyCommandContext & { args?: string[] }): Promise<number> {
+      const entryId = args?.[0]
+      if (!entryId) throw new TypeError('audit:staged:quarantine needs the staged entry id')
+      const reasonRef = flags['reason-ref']
+      const authorizedBy = flags['authorized-by']
+      if (typeof reasonRef !== 'string' || typeof authorizedBy !== 'string') {
+        throw new TypeError('audit:staged:quarantine needs --reason-ref=<ticket> and --authorized-by=<who>')
+      }
+      const owner = await getOwnerStore()
+      try {
+        const r = await getAudit().quarantineStaged(entryId, { reasonRef, authorizedBy }, owner.store)
+        io.log(
+          `quarantined ${r.entry.id} (${r.entry.event}); seal ${r.macValid ? 'matched' : 'DID NOT match'}; ` +
+            `attestation ${r.attestation.id} at seq ${String(r.attestation.seq)}`,
+        )
+        return 0
+      } finally {
+        await owner.close()
+      }
     },
   }
 }

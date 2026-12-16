@@ -53,7 +53,13 @@ describe('schema.mysql.prisma and the mysql column-limit preset', () => {
   })
 
   it('declares the same models and columns as schema.prisma', () => {
+    // chaining: 'deferred' is PostgreSQL-only (audit_seal, advisory locks): its
+    // staging models have no MySQL counterpart, by design — only these two.
     const a = models(base)
+    for (const pgOnly of ['AuditStaged', 'AuditStagedQuarantine']) {
+      expect(a.has(pgOnly), pgOnly).toBe(true)
+      a.delete(pgOnly)
+    }
     const b = models(mysql)
     expect([...b.keys()].sort()).toEqual([...a.keys()].sort())
     for (const [model, fields] of a) {

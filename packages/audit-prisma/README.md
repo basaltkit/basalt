@@ -238,6 +238,47 @@ const a = prismaAuditStore(prisma)   // pass your client directly, no cast
 createApp({ plugins: [auditPlugin({ store: a.store })] })
 ```
 
+## Deferred chaining (PostgreSQL)
+
+`auditPlugin({ chaining: 'deferred' })` (`@basaltkit/audit` ≥ 3.6, this package ≥ 2.4) stages each
+entry in your transaction and chains it in the background. It needs two more
+models and one SQL file:
+
+1. Copy `AuditStaged` and `AuditStagedQuarantine` from `schema.prisma`, run
+   `prisma migrate dev --create-only`, and check the generated SQL (`grep DROP`).
+2. In the **next** migration, paste
+   `node_modules/@basaltkit/audit-prisma/sql/postgres/audit-staged.sql`: the
+   `audit_seal(chain, batch)` function (SECURITY DEFINER), the guard trigger
+   that refuses `UPDATE`/`DELETE`/`TRUNCATE` on staging and on the quarantine,
+   and `CACHE 1` on the staging sequence. Migrations run as the owner.
+3. Grant the application role only:
+
+   ```sql
+   GRANT SELECT, INSERT ON audit_staged TO app;
+   GRANT USAGE ON SEQUENCE audit_staged_pos_seq TO app;
+   GRANT EXECUTE ON FUNCTION audit_seal(text, jsonb) TO app;
+   -- nothing on audit_staged_quarantine; no UPDATE/DELETE/TRUNCATE on audit_staged
+   ```
+
+At boot the plugin calls `store.assertReady()`, which fails when the function,
+the trigger or `CACHE 1` is missing.
+
+`quarantineStaged()` (the controlled removal of a staged entry that no longer
+matches its seal) must run on a store built from a client with the **owner's**
+credentials — in a CLI run by an operator, not in the server process.
+
+MySQL has no deferred mode: `audit_seal` relies on PostgreSQL advisory locks.
+
+Staged entries keep their subject (`subjectType`, `subjectId`): the seal covers
+it and `audit_seal` copies it into `audit_entries`. A staging table created
+from a pre-release build without those two columns needs them added to
+`audit_staged` and `audit_staged_quarantine`, and `audit-staged.sql` run again;
+until then a recorded subject would halt sealing as tampered.
+
+**Tests.** `tests/postgres-staged.test.ts` runs the staging table, `audit_seal`,
+the trigger and the grants against a real server when `BASALT_TEST_PG_URL` (a
+superuser URL) is set; it creates and drops a throwaway database and role.
+
 ## MySQL
 
 The reference schema above is written for PostgreSQL (and works on SQLite),

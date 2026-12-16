@@ -230,6 +230,12 @@ export type ApiKeyUpdatedField = 'name' | 'scopes' | 'expiresAt' | 'allowedIps' 
 export interface ApiKeysOptions {
   store?: ApiKeyStore
   hooks?: HookBus
+  /**
+   * Runs a key's write and the hook that reports it (`auth:apikey_issued`,
+   * `_updated`, `_rotated`, `_revoked`) as one unit — the same runner as
+   * `authOptions.transaction` (BK-U23). Rejections stay outside it.
+   */
+  transaction?: <T>(fn: () => Promise<T>) => Promise<T>
   /** Injectable clock — tests and deterministic runs override it. */
   now?: () => number
   /**
@@ -269,12 +275,14 @@ export function resolveTouchEveryMs(value: number | undefined): number {
 export class ApiKeys {
   private readonly store: ApiKeyStore
   private readonly hooks: HookBus | undefined
+  private readonly transaction: (<T>(fn: () => Promise<T>) => Promise<T>) | undefined
   private readonly now: () => number
   private readonly touchEveryMs: number
 
   constructor(options: ApiKeysOptions = {}) {
     this.store = options.store ?? new MemoryApiKeyStore()
     this.hooks = options.hooks
+    this.transaction = options.transaction
     this.now = options.now ?? Date.now
     this.touchEveryMs = resolveTouchEveryMs(options.touchEveryMs)
   }
@@ -315,8 +323,10 @@ export class ApiKeys {
       ...(allowedIps.length > 0 ? { allowedIps } : {}),
       ...(Object.keys(meta).length > 0 ? { meta } : {}),
     }
-    await this.store.create(record)
-    await this.hooks?.emit('auth:apikey_issued', { id: record.id, ...ownerOf(record) })
+    await this.atomic(async () => {
+      await this.store.create(record)
+      await this.hooks?.emit('auth:apikey_issued', { id: record.id, ...ownerOf(record) })
+    })
     return { record: strip(record), key }
   }
 
@@ -418,10 +428,13 @@ export class ApiKeys {
     const update = this.requireUpdate('update')
     const current = await this.live(id)
     if (changes.length === 0) return strip(current)
-    const updated = await update(id, patch)
-    // Revoked between the read and the write.
-    if (!updated) throw new ApiKeyNotFoundError()
-    await this.hooks?.emit('auth:apikey_updated', { id, ...ownerOf(updated), changes })
+    const updated = await this.atomic(async () => {
+      const written = await update(id, patch)
+      // Revoked between the read and the write.
+      if (!written) throw new ApiKeyNotFoundError()
+      await this.hooks?.emit('auth:apikey_updated', { id, ...ownerOf(written), changes })
+      return written
+    })
     return strip(updated)
   }
 
@@ -451,33 +464,43 @@ export class ApiKeys {
     const now = this.now()
     const { key, hash, prefix } = mintSecret()
     const graceUntil = graceMs > 0 ? Math.min(now + graceMs, current.expiresAt ?? Number.POSITIVE_INFINITY) : undefined
-    const rotated = await update(
-      id,
-      {
-        hash,
-        prefix,
-        previousHash: graceUntil !== undefined ? current.hash : null,
-        previousHashExpiresAt: graceUntil ?? null,
-        rotatedAt: now,
-      },
-      { ifHash: current.hash },
-    )
-    if (!rotated) throw new ApiKeyConflictError()
-    await this.hooks?.emit('auth:apikey_rotated', {
-      id,
-      ...ownerOf(rotated),
-      ...(graceUntil !== undefined ? { graceUntil } : {}),
+    const rotated = await this.atomic(async () => {
+      const written = await update(
+        id,
+        {
+          hash,
+          prefix,
+          previousHash: graceUntil !== undefined ? current.hash : null,
+          previousHashExpiresAt: graceUntil ?? null,
+          rotatedAt: now,
+        },
+        { ifHash: current.hash },
+      )
+      if (!written) throw new ApiKeyConflictError()
+      await this.hooks?.emit('auth:apikey_rotated', {
+        id,
+        ...ownerOf(written),
+        ...(graceUntil !== undefined ? { graceUntil } : {}),
+      })
+      return written
     })
     return { record: strip(rotated), key }
   }
 
   /** Revokes a key by id. No-op if unknown or already revoked. */
   async revoke(id: string): Promise<void> {
-    const record = await this.store.findById(id)
-    if (record && record.revokedAt === undefined) {
-      await this.store.revoke(id, this.now())
-      await this.hooks?.emit('auth:apikey_revoked', { id })
-    }
+    await this.atomic(async () => {
+      const record = await this.store.findById(id)
+      if (record && record.revokedAt === undefined) {
+        await this.store.revoke(id, this.now())
+        await this.hooks?.emit('auth:apikey_revoked', { id })
+      }
+    })
+  }
+
+  /** A write and its hook, in `options.transaction` when set. */
+  private atomic<T>(fn: () => Promise<T>): Promise<T> {
+    return this.transaction ? this.transaction(fn) : fn()
   }
 
   /**

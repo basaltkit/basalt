@@ -366,3 +366,96 @@ export class AuditRedactionRefusedError extends BasaltError {
     this.reason = reason
   }
 }
+
+// ─── Deferred chaining: staged entries (RFC 0006) ────────────────────────────
+
+/**
+ * The content seal of a staged entry: an HMAC (or a plain SHA-256 without a
+ * key) over the canonical draft — every field the chain hash will cover except
+ * `seq`, `prevHash` and `nonce`, which only the sealer knows. Written with the
+ * entry inside the caller's transaction and checked by the sealer before the
+ * entry joins the chain, so an entry altered while it waited is refused
+ * instead of being sealed into a chain that would then verify.
+ *
+ * Format: `s1:hmac-sha256:<keyId>:<hex>` or `s1:sha256:<hex>`.
+ */
+export function computeAuditStagedMac(entry: AuditEntry, signer?: AuditSigningKey): string {
+  if (signer !== undefined) assertAuditKeyId(signer.id)
+  const alg: AuditHashAlgorithm = signer === undefined ? 'sha256' : 'hmac-sha256'
+  const material = `audit-staged\n${canonicalAuditEntry({ ...entry, seq: undefined }, { alg, keyId: signer?.id, version: 2 })}`
+  const digest = (signer === undefined ? createHash('sha256') : createHmac('sha256', signer.key)).update(material).digest('hex')
+  return signer === undefined ? `s1:sha256:${digest}` : `s1:hmac-sha256:${signer.id}:${digest}`
+}
+
+/** A parsed staged-entry seal, or `undefined` when the value is not one. */
+export function parseAuditStagedMac(mac: unknown): { alg: AuditHashAlgorithm; keyId?: string; digest: string } | undefined {
+  if (typeof mac !== 'string') return undefined
+  const keyed = /^s1:hmac-sha256:([A-Za-z0-9._-]{1,64}):([0-9a-f]{64})$/.exec(mac)
+  if (keyed) return { alg: 'hmac-sha256', keyId: keyed[1]!, digest: keyed[2]! }
+  const plain = /^s1:sha256:([0-9a-f]{64})$/.exec(mac)
+  return plain ? { alg: 'sha256', digest: plain[1]! } : undefined
+}
+
+/**
+ * Whether `entry` still matches the seal it was staged with. `keys` maps key
+ * ids to keys (the signer's and the retired `verifyKeys`); a keyed seal under
+ * an id absent from it, or a plain seal while the chain is keyed, fails.
+ */
+export function checkAuditStagedMac(
+  entry: AuditEntry & { mac: string },
+  keys: ReadonlyMap<string, AuditIntegrityKey>,
+): boolean {
+  const parsed = parseAuditStagedMac(entry.mac)
+  if (parsed === undefined) return false
+  if (parsed.alg === 'sha256') {
+    if (keys.size > 0) return false
+    return timingSafeHexEqual(computeAuditStagedMac(entry), entry.mac)
+  }
+  const key = keys.get(parsed.keyId!)
+  if (key === undefined) return false
+  return timingSafeHexEqual(computeAuditStagedMac(entry, { id: parsed.keyId!, key }), entry.mac)
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  const x = Buffer.from(a)
+  const y = Buffer.from(b)
+  return x.length === y.length && timingSafeEqual(x, y)
+}
+
+/** A staged entry whose content no longer matches its seal: the sealer stops (fail-closed). */
+export class AuditStagedTamperError extends BasaltError {
+  readonly entryId: string
+  constructor(entryId: string) {
+    super(
+      'AUDIT_STAGED_TAMPERED',
+      `Staged audit entry ${entryId} does not match its seal: it was altered while waiting to be chained. ` +
+        'The sealer stopped; quarantine the entry (audit:staged:quarantine) after investigating.',
+      { details: { entryId } },
+    )
+    this.entryId = entryId
+  }
+}
+
+/**
+ * `audit.record()` was called without `{ tx }` while a transaction is open in
+ * the current async context (or with a `tx` that is not that transaction): the
+ * entry would not commit or roll back with the change it describes.
+ */
+export class AuditOutsideTransactionError extends BasaltError {
+  constructor(reason: 'missing-tx' | 'foreign-tx', event: string) {
+    super(
+      'AUDIT_OUTSIDE_TRANSACTION',
+      reason === 'missing-tx'
+        ? `audit.record("${event}") was called inside a transaction without { tx }: pass the transaction so the entry commits with the change.`
+        : `audit.record("${event}") was given a tx that is not the transaction open in this context.`,
+      { details: { reason, event } },
+    )
+  }
+}
+
+/**
+ * The attestation {@link Audit.quarantineStaged} appends when a staged entry is
+ * removed without being chained: the chain itself records that an entry was
+ * set aside, which one, its content digest, why and on whose authority.
+ */
+export const AUDIT_STAGED_QUARANTINED_EVENT = 'audit:staged-quarantined'

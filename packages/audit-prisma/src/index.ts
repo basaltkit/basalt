@@ -8,6 +8,14 @@ import {
   type AuditRedactionMarker,
   AuditRedactionRefusedError,
   type AuditRedactionWrite,
+  AuditEntryNotFoundError,
+  assertSealBatch,
+  type AuditQuarantineResult,
+  type AuditQuarantineStore,
+  type AuditSealLinker,
+  type AuditStagedEntry,
+  type AuditStagedStats,
+  type AuditStagingStore,
   auditStableJson,
   parseAuditHash,
   type AuditChainHead,
@@ -84,7 +92,61 @@ export interface PrismaAuditClient {
   $transaction?(fn: (tx: any) => Promise<any>, options?: any): Promise<any>
   /** Raw statement, used by `lockChain()` inside a caller's transaction. Every generated client has it. */
   $executeRawUnsafe?(query: string, ...values: any[]): Promise<number>
+  /** Raw query, used by the deferred sealer (`audit_seal`, the try-lock). Every generated client has it. */
+  $queryRawUnsafe?(query: string, ...values: any[]): Promise<any[]>
+  /** chaining: 'deferred' — the staging table (model `AuditStaged`). */
+  auditStaged?: {
+    createMany(a: any): Promise<{ count: number }>
+    findMany(a: any): Promise<PAuditStaged[]>
+    findUnique?(a: any): Promise<PAuditStaged | null>
+    aggregate?(a: any): Promise<any>
+    deleteMany?(a: any): Promise<{ count: number }>
+  }
+  /** chaining: 'deferred' — the owner's quarantine record (model `AuditStagedQuarantine`). */
+  auditStagedQuarantine?: {
+    create(a: any): Promise<unknown>
+  }
 }
+
+interface PAuditStaged {
+  pos: bigint | number | string
+  id: string
+  chain: string
+  source: string
+  event: string
+  payload: string | null
+  actorId: string | null
+  tenantId: string | null
+  requestId: string | null
+  at: Date
+  ip: string | null
+  userAgent: string | null
+  subjectType?: string | null
+  subjectId?: string | null
+  mac: string
+  stagedAt: Date
+}
+
+const toStaged = (r: PAuditStaged): AuditStagedEntry => ({
+  id: r.id,
+  source: r.source as AuditEntry['source'],
+  event: r.event,
+  payload: r.payload === null ? undefined : (JSON.parse(r.payload) as unknown),
+  actorId: r.actorId ?? undefined,
+  tenantId: r.tenantId ?? undefined,
+  requestId: r.requestId ?? undefined,
+  at: r.at.getTime(),
+  ...(r.ip != null ? { ip: r.ip } : {}),
+  ...(r.userAgent != null ? { userAgent: r.userAgent } : {}),
+  ...(r.subjectType != null ? { subjectType: r.subjectType } : {}),
+  ...(r.subjectId != null ? { subjectId: r.subjectId } : {}),
+  mac: r.mac,
+  stagedAt: r.stagedAt.getTime(),
+  pos: String(r.pos),
+})
+
+/** The advisory-lock key pair of a chain: the same for the sealer, `audit_seal`, `lockChain` and `redact`. */
+const LOCK_CLASS = 1096114543
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 const at = (n: number): Date => new Date(n)
@@ -214,7 +276,7 @@ export interface PrismaAuditStoreOptions {
   columnLimits?: 'mysql' | AuditColumnLimits
 }
 
-export class PrismaAuditStore implements AuditStore {
+export class PrismaAuditStore implements AuditStore, AuditStagingStore, AuditQuarantineStore {
   private readonly limits: AuditColumnLimits | undefined
   /** Set once the database refused the PostgreSQL advisory lock (MySQL, SQLite). */
   private advisoryLock: { supported: boolean } = { supported: true }
@@ -252,10 +314,164 @@ export class PrismaAuditStore implements AuditStore {
   async lockChain(tenantId: string | undefined): Promise<void> {
     if (!this.advisoryLock.supported || typeof this.client.$executeRawUnsafe !== 'function') return
     try {
-      await this.client.$executeRawUnsafe('SELECT pg_advisory_xact_lock(1096114543, hashtext($1))', auditChainKey(tenantId))
+      await this.client.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(${LOCK_CLASS}, hashtext($1))`, auditChainKey(tenantId))
     } catch (error) {
       if (!isMissingAdvisoryLock(error)) throw error
       this.advisoryLock.supported = false
+    }
+  }
+
+  // ─── chaining: 'deferred' (RFC 0006, PostgreSQL) ──────────────────────────
+
+  private staging(client: PrismaAuditClient = this.client): NonNullable<PrismaAuditClient['auditStaged']> {
+    if (client.auditStaged === undefined || typeof client.auditStaged.createMany !== 'function') {
+      throw new TypeError(
+        `${PKG}: chaining 'deferred' needs the AuditStaged model (copy it from '${PKG}/schema.prisma', migrate, ` +
+          `then install '${PKG}/sql/postgres/audit-staged.sql').`,
+      )
+    }
+    return client.auditStaged
+  }
+
+  /** Stages one entry — through the caller's transaction when this store came from `inTransaction(tx)`. No RETURNING: the row is not read back. */
+  async stage(entry: AuditStagedEntry): Promise<void> {
+    const data: Record<string, unknown> = {
+      id: entry.id,
+      chain: auditChainKey(entry.tenantId),
+      source: entry.source,
+      event: entry.event,
+      payload: entry.payload === undefined ? null : JSON.stringify(entry.payload),
+      actorId: entry.actorId ?? null,
+      tenantId: entry.tenantId ?? null,
+      requestId: entry.requestId ?? null,
+      at: at(entry.at),
+      ip: entry.ip ?? null,
+      userAgent: entry.userAgent ?? null,
+      mac: entry.mac,
+    }
+    // Only entries with a subject write the columns, as in append(): a staging
+    // table from before 2.4 keeps working until a subject is recorded.
+    if (entry.subjectType !== undefined) data.subjectType = entry.subjectType
+    if (entry.subjectId !== undefined) data.subjectId = entry.subjectId
+    await this.staging().createMany({ data: [data] })
+  }
+
+  async stagedChains(): Promise<Array<string | undefined>> {
+    const rows = (await this.staging().findMany({ distinct: ['chain'], select: { chain: true } })) as unknown as Array<{ chain: string }>
+    return rows.map((r) => parseAuditChainKey(r.chain))
+  }
+
+  /**
+   * One sealing batch, in one transaction: the chain's advisory lock WITHOUT
+   * waiting (held elsewhere → -1), the oldest staged rows of the chain by
+   * `pos` (no high-water mark), the head, `link`, then `audit_seal`, which
+   * re-checks the batch against the head and the staged rows, copies them into
+   * `audit_entries` and removes them from staging.
+   */
+  async sealChain(tenantId: string | undefined, limit: number, link: AuditSealLinker): Promise<number> {
+    assertAuditLimit(limit)
+    const client = this.client
+    if (typeof client.$transaction !== 'function') throw new TypeError(`${PKG}: sealChain needs a Prisma client with $transaction`)
+    const chain = auditChainKey(tenantId)
+    return client.$transaction(
+      async (tx: PrismaAuditClient) => {
+        const [lock] = await tx.$queryRawUnsafe!(`SELECT pg_try_advisory_xact_lock(${LOCK_CLASS}, hashtext($1)) AS ok`, chain)
+        if (lock?.ok !== true) return -1
+        const rows = (await this.staging(tx).findMany({ where: { chain }, orderBy: { pos: 'asc' }, take: limit })).map(toStaged)
+        if (rows.length === 0) return 0
+        const head = await new PrismaAuditStore(tx, this.options).chainHead(tenantId)
+        const links = link(rows, head)
+        assertSealBatch(rows, links, head)
+        const batch = JSON.stringify(links.map((l) => ({ id: l.id, seq: l.seq, prevHash: l.prevHash, hash: l.hash, nonce: l.nonce ?? null })))
+        const [result] = await tx.$queryRawUnsafe!('SELECT audit_seal($1, $2::jsonb) AS n', chain, batch)
+        if (Number(result?.n) !== rows.length) throw new Error(`${PKG}: audit_seal moved ${String(result?.n)} of ${rows.length} entries`)
+        return rows.length
+      },
+      { maxWait: 5_000, timeout: 60_000 },
+    )
+  }
+
+  async stagedStats(): Promise<AuditStagedStats> {
+    const staging = this.staging()
+    if (typeof staging.aggregate === 'function') {
+      const a = await staging.aggregate({ _count: { _all: true }, _min: { stagedAt: true } })
+      return { count: Number(a._count?._all ?? 0), oldestStagedAt: a._min?.stagedAt ? (a._min.stagedAt as Date).getTime() : undefined }
+    }
+    const rows = await staging.findMany({ orderBy: { stagedAt: 'asc' }, select: { stagedAt: true } })
+    return { count: rows.length, oldestStagedAt: rows[0]?.stagedAt.getTime() }
+  }
+
+  async readStaged(range: { afterPos?: string | undefined; limit: number }): Promise<AuditStagedEntry[]> {
+    assertAuditLimit(range.limit)
+    if (range.afterPos !== undefined && !/^\d{1,19}$/.test(range.afterPos)) throw new TypeError('readStaged: afterPos must be a staging position')
+    const rows = await this.staging().findMany({
+      ...(range.afterPos !== undefined ? { where: { pos: { gt: BigInt(range.afterPos) } } } : {}),
+      orderBy: { pos: 'asc' },
+      take: range.limit,
+    })
+    return rows.map(toStaged)
+  }
+
+  /**
+   * The owner's quarantine (store opened with the OWNER's credentials): under
+   * the chain lock, keeps the staged row whole in `audit_staged_quarantine`
+   * with the reason and the authorizer, removes it from staging (the guard
+   * trigger lets only this session's marked delete through) and appends the
+   * attestation. The application's role has no DELETE on staging: run as it,
+   * this fails.
+   */
+  async quarantineStaged(
+    entryId: string,
+    record: { reasonRef: string; authorizedBy: string },
+    make: (entry: AuditStagedEntry, head: AuditChainHead | undefined) => { attestation: AuditEntry; macValid: boolean },
+  ): Promise<AuditQuarantineResult> {
+    const client = this.client
+    if (typeof client.$transaction !== 'function' || client.auditStagedQuarantine === undefined) {
+      throw new TypeError(`${PKG}: quarantineStaged needs $transaction and the AuditStagedQuarantine model`)
+    }
+    if (typeof entryId !== 'string') throw new TypeError('quarantineStaged: entryId must be a string')
+    return client.$transaction(async (tx: PrismaAuditClient) => {
+      const staging = this.staging(tx)
+      const [row] = await staging.findMany({ where: { id: entryId }, take: 1 })
+      if (row === undefined) throw new AuditEntryNotFoundError()
+      const entry = toStaged(row)
+      await tx.$executeRawUnsafe!(`SELECT pg_advisory_xact_lock(${LOCK_CLASS}, hashtext($1))`, row.chain)
+      const head = await new PrismaAuditStore(tx, this.options).chainHead(entry.tenantId)
+      const { attestation, macValid } = make(entry, head)
+      await tx.auditStagedQuarantine!.create({
+        data: {
+          pos: BigInt(String(row.pos)), id: row.id, chain: row.chain, source: row.source, event: row.event, payload: row.payload,
+          actorId: row.actorId, tenantId: row.tenantId, requestId: row.requestId, at: row.at, ip: row.ip, userAgent: row.userAgent,
+          ...(row.subjectType != null ? { subjectType: row.subjectType } : {}),
+          ...(row.subjectId != null ? { subjectId: row.subjectId } : {}),
+          mac: row.mac, stagedAt: row.stagedAt, macValid, reasonRef: record.reasonRef, authorizedBy: record.authorizedBy,
+          attestationId: attestation.id,
+        },
+      })
+      await tx.$executeRawUnsafe!(`SELECT set_config('basalt.audit_sealing', 'on', true)`)
+      const removed = await staging.deleteMany!({ where: { id: entryId } })
+      await tx.$executeRawUnsafe!(`SELECT set_config('basalt.audit_sealing', 'off', true)`)
+      if (removed.count !== 1) throw new Error(`${PKG}: quarantine removed ${removed.count} staged rows`)
+      await new PrismaAuditStore(tx, this.options).append(attestation)
+      return { entry, macValid, attestation }
+    })
+  }
+
+  /**
+   * Fails unless `sql/postgres/audit-staged.sql` is installed: the sealing
+   * function, the guard trigger, and CACHE 1 on the staging sequence (staging
+   * order must follow real time). `auditPlugin` calls it at boot.
+   */
+  async assertReady(): Promise<void> {
+    if (typeof this.client.$queryRawUnsafe !== 'function') throw new TypeError(`${PKG}: chaining 'deferred' needs $queryRawUnsafe`)
+    const [r] = await this.client.$queryRawUnsafe(
+      `SELECT to_regprocedure('audit_seal(text,jsonb)') IS NOT NULL AS seal,
+              EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'audit_staged_guard' AND NOT tgisinternal) AS guard,
+              (SELECT cache_size FROM pg_sequences WHERE schemaname = current_schema() AND sequencename = 'audit_staged_pos_seq') AS cache`,
+    )
+    const missing = [r?.seal !== true && 'the audit_seal function', r?.guard !== true && 'the audit_staged_guard trigger', Number(r?.cache) !== 1 && 'CACHE 1 on audit_staged_pos_seq'].filter(Boolean)
+    if (missing.length > 0) {
+      throw new Error(`${PKG}: chaining 'deferred' is not installed — missing ${missing.join(', ')}. Run '${PKG}/sql/postgres/audit-staged.sql' in a migration.`)
     }
   }
 
@@ -347,8 +563,22 @@ export class PrismaAuditStore implements AuditStore {
     // other rows would make the 2.1 schema without `nonce` fail for nothing.
     if (parseAuditHash(write.expect.hash)?.version === 3) update.nonce = null
     assertColumnLengths(PKG, this.limits, 'AuditEntry', update)
-    const attestation = this.toData(write.attestation)
+    let linked = write.attestation
     await client.$transaction(async (tx: PrismaAuditClient) => {
+      // The chain's lock, as the deferred sealer takes it: the attestation is
+      // linked here, after the head read under it, which no sealer is moving.
+      let locked = false
+      if (this.advisoryLock.supported && typeof tx.$executeRawUnsafe === 'function') {
+        try {
+          await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(${LOCK_CLASS}, hashtext($1))`, auditChainKey(write.attestation.tenantId))
+          locked = true
+        } catch (error) {
+          if (!isMissingAdvisoryLock(error)) throw error
+          this.advisoryLock.supported = false
+        }
+      }
+      if (locked && write.link) linked = write.link(await new PrismaAuditStore(tx, this.options).chainHead(write.attestation.tenantId))
+      const attestation = this.toData(linked)
       const { count } = await tx.auditEntry.updateMany!({
         where: { id: write.id, hash: write.expect.hash ?? null, redactedBy: write.expect.redactedBy ?? null },
         data: update,
@@ -357,8 +587,8 @@ export class PrismaAuditStore implements AuditStore {
       try {
         await tx.auditEntry.create({ data: attestation })
       } catch (error) {
-        if (write.attestation.seq !== undefined && isChainConflict(error)) {
-          throw new AuditChainConflictError(write.attestation.tenantId, write.attestation.seq, { cause: error })
+        if (linked.seq !== undefined && isChainConflict(error)) {
+          throw new AuditChainConflictError(linked.tenantId, linked.seq, { cause: error })
         }
         throw error
       }
