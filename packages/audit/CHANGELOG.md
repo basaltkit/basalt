@@ -1,5 +1,11 @@
 # @basaltkit/audit
 
+## 3.6.0
+
+### Minor Changes
+
+- bc52161: Deferred chaining (RFC 0006): `auditPlugin({ chaining: 'deferred' })` stages each entry inside the caller's transaction (one insert, no chain lock, any isolation level) and a background sealer chains the committed entries in staging order. If an operation committed before another began, it is chained first. Staged entries carry an HMAC seal under the chain key; an entry altered while staged halts sealing (`AuditStagedTamperError`) until the owner quarantines it with `quarantineStaged()`, which keeps the entry whole and chains an `audit:staged-quarantined` attestation with the reason and the authorizer. New: `ambientTransaction` (refuses a `record()` outside the open transaction with `AuditOutsideTransactionError`), `AuditSealer`/`AUDIT_SEALER`, `audit:seal`, `audit:staged`, `audit:verify --staged --max-staged-age`, `createAuditQuarantineCommand`. `@basaltkit/audit-prisma`: the `AuditStaged`/`AuditStagedQuarantine` models, `sql/postgres/audit-staged.sql` (`audit_seal`, guard trigger, `CACHE 1`), `assertReady()`, and `redact()` now takes the chain's advisory lock. Fix (BK-U24): in deferred mode a redaction's attestation is now linked to the chain head read *under* that lock (`AuditRedactionWrite.link`), so a redaction that runs while the sealer is sealing no longer fails with `AuditChainConflictError`. Before, it failed every time the sealer moved the head between the read and the write. `chaining: 'inline'` (the default) is unchanged. Staged entries keep their subject (`subjectType`/`subjectId` on `audit_staged` and `audit_staged_quarantine`, copied by `audit_seal`); without the columns a recorded subject would fail its seal and halt sealing.
+
 ## 3.5.0
 
 ### Minor Changes
