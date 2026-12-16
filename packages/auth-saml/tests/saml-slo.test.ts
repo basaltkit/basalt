@@ -136,6 +136,42 @@ describe.each(availableAdapters)('SAML single logout · %s', (adapter) => {
     expect(location.searchParams.get('Signature')).toBeTruthy()
     await expect(auth.refresh(tokens.refreshToken)).rejects.toBeTruthy()
   })
+
+  it('a fetch that accepts JSON gets 200 { url } instead of a 302 it could not follow (LexFirma E26); a navigation still gets the 302', async () => {
+    const { auth, tokens } = await setup()
+    const res = await app!.call({
+      method: 'POST',
+      url: '/auth/saml/acme/logout',
+      headers: { authorization: `Bearer ${tokens.accessToken}`, accept: 'application/json' },
+    })
+    expect(res.status).toBe(200)
+    const location = new URL(String(res.body.url))
+    expect(location.origin + location.pathname).toBe(acme.logoutUrl)
+    expect(location.searchParams.get('SAMLRequest')).toBeTruthy()
+    await expect(auth.refresh(tokens.refreshToken)).rejects.toBeTruthy()
+
+    const { tokens: again } = await setup()
+    const navigation = await app!.call({
+      method: 'POST',
+      url: '/auth/saml/acme/logout',
+      headers: { authorization: `Bearer ${again.accessToken}`, accept: 'text/html,application/xhtml+xml,application/json;q=0.9' },
+    })
+    expect(navigation.status).toBe(302)
+  })
+
+  it('errorRedirect: a refused assertion sends the browser back to the app with the code in the fragment (LexFirma E27)', async () => {
+    await setup()
+    const json = await app!.call({ method: 'POST', url: '/auth/saml/acme/acs', payload: { SAMLResponse: 'bm90IHhtbA==' } })
+    expect(json.status).toBeGreaterThanOrEqual(400)
+    expect(json.status).toBeLessThan(500)
+    const code = json.body.error.code as string
+
+    await app!.close()
+    await setup({ errorRedirect: '/#/sso' })
+    const res = await app!.call({ method: 'POST', url: '/auth/saml/acme/acs', payload: { SAMLResponse: 'bm90IHhtbA==' } })
+    expect(res.status).toBe(302)
+    expect(res.headers['location']).toBe(`/#/sso?error=${code}`)
+  })
 })
 
 describe('SAML single logout · configuration', () => {

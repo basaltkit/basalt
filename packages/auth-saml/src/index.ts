@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { BasaltError, createToken, ctx, definePlugin, isProductionEnvironment, type Container } from '@basaltkit/core'
-import { AUTH, deliverLogin, federatedLogin, PerTenant, type Auth, type LoginDelivery, type ProvidersSource, type PublicUser, type SocialMfa, type TokenPair } from '@basaltkit/auth'
+import { AUTH, deliverLogin, federatedFailure, federatedLogin, PerTenant, type Auth, type LoginDelivery, type ProvidersSource, type PublicUser, type SocialMfa, type TokenPair } from '@basaltkit/auth'
 import { route, type BasaltRoute } from '@basaltkit/http'
 import { z } from 'zod'
 import { generateServiceProviderMetadata, SAML } from '@node-saml/node-saml'
@@ -82,7 +82,7 @@ export interface SamlProvider {
   callbackUrl: string
   /**
    * The IdP's Single Logout URL. Setting it turns on single logout for this
-   * provider: `samlRoutes` serve `GET /auth/saml/:provider/logout` (this app
+   * provider: `samlRoutes` serve `POST /auth/saml/:provider/logout` (this app
    * starts it) and `/auth/saml/:provider/slo` (the IdP's LogoutRequest, and its
    * LogoutResponse to ours). See {@link Saml.singleLogout}.
    */
@@ -938,6 +938,16 @@ export interface SamlRoutesOptions {
    */
   mfaRedirect?: string
   /**
+   * Where to send the browser when the ACS refuses the login for a reason it
+   * can act on (a 4xx: a rejected or replayed assertion, an expired binding, a
+   * refused account): the IdP posted the browser here, so it gets a 302 instead
+   * of a JSON error, with the code in the fragment (`#error=AUTH_SAML_…`; a
+   * target that already has a fragment, like `/#/sso`, gets `?error=…`
+   * appended to it). A path stays on the host the IdP posted to. A 5xx still
+   * answers JSON, so it is logged. Omitted → JSON errors.
+   */
+  errorRedirect?: string
+  /**
    * The HttpOnly cookie binding a login to the browser that started it (see
    * {@link SamlOptions.bindToBrowser}). The IdP returns with a cross-site POST,
    * so the cookie is `SameSite=None`, which browsers only keep with `Secure`:
@@ -960,6 +970,13 @@ export interface SamlRoutesOptions {
    * A path or an absolute URL. Without it that leg answers 204.
    */
   logoutRedirect?: string
+}
+
+/** A `fetch` that asked for JSON (and not a browser navigation, which accepts text/html first). */
+const wantsJson = (accept: unknown): boolean => {
+  if (typeof accept !== 'string') return false
+  const types = accept.toLowerCase().split(',').map((part) => part.split(';')[0]!.trim())
+  return types.includes('application/json') && !types.includes('text/html')
 }
 
 /** SAML caps RelayState at 80 bytes; allow headroom for IdP-initiated targets. */
@@ -988,7 +1005,9 @@ const readCookie = (header: unknown, name: string): string | undefined => {
  *
  * With single logout on a provider (`logoutUrl`):
  *  - `POST /auth/saml/:provider/logout` → signed-in: ends every session of the
- *    account here, then 302 to the IdP with a LogoutRequest.
+ *    account here, then 302 to the IdP with a LogoutRequest — or, for a request
+ *    that accepts `application/json` (a SPA calling it with `fetch`, which
+ *    cannot follow a cross-origin 302), 200 `{ url }` for the page to open.
  *  - `GET|POST /auth/saml/:provider/slo` → the IdP's LogoutRequest (ends every
  *    session of the account it names, 302 back with the LogoutResponse) or its
  *    LogoutResponse to ours (302 to `logoutRedirect`, or 204).
@@ -1029,13 +1048,18 @@ export function samlRoutes(options: SamlRoutesOptions = {}): BasaltRoute[] {
         const service = await saml()
         // Single-use: the binding cookie is cleared whatever the outcome.
         if (service.bindsToBrowser) reply.header('set-cookie', cookie('', 0))
-        const result = await federatedLogin(options.mfaRedirect, () =>
-          service.consume(
-            params.provider,
-            { SAMLResponse: body.SAMLResponse, ...(body.RelayState ? { RelayState: body.RelayState } : {}) },
-            { binding: readCookie(request.headers.cookie, cookieName) },
-          ),
-        )
+        let result: Awaited<ReturnType<typeof service.consume>> | { mfaRedirect: string }
+        try {
+          result = await federatedLogin(options.mfaRedirect, () =>
+            service.consume(
+              params.provider,
+              { SAMLResponse: body.SAMLResponse, ...(body.RelayState ? { RelayState: body.RelayState } : {}) },
+              { binding: readCookie(request.headers.cookie, cookieName) },
+            ),
+          )
+        } catch (err) {
+          return reply.code(302).header('location', federatedFailure(options.errorRedirect, err)).send()
+        }
         if ('mfaRedirect' in result) return reply.code(302).header('location', result.mfaRedirect).send()
         const { user, tokens } = result
         if (options.successRedirect) {
@@ -1064,7 +1088,7 @@ export function samlRoutes(options: SamlRoutesOptions = {}): BasaltRoute[] {
       url: '/auth/saml/:provider/logout',
       meta: { auth: true, ...limit },
       params: z.object({ provider: z.string() }),
-      async handler({ params, reply }) {
+      async handler({ params, request, reply }) {
         const service = await saml()
         if (!service.hasSingleLogout(params.provider)) throw new SamlSingleLogoutUnavailableError(params.provider)
         const user = ctx().user as { id: string; email?: unknown } | undefined
@@ -1075,6 +1099,7 @@ export function samlRoutes(options: SamlRoutesOptions = {}): BasaltRoute[] {
         await auth.revokeAllTokens(user.id)
         const expired = auth.expiredSessionCookieHeader()
         if (expired) reply.header('set-cookie', expired)
+        if (wantsJson(request.headers['accept'])) return { url }
         return reply.code(302).header('location', url).send()
       },
     }),

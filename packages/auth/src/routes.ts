@@ -60,6 +60,15 @@ export interface AuthRoutesOptions {
    */
   rateLimit?: { limit: number; windowMs: number } | false
   /**
+   * Whether a sign-in (`POST /auth/login`, `/auth/login/mfa`,
+   * `/auth/login/redeem`) also opens a server session and sets its cookie,
+   * next to the tokens in the body. Default `true`. An app whose clients only
+   * use the bearer tokens (a SPA with `Authorization`) sets `false`: no
+   * session row is created that no client would ever present (it would only
+   * sit in the store until it expired), and no cookie is set.
+   */
+  session?: boolean
+  /**
    * Meta added to every route, as defaults (see `withRouteMeta`): a key a
    * route declares itself is kept. E.g. `{ tenant: false }` under
    * `tenancyPlugin({ required: true })`; a function decides per route.
@@ -119,6 +128,13 @@ export function authRoutes(options: AuthRoutesOptions = {}): BasaltRoute[] {
   // tenant-membership guard (`account`) and reachable before MFA (`mfa: false`).
   const account = ACCOUNT_META
   const register = options.register
+  /** The server session of a sign-in, unless `session: false` (tokens only). */
+  const openSession = async (reply: { header(name: string, value: string): unknown }, userId: string, amr: string[] | undefined): Promise<void> => {
+    if (options.session === false) return
+    const session = await auth().createSession(userId, amr ? { amr } : {})
+    const sessionCookie = auth().sessionCookieHeader(session.id)
+    if (sessionCookie) reply.header('set-cookie', sessionCookie)
+  }
 
   return withRouteMeta([
     register === 'closed'
@@ -170,9 +186,7 @@ export function authRoutes(options: AuthRoutesOptions = {}): BasaltRoute[] {
           body.mfaCode,
           request.ip ? { ip: request.ip } : {},
         )
-        const session = await auth().createSession(user.id, { amr })
-        const sessionCookie = auth().sessionCookieHeader(session.id)
-        if (sessionCookie) reply.header('set-cookie', sessionCookie)
+        await openSession(reply, user.id, amr)
         return { user, ...tokens }
       },
     }),
@@ -186,9 +200,7 @@ export function authRoutes(options: AuthRoutesOptions = {}): BasaltRoute[] {
       body: z.object({ challenge: z.string().min(1).max(4096), code: z.string().min(1).max(64) }),
       async handler({ body, reply }) {
         const { user, tokens, amr } = await auth().completeMfaChallenge(body.challenge, body.code)
-        const session = await auth().createSession(user.id, { amr })
-        const sessionCookie = auth().sessionCookieHeader(session.id)
-        if (sessionCookie) reply.header('set-cookie', sessionCookie)
+        await openSession(reply, user.id, amr)
         return { user, ...tokens }
       },
     }),
@@ -208,9 +220,7 @@ export function authRoutes(options: AuthRoutesOptions = {}): BasaltRoute[] {
         // Single-use, whatever the outcome.
         reply.header('set-cookie', loginHandoffCookie(secure, '', 0))
         const { user, tokens, amr } = await auth().redeemLoginHandoff(body.code, binding)
-        const session = await auth().createSession(user.id, amr ? { amr } : {})
-        const sessionCookie = auth().sessionCookieHeader(session.id)
-        if (sessionCookie) reply.header('set-cookie', sessionCookie)
+        await openSession(reply, user.id, amr)
         return { user, ...tokens }
       },
     }),

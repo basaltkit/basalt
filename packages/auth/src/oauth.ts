@@ -37,6 +37,30 @@ export class OAuthExchangeError extends BasaltError {
   }
 }
 
+/**
+ * The provider sent the browser back with an error instead of a code (the user
+ * cancelled — `access_denied` — or the provider refused the request). The
+ * `state` was valid, bound to this browser, and is now spent. `details.error`
+ * is the provider's error code (RFC 6749 §4.1.2.1), never its free text.
+ */
+export class OAuthDeniedError extends BasaltError {
+  readonly status = 401
+  constructor(readonly providerError: string) {
+    super('AUTH_OAUTH_DENIED', 'The provider did not authorize the login.', { details: { error: providerError } })
+  }
+}
+
+/** The callback carries neither a `code` nor an `error`. */
+export class OAuthCallbackInvalidError extends BasaltError {
+  readonly status = 400
+  constructor() {
+    super('AUTH_OAUTH_CALLBACK_INVALID', 'The OAuth callback carries neither a code nor an error.')
+  }
+}
+
+/** RFC 6749 error codes are short ASCII words; anything else is reported as `invalid_request`. */
+const providerErrorCode = (value: string): string => (/^[a-z0-9_.-]{1,64}$/i.test(value) ? value : 'invalid_request')
+
 /** Thrown when the OAuth provider configuration is unsafe (see {@link OAuthProvider.allowedEmailDomains}). */
 export class OAuthProviderConfigError extends BasaltError {
   readonly status = 500
@@ -555,19 +579,13 @@ export class OAuth {
     name: string,
     input: { code: string; state: string | undefined; redirectUri: string; binding: string | undefined },
   ): Promise<{ user: PublicUser; tokens: TokenPair; created: boolean }> {
-    const payload = this.verifyState(input.state)
-    if (payload.p !== name) throw new OAuthStateInvalidError()
-    if (payload.t !== this.options.stateScope) throw new OAuthStateInvalidError()
-    if (!input.binding || typeof payload.b !== 'string' || !safeEqual(sha256(input.binding), payload.b)) {
-      throw new OAuthStateInvalidError()
-    }
-    this.consumeState(payload)
+    const binding = this.acceptState(name, input.state, input.binding)
     const p = this.provider(name)
-    const { accessToken, idToken } = await this.exchangeCode(p, input.code, input.redirectUri, this.derive('pkce', input.binding))
+    const { accessToken, idToken } = await this.exchangeCode(p, input.code, input.redirectUri, this.derive('pkce', binding))
     if (p.scopes.includes('openid')) {
       // OIDC Core §3.1.3.3: the token response of an `openid` flow carries an id_token.
       if (idToken === undefined) throw new OAuthExchangeError('the token response has no id_token')
-      this.checkIdToken(p, idToken, this.derive('nonce', input.binding))
+      this.checkIdToken(p, idToken, this.derive('nonce', binding))
     }
     let profile: OAuthProfile
     try {
@@ -598,6 +616,31 @@ export class OAuth {
   /** A per-flow secret derived from the binding (PKCE verifier, OIDC nonce): 43 url-safe chars. */
   private derive(label: 'pkce' | 'nonce', binding: string): string {
     return createHmac('sha256', this.options.secret).update(`oauth:${label}:${binding}`).digest('base64url')
+  }
+
+  /**
+   * The provider answered the callback with `?error=…` (RFC 6749 §4.1.2.1): the
+   * `state` is checked exactly as for a code — signed, this provider, this
+   * tenant, bound to this browser, unexpired — and spent, then the login fails
+   * with {@link OAuthDeniedError}. A forged or replayed error callback is
+   * refused as `AUTH_OAUTH_STATE_INVALID` instead.
+   */
+  denied(name: string, input: { error: string; state: string | undefined; binding: string | undefined }): never {
+    this.provider(name)
+    this.acceptState(name, input.state, input.binding)
+    throw new OAuthDeniedError(providerErrorCode(input.error))
+  }
+
+  /** Verifies `state` for this provider, tenant and browser, and spends it; returns the binding. */
+  private acceptState(name: string, state: string | undefined, binding: string | undefined): string {
+    const payload = this.verifyState(state)
+    if (payload.p !== name) throw new OAuthStateInvalidError()
+    if (payload.t !== this.options.stateScope) throw new OAuthStateInvalidError()
+    if (!binding || typeof payload.b !== 'string' || !safeEqual(sha256(binding), payload.b)) {
+      throw new OAuthStateInvalidError()
+    }
+    this.consumeState(payload)
+    return binding
   }
 
   /** Single-use: a state nonce is remembered until it expires. */
