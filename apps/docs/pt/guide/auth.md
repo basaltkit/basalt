@@ -1086,8 +1086,11 @@ registante tenha feito.
 
 Uma conta existente com **MFA ativo** não entra só pelo provider: o `socialLogin`
 lança `MfaRequiredError` a menos que passes `mfaCode`. Se o teu IdP impõe o seu
-próprio segundo fator, desativa explicitamente com `oauthPlugin({ …, mfa: 'skip' })`
-(ou `socialLogin(email, { …, mfa: 'skip' })`).
+próprio segundo fator, declara-o explicitamente com `oauthPlugin({ …, mfa: 'provider' })`
+(ou `socialLogin(email, { …, mfa: 'provider' })`): não se pede código e a sessão
+conta como de dois fatores (`amr: ['fed', 'mfa']`), por isso os guards
+`requireMfa` e as verificações de step-up aceitam-na. `mfa: 'skip'` também não
+pede código, mas a sessão fica `['fed']` — não é aceite como segundo fator.
 :::
 
 ### SSO empresarial (OIDC)
@@ -1263,9 +1266,10 @@ samlPlugin({
   de um tenant Entra ID). Para verificar um issuer antes de o cliente criar o
   client, o `discoverOidcEndpoints({ issuer })` devolve só os endpoints e o
   issuer.
-- MFA por escritório: `mfa: 'skip'` num fornecedor (`oidcProvider({ …, mfa: 'skip' })`,
-  `SamlProvider.mfa`) confia no segundo fator do próprio IdP, por cima do `mfa`
-  do plugin. Vê [MFA depois de um login SSO](#sso-mfa).
+- MFA por escritório: `mfa: 'provider'` num fornecedor (`oidcProvider({ …, mfa: 'provider' })`,
+  `SamlProvider.mfa`) conta o segundo fator do próprio IdP como o da sessão
+  (`amr: ['fed', 'mfa']`), por cima do `mfa` do plugin; `'skip'` deixa de pedir
+  o código sem isso. Vê [MFA depois de um login SSO](#sso-mfa).
 - A cache é por tenant. O `providersKey: () => …` junta mais do pedido — o host,
   para um escritório servido no seu próprio domínio (ACS e entity id próprios),
   ou a versão das definições. O `invalidate(tenantId)` larga todas as variantes.
@@ -1296,9 +1300,10 @@ A página lê `#mfa_challenge=…`, pede o código e envia os dois para
 código errado mantém o bilhete para nova tentativa (com o mesmo limite de uma
 password); um certo gasta-o. Em código: `auth.completeMfaChallenge(challenge, code)`.
 
-Um IdP que impõe o seu próprio segundo fator pode dispensar isto por
-fornecedor: `mfa: 'skip'` num `SamlProvider` (e no `oauthPlugin`, para todos os
-seus fornecedores).
+Um IdP que impõe o seu próprio segundo fator pode tomar o lugar disto por
+fornecedor: `mfa: 'provider'` num `SamlProvider` (e no `oauthPlugin`, para todos
+os seus fornecedores) não pede código e torna a sessão de dois fatores
+(`amr: ['fed', 'mfa']`); `mfa: 'skip'` não pede código e deixa-a `['fed']`.
 
 ### Tenants com domínio próprio, e nenhum token num URL {#sso-domains-handoff}
 

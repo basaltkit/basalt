@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { BasaltError, createToken, ctx, definePlugin, isProductionEnvironment, type Container } from '@basaltkit/core'
-import { AUTH, deliverLogin, federatedLogin, PerTenant, type Auth, type LoginDelivery, type ProvidersSource, type PublicUser, type TokenPair } from '@basaltkit/auth'
+import { AUTH, deliverLogin, federatedLogin, PerTenant, type Auth, type LoginDelivery, type ProvidersSource, type PublicUser, type SocialMfa, type TokenPair } from '@basaltkit/auth'
 import { route, type BasaltRoute } from '@basaltkit/http'
 import { z } from 'zod'
 import { generateServiceProviderMetadata, SAML } from '@node-saml/node-saml'
@@ -72,10 +72,12 @@ export interface SamlProvider {
   /**
    * An account with MFA enabled: `'required'` (default) asks for its code after
    * the assertion (`AUTH_MFA_REQUIRED` with a `challenge`; see the routes'
-   * `mfaRedirect`). `'skip'` trusts this IdP's own second factor — only for an
-   * IdP that enforces MFA.
+   * `mfaRedirect`). `'provider'` counts this IdP's own second factor as the
+   * session's (`amr: ['fed', 'mfa']`, so step-up and `requireMfa` accept it);
+   * `'skip'` asks for no code but the session is not two-factor. Either only
+   * for an IdP that enforces MFA. See `SocialMfa` in `@basaltkit/auth`.
    */
-  mfa?: 'required' | 'skip'
+  mfa?: SocialMfa
   /** ACS URL the IdP POSTs the SAMLResponse to. */
   callbackUrl: string
   /**
