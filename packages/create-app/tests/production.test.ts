@@ -803,7 +803,8 @@ describe.skipIf(!runPg)(
     }, 600_000)
 
     it("the scaffold's own suite passes: the app test and the seven isolation tests", () => {
-      const out = sh('vitest run', [], { [urlKey]: appUrl })
+      // CI forces colour: strip the ANSI codes before reading the summary.
+      const out = sh('vitest run', [], { [urlKey]: appUrl, NO_COLOR: '1' }).replace(/\u001b\[[0-9;]*m/g, '')
       expect(out).toMatch(/Tests\s+8 passed/)
     }, 600_000)
 
