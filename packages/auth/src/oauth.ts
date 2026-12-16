@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { BasaltError } from '@basaltkit/core'
-import type { Auth, TokenPair } from './auth.js'
+import type { Auth, SocialMfa, TokenPair } from './auth.js'
 import type { PublicUser } from './stores.js'
 
 /** Strip trailing '/' without a backtracking regex (avoids ReDoS on long runs). */
@@ -90,11 +90,13 @@ export interface OAuthProvider {
    */
   enterprise?: boolean
   /**
-   * MFA for this provider's logins, over {@link OAuthOptions.mfa}: `'skip'`
-   * trusts this IdP's own second factor — for a customer whose IdP enforces
-   * MFA, decided per firm when providers come from the tenant's settings.
+   * MFA for this provider's logins, over {@link OAuthOptions.mfa} (see
+   * {@link SocialMfa}): `'provider'` counts this IdP's own second factor as the
+   * session's (`amr` has `mfa`), `'skip'` only stops asking for a local code —
+   * for a customer whose IdP enforces MFA, decided per firm when providers come
+   * from the tenant's settings.
    */
-  mfa?: 'required' | 'skip'
+  mfa?: SocialMfa
 }
 
 interface ProviderKeys {
@@ -196,7 +198,7 @@ export interface OidcConfig extends ProviderKeys {
   /** See {@link OAuthProvider.allowAnyEmailDomain}. */
   allowAnyEmailDomain?: true
   /** See {@link OAuthProvider.mfa}. */
-  mfa?: 'required' | 'skip'
+  mfa?: SocialMfa
 }
 
 /**
@@ -369,10 +371,12 @@ export interface OAuthOptions {
   /**
    * MFA for an existing account that has it enabled. `'required'` (default)
    * refuses the social login with `AUTH_MFA_REQUIRED` — the callback cannot
-   * collect a code. `'skip'` trusts the provider's own second factor; choose it
-   * only for an IdP that enforces MFA.
+   * collect a code. `'provider'` counts the provider's own second factor as the
+   * session's (`amr: ['fed', 'mfa']`); `'skip'` asks for no code but the session
+   * is not two-factor. Choose either only for an IdP that enforces MFA. See
+   * {@link SocialMfa}.
    */
-  mfa?: 'required' | 'skip'
+  mfa?: SocialMfa
   /**
    * Timeout for every request to a provider (token endpoint, userinfo, …), ms.
    * Default 10 s; a provider that hangs fails the login with

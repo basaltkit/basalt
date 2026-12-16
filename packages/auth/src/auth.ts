@@ -67,6 +67,21 @@ export class RefreshReusedError extends BasaltError {
   }
 }
 
+/**
+ * MFA of a federated (social, OIDC, SAML) login:
+ * - `'required'` (default): an account with MFA enabled must also give its own
+ *   code (`AUTH_MFA_REQUIRED` with a challenge); `amr` is `['fed', 'mfa']` only
+ *   once it does.
+ * - `'skip'`: no local code is asked, and the session does NOT count as
+ *   two-factor (`amr: ['fed']`) — the IdP is trusted to sign in, not vouched for
+ *   as a second factor.
+ * - `'provider'`: no local code is asked, and the session counts as two-factor
+ *   (`amr: ['fed', 'mfa']`) for every account — the IdP is declared to enforce
+ *   its own second factor, so `requireMfa` guards and step-up checks accept it.
+ *   Only for an IdP that really enforces MFA for every user it signs in.
+ */
+export type SocialMfa = 'required' | 'skip' | 'provider'
+
 export class AuthRequiredError extends BasaltError {
   readonly status = 401
   constructor() {
@@ -791,14 +806,15 @@ export class Auth {
    * password, sessions, refresh tokens, MFA and account links are revoked
    * before it is adopted (`auth:social_account_adopted`). An account with MFA
    * enabled requires `mfaCode` ({@link MfaRequiredError}) unless `mfa: 'skip'`
-   * is passed explicitly (only for an IdP that enforces its own second factor).
+   * or `mfa: 'provider'` is passed explicitly (only for an IdP that enforces its
+   * own second factor) — see {@link SocialMfa}.
    */
   async socialLogin(
     rawEmail: string,
     options: {
       emailVerified?: boolean
       mfaCode?: string
-      mfa?: 'required' | 'skip'
+      mfa?: SocialMfa
       /** The provider account behind this login; matched before the email. */
       identity?: { provider: string; subject: string }
       /**
@@ -825,7 +841,9 @@ export class Auth {
     if (identity !== undefined) {
       if (!isLinkPart(identity.provider) || !isLinkPart(identity.subject)) throw new SocialLinkRefusedError()
     }
-    const amr = ['fed']
+    // The IdP's own second factor, declared: the session is two-factor (`amr`
+    // carries `mfa`, so `requireMfa` guards and step-up checks accept it).
+    const amr = options.mfa === 'provider' ? ['fed', 'mfa'] : ['fed']
     const via: SignInAttempt = options.via ?? { method: 'social', ...(identity ? { provider: identity.provider } : {}) }
 
     // 1. A known provider account: the link decides, not the email.
@@ -899,11 +917,11 @@ export class Auth {
   /** MFA gate of a social login into an existing account (see {@link socialLogin}). */
   private async requireMfaForSocial(
     user: AuthUser,
-    options: { mfaCode?: string; mfa?: 'required' | 'skip' },
+    options: { mfaCode?: string; mfa?: SocialMfa },
     amr: string[],
     pending: MfaChallengeState,
   ): Promise<void> {
-    if (options.mfa === 'skip' || !(await this.isMfaEnabled(user.id))) return
+    if (options.mfa === 'skip' || options.mfa === 'provider' || !(await this.isMfaEnabled(user.id))) return
     if (!options.mfaCode) throw new MfaRequiredError(await this.issueMfaChallenge(user.id, pending))
     const key = user.email
     await this.throttle?.reserve(key)

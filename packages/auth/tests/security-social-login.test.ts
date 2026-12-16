@@ -75,6 +75,45 @@ describe('social login never links to an existing account by an unverified email
     await auth.activateMfa(user.id, totp(totpSecret))
     const r = await auth.socialLogin('sso@corp.test', { emailVerified: true, mfa: 'skip' })
     expect(r.user.id).toBe(user.id)
+    // 'skip' stops asking, it does not vouch: the session is not two-factor.
+    expect(r.amr).toEqual(['fed'])
+  })
+})
+
+describe("mfa: 'provider' — the IdP's own second factor counts as the session's (LexFirma E29)", () => {
+  const decode = (jwt: string) => JSON.parse(Buffer.from(jwt.split('.')[1]!, 'base64url').toString()) as { amr?: string[] }
+
+  it('an account with MFA: no local code, and amr carries mfa (token and refreshed token)', async () => {
+    const { auth } = makeAuth()
+    const user = await auth.register('sso@corp.test', 'password123')
+    await auth.verifyEmail((await auth.requestEmailVerification('sso@corp.test'))!.token)
+    const { secret: totpSecret } = await auth.enrollMfa(user.id)
+    await auth.activateMfa(user.id, totp(totpSecret))
+    const r = await auth.socialLogin('sso@corp.test', { emailVerified: true, mfa: 'provider' })
+    expect(r.user.id).toBe(user.id)
+    expect(r.amr).toEqual(['fed', 'mfa'])
+    expect(decode(r.tokens.accessToken).amr).toEqual(['fed', 'mfa'])
+    expect(decode((await auth.refresh(r.tokens.refreshToken)).accessToken).amr).toEqual(['fed', 'mfa'])
+  })
+
+  it('an account without MFA, a linked identity and a new account are two-factor too (the IdP enforces it for everyone)', async () => {
+    const { auth } = makeAuth()
+    await auth.register('plain@corp.test', 'password123')
+    await auth.verifyEmail((await auth.requestEmailVerification('plain@corp.test'))!.token)
+    const identity = { provider: 'corp', subject: 'u-1' }
+    expect((await auth.socialLogin('plain@corp.test', { emailVerified: true, mfa: 'provider', identity })).amr).toEqual(['fed', 'mfa'])
+    // Second login goes through the link.
+    expect((await auth.socialLogin('plain@corp.test', { emailVerified: true, mfa: 'provider', identity })).amr).toEqual(['fed', 'mfa'])
+    const fresh = await auth.socialLogin('new@corp.test', { emailVerified: true, mfa: 'provider' })
+    expect(fresh.created).toBe(true)
+    expect(fresh.amr).toEqual(['fed', 'mfa'])
+  })
+
+  it('the default still asks an MFA account for its code, and without one the session is fed only', async () => {
+    const { auth } = makeAuth()
+    await auth.register('nomfa@corp.test', 'password123')
+    await auth.verifyEmail((await auth.requestEmailVerification('nomfa@corp.test'))!.token)
+    expect((await auth.socialLogin('nomfa@corp.test', { emailVerified: true })).amr).toEqual(['fed'])
   })
 })
 

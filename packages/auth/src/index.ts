@@ -88,6 +88,7 @@ export {
   canonicalEmail,
   type AuthOptions,
   type AuthTransactionRunner,
+  type SocialMfa,
   type RegisterPolicy,
   type SessionCookieOptions,
   type TokenPair,

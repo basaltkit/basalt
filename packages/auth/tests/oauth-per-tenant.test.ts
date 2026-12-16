@@ -186,6 +186,35 @@ describe.each(availableAdapters)('OAuth login of an MFA account (%s)', (adapter)
   })
 })
 
+/** LexFirma E29 · a provider declared to enforce MFA makes the session two-factor. */
+describe.each(availableAdapters)("OAuth login with mfa: 'provider' (%s)", (adapter) => {
+  it('an MFA account gets no challenge, and the token carries amr fed + mfa', async () => {
+    const users = new MemoryUserSource()
+    const mfa = new MemoryMfaStore()
+    const direct = new Auth({ users, mfa, secret, hasher: fastHasher })
+    const user = await direct.register('ana@apex.ao', 'password123', { emailVerified: true })
+    const { secret: totpSecret } = await direct.enrollMfa(user.id)
+    await direct.activateMfa(user.id, totp(totpSecret))
+
+    harness = await boot(
+      adapter,
+      [
+        authPlugin({ users, mfa, secret, hasher: fastHasher }),
+        oauthPlugin({ secret, fetch: tokenFetch, providers: [{ ...provider('apex'), mfa: 'provider' }] }),
+      ],
+      [...authRoutes(), ...oauthRoutes({ callbackBaseUrl: 'https://app.test', mfaRedirect: 'https://app.test/sso/code' })],
+    )
+    const start = await harness.call({ method: 'GET', url: '/auth/oauth/entra' })
+    const state = new URL(String(start.headers['location'])).searchParams.get('state')!
+    const cookie = String([start.headers['set-cookie']].flat()[0]).split(';')[0]!
+    const done = await harness.call({ method: 'GET', url: `/auth/oauth/entra/callback?code=c&state=${encodeURIComponent(state)}`, headers: { cookie } })
+    expect(done.status).toBe(200)
+    expect(done.body.user.email).toBe('ana@apex.ao')
+    const claims = JSON.parse(Buffer.from(String(done.body.accessToken).split('.')[1]!, 'base64url').toString()) as { amr?: string[] }
+    expect(claims.amr).toEqual(['fed', 'mfa'])
+  })
+})
+
 /** LexFirma E25b · tenants on their own domains, and a login handed over without tokens in a URL. */
 describe.each(availableAdapters)('OAuth callback per host, delivery: code (%s)', (adapter) => {
   const domains: Record<string, string> = { 'escritorio-a.ao': 'https://escritorio-a.ao', 'acme.lexfirma.test': 'https://acme.lexfirma.test' }

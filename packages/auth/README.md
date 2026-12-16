@@ -457,7 +457,10 @@ account only when the provider verified the email (`SocialLinkRefusedError`
 otherwise); an existing account that had never verified its own email has its
 password, sessions, refresh tokens, MFA and account links revoked before it is
 adopted; an account with MFA enabled requires the code (`MfaRequiredError`)
-unless `oauthPlugin({ mfa: 'skip' })` is set for an IdP that enforces its own
+unless the IdP's own second factor is declared — `mfa: 'provider'` (the session
+counts as two-factor: `amr: ['fed', 'mfa']`, so `requireMfa` guards and step-up
+checks accept it) or `mfa: 'skip'` (no code asked, but the session is `['fed']`
+only), on `oauthPlugin` or per provider; only for an IdP that enforces its own
 MFA. `Auth.socialLogin(email, { emailVerified, identity: { provider, subject } })`
 is the underlying primitive for custom providers.
 
