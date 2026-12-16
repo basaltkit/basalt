@@ -133,6 +133,8 @@ const prismaToolchain = (): string | undefined => {
     '@basaltkit/auth-prisma',
     '@basaltkit/teams-prisma',
     '@basaltkit/tenancy-prisma',
+    '@basaltkit/permissions',
+    '@basaltkit/permissions-prisma',
     'pg',
   ]) {
     if (!present(pkg)) return `${pkg} is not installed for create-app`
@@ -161,6 +163,19 @@ describe.skipIf(missingToolchain !== undefined)(
       })
       expect(typecheck(dir)).toBe('')
       // With a database: dockerInfra types DATABASE_URL against the env too.
+      expect(typecheckDeploy(dir)).toBe('')
+    }, 120_000)
+
+    it('--tenancy=schema: generates both clients and compiles the two-plane app, its tests and deploy.config.ts', async () => {
+      const dir = join(root, 'schema')
+      rmSync(dir, { recursive: true, force: true })
+      mkdirSync(dir, { recursive: true })
+      await createProject({ name: 'scaffold-schema', dir, tenancyMode: 'schema' })
+      const prisma = join(packageDir, 'node_modules', '.bin', 'prisma')
+      for (const args of [['generate'], ['generate', '--config', 'prisma/tenants/prisma.config.ts']]) {
+        execFileSync(prisma, args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' })
+      }
+      expect(typecheck(dir)).toBe('')
       expect(typecheckDeploy(dir)).toBe('')
     }, 120_000)
   },

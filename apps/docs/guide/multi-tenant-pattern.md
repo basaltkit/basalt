@@ -15,6 +15,22 @@ rules come from auditing three production apps built on Basalt, and every
 
 [[toc]]
 
+## Start from the scaffold {#start-from-the-scaffold}
+
+```bash
+npm create basalt my-saas -- --tenancy=schema
+```
+
+writes an app that already follows the ten rules below: two Prisma schemas and
+clients, stores over the plane in context, `tenantDb()` / `centralDb()`, the
+reserved list, host resolution with the header only under test, `tenantBoundTokens()`,
+permissions per plane, a platform route with `tenant: 'never'`, the
+`platform:admin` and `tenant:owner` commands, and the seven isolation tests of
+Rule 10 in `tests/isolation.test.ts`. Its README lists the first commands
+(`db:migrate`, `basalt tenant:migration:new init`, `basalt tenant:create demo`).
+Registration stays open but unprivileged on both planes; make it invite-only
+(Rule 5) when you add teams.
+
 ## The shape in one picture
 
 ```

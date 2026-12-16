@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
@@ -707,5 +708,128 @@ describe.skipIf(!runPg)(
       runScript(devDir, 'db:seed')
       expect(await queryAt(devUrl, 'SELECT id FROM tenants')).toEqual([{ id: 'demo' }])
     }, 300_000)
+  },
+)
+
+/**
+ * `--tenancy=schema` against a REAL PostgreSQL server: the two-plane scaffold
+ * from zero — both clients generated, the central plane migrated, the tenant
+ * plane's first migration written by `basalt tenant:migration:new`, a tenant
+ * created (its own schema, migrated, roles seeded), the scaffold's own suite
+ * (the seven isolation tests) green, and the build booting on plain node.
+ * Same gate as the --prisma suite above.
+ */
+describe.skipIf(!runPg)(
+  `a --tenancy=schema scaffold against real PostgreSQL${runPg ? '' : ' [skipped: set BASALT_SCAFFOLD_DATABASE_URL]'}`,
+  () => {
+    const name = 'prod-schema-pg'
+    const urlKey = `${envPrefix(name)}_DATABASE_URL`
+    const dir = join(e2eRoot, 'schema-pg')
+    const database = `basalt_scaffold_schema_${process.pid}_${Date.now().toString(36)}`
+    let admin: pg.Client | undefined
+    let appUrl = ''
+
+    const shell = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => {
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        PATH: `${join(packageDir, 'node_modules', '.bin')}${delimiter}${process.env['PATH'] ?? ''}`,
+        ...extra,
+      }
+      for (const key of ['DATABASE_URL', 'NODE_ENV', 'BASALT_SCAFFOLD_DATABASE_URL']) delete env[key]
+      return env
+    }
+    const sh = (command: string, args: string[] = [], extra: Record<string, string> = {}): string => {
+      try {
+        return execFileSync('/bin/sh', ['-c', `${command} "$@"`, 'sh', ...args], {
+          cwd: dir,
+          encoding: 'utf8',
+          stdio: 'pipe',
+          input: '',
+          timeout: 300_000,
+          env: shell(extra),
+        })
+      } catch (error) {
+        const e = error as { stdout?: string; stderr?: string; message: string }
+        throw new Error(`${command} ${args.join(' ')} failed:\n${e.stdout ?? ''}${e.stderr ?? ''}\n${e.message}`)
+      }
+    }
+    const script = (key: string): string =>
+      (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { scripts: Record<string, string> }).scripts[key] as string
+
+    beforeAll(async () => {
+      if (!databaseUrl) throw new Error('BASALT_SCAFFOLD_PG_REQUIRED=1 but BASALT_SCAFFOLD_DATABASE_URL is not set.')
+      admin = new pg.Client({ connectionString: databaseUrl })
+      await admin.connect()
+      await admin.query(`CREATE DATABASE "${database}"`)
+      const url = new URL(databaseUrl)
+      url.pathname = `/${database}`
+      appUrl = url.toString()
+    }, 60_000)
+
+    afterAll(async () => {
+      if (!admin) return
+      try {
+        await admin.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`)
+      } finally {
+        await admin.end()
+      }
+    }, 60_000)
+
+    it('scaffold → db:generate → build → db:migrate → tenant:migration:new → tenant:create', async () => {
+      rmSync(dir, { recursive: true, force: true })
+      mkdirSync(dir, { recursive: true })
+      await createProject({ name, dir, tenancyMode: 'schema' })
+      const env = await read(dir, '.env')
+      await write(dir, '.env', env.replace(new RegExp(`^${urlKey}=.*$`, 'm'), `${urlKey}=${appUrl}`))
+
+      sh(script('db:generate'))
+      expect(build(dir)).toBe('')
+      sh(script('db:migrate'), ['--name', 'init'])
+      sh('tsx bin/basalt.ts tenant:migration:new init')
+      expect(readdirSync(join(dir, 'prisma', 'tenants', 'migrations')).some((m) => m.endsWith('_init'))).toBe(true)
+      expect(sh('tsx bin/basalt.ts tenant:create demo --name=Demo')).toContain('Created and provisioned tenant "demo"')
+
+      const client = new pg.Client({ connectionString: appUrl })
+      await client.connect()
+      try {
+        const tables = async (schema: string) =>
+          (await client.query<{ t: string }>('SELECT table_name AS t FROM information_schema.tables WHERE table_schema = $1', [schema])).rows.map((r) => r.t)
+        expect(await tables('tenant_demo')).toEqual(expect.arrayContaining(['notes', 'auth_users', 'perm_user_roles']))
+        expect(await tables('public')).toEqual(expect.arrayContaining(['tenants', 'auth_users']))
+        expect(await tables('public')).not.toContain('notes')
+      } finally {
+        await client.end()
+      }
+    }, 600_000)
+
+    it("the scaffold's own suite passes: the app test and the seven isolation tests", () => {
+      // CI forces colour: strip the ANSI codes before reading the summary.
+      const out = sh('vitest run', [], { [urlKey]: appUrl, NO_COLOR: '1' }).replace(/\u001b\[[0-9;]*m/g, '')
+      expect(out).toMatch(/Tests\s+8 passed/)
+    }, 600_000)
+
+    it('node dist/src/server.js boots on both planes; a platform route is a 404 on a tenant host', async () => {
+      const server = await startServer(dir, prodEnv({ [urlKey]: appUrl }))
+      try {
+        expect(server.ready, server.log()).toBe(true)
+        // fetch() never sends a custom Host header: node:http does.
+        const get = (path: string, host: string) =>
+          new Promise<{ status: number; json: () => Promise<unknown> }>((resolve, reject) => {
+            const req = httpRequest(`${server.baseUrl}${path}`, { headers: { host } }, (res) => {
+              let body = ''
+              res.on('data', (chunk: Buffer) => (body += chunk.toString()))
+              res.on('end', () => resolve({ status: res.statusCode ?? 0, json: async () => JSON.parse(body) }))
+            })
+            req.on('error', reject)
+            req.end()
+          })
+        expect((await get('/health', 'localhost')).status).toBe(200)
+        expect(await (await get('/health', 'demo.localhost')).json()).toMatchObject({ tenant: 'demo' })
+        expect((await get('/platform/tenants', 'demo.localhost')).status).toBe(404)
+        expect((await get('/platform/tenants', 'localhost')).status).toBe(401)
+      } finally {
+        expect(await server.stop(), server.log()).toBe(0)
+      }
+    }, 120_000)
   },
 )

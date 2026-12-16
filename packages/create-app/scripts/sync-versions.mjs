@@ -29,6 +29,8 @@ const SCAFFOLDED = [
   '@basaltkit/logger',
   '@basaltkit/mailer',
   '@basaltkit/mcp',
+  '@basaltkit/permissions',
+  '@basaltkit/permissions-prisma',
   '@basaltkit/prisma',
   '@basaltkit/sdk',
   '@basaltkit/subscriptions',

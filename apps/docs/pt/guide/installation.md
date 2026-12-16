@@ -80,6 +80,7 @@ Pergunta, por esta ordem:
 | `--name=<name>` | — | O nome como flag — a forma de criar um projeto chamado literalmente `update`, `add`, `doctor` ou `info` |
 | `--dir=<path>` | `./<name>` | Pasta de destino |
 | `--no-tenancy` | tenancy **ativa** | Salta multi-tenancy (`@basaltkit/tenancy`, resolvers de header e subdomínio) |
+| `--tenancy=schema` | base partilhada | Um schema PostgreSQL por tenant: a app de dois planos do [padrão multi-tenant](/pt/guide/multi-tenant-pattern#start-from-the-scaffold), com os sete testes de isolamento. Implica `--prisma` e a CLI; não com `--billing`, `--ui` nem `--mcp` |
 | `--no-auth` | auth **ativa** | Salta autenticação (`@basaltkit/auth`, `APP_SECRET`, `/auth/*`, `mfaRoutes()`) |
 | `--billing` | desativado | Inclui subscrições e planos (`@basaltkit/subscriptions`) |
 | `--ui` | desativado | Adiciona um frontend `web/` React + shadcn — vê [Web UI](/pt/guide/web-ui). **Força pnpm** |

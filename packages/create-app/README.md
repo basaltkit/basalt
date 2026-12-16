@@ -90,6 +90,7 @@ Usage: npm create basalt <name> [options]
 | `--name=<name>` | — | Project name as a flag — the way to create a project literally called `update`/`add`/`doctor`/`info` |
 | `--dir=<path>` | `./<name>` | Destination folder |
 | `--no-tenancy` | tenancy **on** | Removes multi-tenancy (`@basaltkit/tenancy`) |
+| `--tenancy=schema` | shared database | One PostgreSQL schema per tenant: the two-plane app of the [multi-tenant pattern](https://basaltkit-docs.pages.dev/guide/multi-tenant-pattern) — `prisma/schema.prisma` (central) and `prisma/tenants/schema.prisma` (each tenant), two clients, `tenantDb()` / `centralDb()`, platform routes on the apex only (`src/platform.ts`), `tenantBoundTokens()`, permissions per plane, the `platform:admin` / `tenant:owner` / `tenant:migration:new` commands and the seven isolation tests (`tests/isolation.test.ts`). Implies `--prisma` and the CLI; not with `--billing`, `--ui` or `--mcp` (and `add ui` / `add mcp` refuse) |
 | `--no-auth` | auth **on** | Removes authentication (`@basaltkit/auth`, `APP_SECRET`, `/auth/*` routes) |
 | `--billing` | off | Includes subscriptions/plans (`@basaltkit/subscriptions`, example `free` and `pro` plans) |
 | `--ui` | off | Generates the `web/` frontend (React + shadcn via `@basaltkit/admin-shadcn` + `@basaltkit/sdk`). **Forces pnpm** — see note below |

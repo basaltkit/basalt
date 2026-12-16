@@ -15,7 +15,18 @@ export interface ProjectOptions {
    * stores instead of the in-memory ones.
    */
   prisma: boolean
+  /**
+   * `'schema'` (`--tenancy=schema`): the canonical two-plane app — one
+   * PostgreSQL schema per tenant, two Prisma schemas and clients (see
+   * templates-schema.ts). Implies tenancy, auth, prisma and cli. Default: the
+   * shared-database mode (`tenantId` on every model).
+   */
+  tenancyMode?: 'shared' | 'schema'
 }
+
+/** True for a schema-per-tenant scaffold (`--tenancy=schema`). */
+export const schemaMode = (options: Pick<ProjectOptions, 'tenancy' | 'tenancyMode'>): boolean =>
+  options.tenancy && options.tenancyMode === 'schema'
 
 import { THIRD_PARTY_VERSIONS } from './latest-versions.js'
 import { DOCKERFILE, DOCKERIGNORE, PRODUCTION_ENTRY } from './stubs.js'
@@ -84,6 +95,15 @@ export const LEGACY_START_SCRIPT = 'tsx src/server.ts'
  */
 export const PRISMA_IMPORTS: Readonly<Record<string, string>> = { '#db/*': './generated/prisma/*' }
 
+/** The two generated clients of a schema-per-tenant scaffold. */
+export const SCHEMA_PRISMA_IMPORTS: Readonly<Record<string, string>> = {
+  '#central/*': './generated/central/*',
+  '#tenant/*': './generated/tenant/*',
+}
+
+/** `db:generate` of a schema-per-tenant scaffold: the central client, then the tenant client. */
+export const SCHEMA_GENERATE_SCRIPT = 'prisma generate && prisma generate --config prisma/tenants/prisma.config.ts'
+
 /** The root `basalt` script of an app without `--cli`: create-basalt's project commands. */
 export const BASALT_PROJECT_SCRIPT = 'create-basalt --project'
 
@@ -99,7 +119,10 @@ export function packageJson(options: ProjectOptions): string {
   if (options.auth) basalt.push('@basaltkit/auth')
   // Tenancy + auth: @basaltkit/teams binds each user to the tenants they belong
   // to (tenantMembershipPlugin) — without it x-tenant-id/Host is a free choice.
-  if (enforcesMembership(options)) basalt.push('@basaltkit/teams')
+  // Schema-per-tenant needs no membership guard: the tenant's users are its own
+  // schema's; it scopes roles with @basaltkit/permissions instead.
+  if (schemaMode(options)) basalt.push('@basaltkit/permissions', '@basaltkit/permissions-prisma')
+  else if (enforcesMembership(options)) basalt.push('@basaltkit/teams')
   if (options.billing) basalt.push('@basaltkit/subscriptions')
   if (options.mcp) basalt.push('@basaltkit/mcp')
   if (options.cli) {
@@ -114,7 +137,7 @@ export function packageJson(options: ProjectOptions): string {
     if (!options.cli) basalt.push('@basaltkit/prisma')
     if (options.tenancy) basalt.push('@basaltkit/tenancy-prisma')
     if (options.auth) basalt.push('@basaltkit/auth-prisma')
-    if (enforcesMembership(options)) basalt.push('@basaltkit/teams-prisma')
+    if (enforcesMembership(options) && !schemaMode(options)) basalt.push('@basaltkit/teams-prisma')
     if (options.billing) basalt.push('@basaltkit/subscriptions-prisma')
   }
   const dependencies: Record<string, string> = { zod: thirdPartyVersionOf('zod') }
@@ -169,7 +192,7 @@ export function packageJson(options: ProjectOptions): string {
       private: true,
       type: 'module',
       engines: { node: ENGINES_NODE },
-      ...(options.prisma ? { imports: PRISMA_IMPORTS } : {}),
+      ...(options.prisma ? { imports: schemaMode(options) ? SCHEMA_PRISMA_IMPORTS : PRISMA_IMPORTS } : {}),
       scripts: {
         // dev opts into NODE_ENV=development (src/dev.ts); start loads .env but
         // never opts in, so an unset NODE_ENV counts as production and secrets
@@ -186,7 +209,19 @@ export function packageJson(options: ProjectOptions): string {
         // create-basalt directly (\`create-basalt add cli\` swaps the script).
         basalt: options.cli ? 'tsx bin/basalt.ts' : BASALT_PROJECT_SCRIPT,
         ...(options.ui ? { 'dev:web': webDevScript(options) } : {}),
-        ...(options.prisma
+        ...(options.prisma && schemaMode(options)
+          ? {
+              // Both planes' clients, right after install (no database needed).
+              postinstall: SCHEMA_GENERATE_SCRIPT,
+              'db:generate': SCHEMA_GENERATE_SCRIPT,
+              // The CENTRAL plane: prisma.config.ts at the root reaches only
+              // prisma/schema.prisma. The tenant plane is migrated per schema
+              // by the app (tenant:create, tenant:migrate) — never by hand.
+              'db:migrate': 'prisma migrate dev',
+              'db:deploy': 'prisma migrate deploy',
+            }
+          : {}),
+        ...(options.prisma && !schemaMode(options)
           ? {
               // Generate right after install so `pnpm typecheck` has the client
               // types (generation needs no database).
@@ -231,7 +266,11 @@ export function tsconfigJson(options: ProjectOptions): string {
       // The generated Prisma client lives in ./generated (git-ignored,
       // re-created by `prisma generate`, reached through the `#db/*` import
       // alias); the seed script under prisma/ is type-checked too.
-      include: ['src', 'tests', ...(options.prisma && options.tenancy ? ['prisma/seed.ts'] : [])],
+      include: [
+        'src',
+        'tests',
+        ...(options.prisma && options.tenancy ? [schemaMode(options) ? 'prisma/tenants/prisma.config.ts' : 'prisma/seed.ts'] : []),
+      ],
     },
     null,
     2,
@@ -289,6 +328,13 @@ export const env = defineEnv(
     // how an app boots against another project's database). src/db.ts builds the
     // Prisma client from it; prisma.config.ts gives the CLI the same URL.
     DATABASE_URL: z.string().min(1),`
+        : ''
+    }${
+      schemaMode(options)
+        ? `
+    // The host the tenants live under: <tenant>.<APP_BASE_HOST> is a tenant,
+    // APP_BASE_HOST itself is the central plane (the operator's console).
+    APP_BASE_HOST: z.string().default('localhost'),`
         : ''
     }${
       options.auth
@@ -377,7 +423,14 @@ ${
 # name from prisma.config.ts, so \`pnpm db:migrate\` and the running app always
 # agree on which database they mean.
 ${prefix}_DATABASE_URL=postgres://postgres:postgres@localhost:5432/${databaseName(options.name)}
+${
+          schemaMode(options)
+            ? `# The apex the app answers on: <tenant>.<this host> is a tenant, the apex
+# itself is the central plane (the operator's console).
+${prefix}_APP_BASE_HOST=localhost
 `
+            : ''
+        }`
       : `# When you add a database, declare DATABASE_URL in src/env.ts and set it here
 # under the prefixed name (or scaffold with --prisma, which does it for you):
 # ${prefix}_DATABASE_URL=postgres://user:pass@localhost:5432/${options.name.replace(/^@[^/]+\//, '')}
@@ -738,7 +791,7 @@ await import('./server.js')
  * `tests/prisma.test.ts` fails if a package's reference schema drifts from the
  * copy here.
  */
-const PRISMA_MODELS: Readonly<Record<'tenancy' | 'auth' | 'teams' | 'subscriptions', string>> = {
+export const PRISMA_MODELS: Readonly<Record<'tenancy' | 'auth' | 'teams' | 'subscriptions' | 'permissions', string>> = {
   tenancy: `model Tenant {
   id      String         @id
   // The open tenant record ({ id, ...anything }) as JSON — attach whatever
@@ -903,6 +956,34 @@ model TeamInvitation {
 
   @@index([tenantId, email])
   @@map("team_invitations")
+}`,
+  // The three AccessStore models of @basaltkit/permissions-prisma (the durable
+  // temporary-grant / delegation stores are not wired by the scaffold).
+  permissions: `model PermUserRole {
+  scope  String
+  userId String
+  role   String
+
+  @@id([scope, userId, role])
+  @@map("perm_user_roles")
+}
+
+model PermUserPermission {
+  scope      String
+  userId     String
+  permission String
+
+  @@id([scope, userId, permission])
+  @@map("perm_user_permissions")
+}
+
+model PermRolePermission {
+  scope      String
+  role       String
+  permission String
+
+  @@id([scope, role, permission])
+  @@map("perm_role_permissions")
 }`,
   subscriptions: `model Subscription {
   billableId        String    @id
@@ -1187,7 +1268,9 @@ pnpm install${
     options.prisma
       ? `
 # start PostgreSQL — .env points ${envPrefix(options.name)}_DATABASE_URL at localhost:5432 — then
-pnpm db:migrate # create the tables${options.tenancy ? `
+pnpm db:migrate # create the ${schemaMode(options) ? 'central plane' : 'tables'}${schemaMode(options) ? `
+pnpm basalt tenant:migration:new init      # the tenant plane's first migration
+pnpm basalt tenant:create demo --name=Demo # its own schema, on demo.localhost` : options.tenancy ? `
 pnpm db:seed    # the 'demo' tenant the resolvers expect` : ''}`
       : ''
   }
@@ -1195,7 +1278,9 @@ pnpm dev        # API on http://localhost:3000
 pnpm test
 \`\`\`
 ${
-  options.prisma
+  options.prisma && schemaMode(options)
+    ? schemaReadmeDatabase()
+    : options.prisma
     ? `
 ## Database
 
@@ -1462,7 +1547,9 @@ export function deployAppName(name: string): string {
 export function deployConfigTs(options: ProjectOptions): string {
   const app = deployAppName(options.name)
   const helpers = ['apache', 'defineDeploy', ...(options.prisma ? ['dockerInfra'] : []), 'pm2', ...(options.auth ? ['secret'] : [])]
-  const build = [...(options.prisma ? [`prisma: ['prisma.config.ts']`] : []), `script: 'build'`, ...(options.ui ? [`web: 'web'`] : [])]
+  const schema = schemaMode(options)
+  const prismaConfigs = schema ? `['prisma.config.ts', 'prisma/tenants/prisma.config.ts']` : `['prisma.config.ts']`
+  const build = [...(options.prisma ? [`prisma: ${prismaConfigs}`] : []), `script: 'build'`, ...(options.ui ? [`web: 'web'`] : [])]
   return `/**
  * Production deploy with @basaltkit/deploy, on one Linux server. Holds no secrets.
  *
@@ -1478,16 +1565,17 @@ import { ${helpers.join(', ')} } from '@basaltkit/deploy'
 
 export default defineDeploy<typeof env>({
   app: '${app}',
-  domain: '${app}.example.com', // the domain the app answers on
+  domain: '${app}.example.com', // the domain the app answers on${schema ? `
+  tenants: 'subdomain', // <tenant>.<domain>: the wildcard certificate is checked too` : ''}
 
   env: {
     schema: 'src/env.ts',
-    fixed: { NODE_ENV: 'production', HOST: '127.0.0.1' },${options.auth ? `
+    fixed: { NODE_ENV: 'production', HOST: '127.0.0.1'${schema ? `, APP_BASE_HOST: '${app}.example.com'` : ''} },${options.auth ? `
     generate: { APP_SECRET: secret(32) },` : ''}
   },${options.prisma ? `
   infra: dockerInfra('${app}', { redis: false }),` : ''}
   build: { ${build.join(', ')} },${options.prisma ? `
-  migrate: { central: true },` : ''}
+  migrate: { central: true${schema ? ', tenants: true' : ''} },` : ''}
 
   runtime: pm2(),
   proxy: apache(),
@@ -1564,5 +1652,44 @@ minimumReleaseAgeExclude:
 # and supply-chain checks included. To opt out consciously (you then run
 # \`pnpm install\` yourself after dependency changes), uncomment:
 # verifyDepsBeforeRun: warn
+`
+}
+
+/** The README's database section for a schema-per-tenant scaffold (`--tenancy=schema`). */
+function schemaReadmeDatabase(): string {
+  return `
+## Two planes, one schema per tenant
+
+This app follows the [multi-tenant pattern](https://basaltkit-docs.pages.dev/guide/multi-tenant-pattern):
+
+- **The central plane** — \`prisma/schema.prisma\`, the \`public\` schema: the tenant
+  register, the staff accounts and their platform roles. Reached on the apex
+  (\`APP_BASE_HOST\`, \`localhost\` in development). Migrated with \`pnpm db:migrate\`.
+- **The tenant plane** — \`prisma/tenants/schema.prisma\`: one PostgreSQL schema per
+  tenant (\`tenant_<id>\`), with its own users, roles and data. Reached on
+  \`<tenant>.<APP_BASE_HOST>\`. Each schema is created and migrated when the tenant
+  is created (\`onProvision\` in \`src/app.ts\`), and again by \`pnpm basalt tenant:migrate\`.
+
+\`\`\`bash
+pnpm db:migrate --name <change>          # a central change: writes AND applies the migration
+pnpm basalt tenant:migration:new <name>  # a tenant change: writes prisma/tenants/migrations/<ts>_<name>
+pnpm basalt tenant:migrate               # applies the tenant migrations to every tenant
+pnpm basalt tenant:create <id> --name=…  # a new tenant: its schema, migrated, its roles seeded
+pnpm basalt platform:admin <email>       # an existing central account becomes a platform admin
+pnpm basalt tenant:owner <id> <email>    # an existing account of that tenant becomes its owner
+pnpm db:generate                         # both clients (also runs on install)
+\`\`\`
+
+**Never run \`prisma migrate dev\` with the tenant schema**, and never \`prisma db push\`:
+the root \`prisma.config.ts\` reaches only the central models, and \`src/app.ts\`
+refuses to boot when a tenant table (\`notes\`) appears in the central database.
+
+In code, go through the two doors in \`src/db.ts\`: \`tenantDb()\` (throws without a
+tenant) and \`centralDb()\` (a 404 on a tenant host). Platform routes declare
+\`meta: { tenant: 'never' }\` (\`src/platform.ts\`), so they do not exist on a tenant host.
+
+\`tests/isolation.test.ts\` holds the seven isolation tests of the pattern; they
+create two throwaway tenants and skip when no database is configured. Keep them
+green, and extend test 7 to each module you add.
 `
 }
