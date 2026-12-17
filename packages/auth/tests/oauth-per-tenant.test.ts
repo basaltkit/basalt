@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, runWithContext } from '@basaltkit/core'
 import {
   Auth,
@@ -382,12 +382,32 @@ describe.each(availableAdapters)('OAuth callback failures (%s)', (adapter) => {
     expect(seen).toEqual([])
     await harness.close()
 
-    harness = await boot(adapter, plugins(), routes({ errorRedirect: '/sso', onFailure: () => 'not ok!' }))
-    const bad = await harness.call({ method: 'GET', url: '/auth/oauth/entra/callback?code=c&state=x.y' })
-    expect(bad.status).toBe(500)
-    await harness.close()
-    harness = await boot(adapter, plugins(), routes({ errorRedirect: '/sso', onFailure: async () => { throw new Error('trail down') } }))
-    const throwing = await harness.call({ method: 'GET', url: '/auth/oauth/entra/callback?code=c&state=x.y' })
-    expect(throwing.status).toBe(500)
+    // A hook that returns garbage or throws is logged; the failure is answered with the package's code.
+    const logged: unknown[][] = []
+    const spy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => void logged.push(args))
+    try {
+      harness = await boot(adapter, plugins(), routes({ errorRedirect: '/sso', onFailure: () => 'not ok!' }))
+      const bad = await harness.call({ method: 'GET', url: '/auth/oauth/entra/callback?code=c&state=x.y' })
+      expect(bad.status).toBe(302)
+      expect(bad.headers['location']).toBe('https://app.test/sso#error=AUTH_OAUTH_STATE_INVALID')
+      await harness.close()
+      harness = await boot(adapter, plugins(), routes({ errorRedirect: '/sso', onFailure: async () => { throw new Error('trail down') } }))
+      const throwing = await harness.call({ method: 'GET', url: '/auth/oauth/entra/callback?code=c&state=x.y' })
+      expect(throwing.status).toBe(302)
+      expect(throwing.headers['location']).toBe('https://app.test/sso#error=AUTH_OAUTH_STATE_INVALID')
+      await harness.close()
+      harness = await boot(adapter, plugins(), routes({ onFailure: async () => { throw new Error('trail down') } }))
+      const json = await harness.call({ method: 'GET', url: '/auth/oauth/entra/callback?code=c&state=x.y' })
+      expect(json.status).toBe(400)
+      expect(json.body.error.code).toBe('AUTH_OAUTH_STATE_INVALID')
+    } finally {
+      spy.mockRestore()
+    }
+    const lines = logged.map((args) => String(args[0]))
+    expect(lines.some((l) => l.includes('onFailure returned "not ok!"') && l.includes('provider=entra') && l.includes('AUTH_OAUTH_STATE_INVALID'))).toBe(true)
+    const threw = logged.filter((args) => String(args[0]).includes('onFailure threw'))
+    expect(threw).toHaveLength(2)
+    expect(String(threw[0]![0])).toContain('provider=entra')
+    expect((threw[0]![1] as Error).message).toBe('trail down')
   })
 })
