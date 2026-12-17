@@ -181,8 +181,11 @@ export interface FederatedFailureInfo {
  * it in the app's own terms: a returned string is the code the browser gets in
  * `errorRedirect`'s `error=` instead of the package's `AUTH_*` (letters,
  * digits, `_ . : -`, at most 64). Without `errorRedirect` the hook still runs
- * and the JSON error is unchanged. A 5xx never reaches it. A hook that throws
- * fails the request (500) — a bug in it is not hidden behind a redirect.
+ * and the JSON error is unchanged. A 5xx never reaches it. A hook that throws,
+ * or returns something that is not a code, is logged (`console.error`, with the
+ * provider and tenant) and the failure is answered as if there were no hook —
+ * the package's `AUTH_*` code: the browser came from the IdP, and a bug in the
+ * app's trail must not leave the person on a JSON page.
  */
 export type FederatedFailureHook = (err: BasaltError, info: FederatedFailureInfo) => Promise<string | void> | string | void
 
@@ -201,13 +204,18 @@ export async function handleFederatedFailure(
   if (!isClientFailure(err)) throw err
   let code: string | undefined
   if (options.onFailure) {
-    const tenantId = (tryCtx() as { tenant?: { id?: unknown } } | undefined)?.tenant?.id
-    const returned = await options.onFailure(err, { ...info, ...(typeof tenantId === 'string' && tenantId !== '' ? { tenantId } : {}) })
-    if (returned !== undefined) {
-      if (typeof returned !== 'string' || !APP_FAILURE_CODE.test(returned)) {
-        throw new TypeError(`onFailure must return a code of letters, digits, _ . : - (at most 64), got ${JSON.stringify(returned)}`)
+    const rawTenant = (tryCtx() as { tenant?: { id?: unknown } } | undefined)?.tenant?.id
+    const tenantId = typeof rawTenant === 'string' && rawTenant !== '' ? rawTenant : undefined
+    const where = `provider=${info.provider}${tenantId !== undefined ? ` tenant=${tenantId}` : ''} failure=${err.code}`
+    try {
+      const returned = await options.onFailure(err, { ...info, ...(tenantId !== undefined ? { tenantId } : {}) })
+      if (returned !== undefined) {
+        if (typeof returned === 'string' && APP_FAILURE_CODE.test(returned)) code = returned
+        else console.error(`[basalt] onFailure returned ${JSON.stringify(returned)}, not a code (letters, digits, _ . : -, at most 64); answering ${err.code} (${where})`)
       }
-      code = returned
+    } catch (hookError) {
+      // The person came from the IdP: answer the failure anyway, and keep the bug visible in the log.
+      console.error(`[basalt] onFailure threw; answering ${err.code} (${where})`, hookError)
     }
   }
   return federatedFailure(options.errorRedirect, err, base, code)

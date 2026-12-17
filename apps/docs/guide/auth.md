@@ -1372,8 +1372,10 @@ samlRoutes({ errorRedirect: '/#/sso', onFailure })
 ```
 
 Without `errorRedirect` the hook still runs and the JSON error is unchanged. A 5xx
-never reaches it. A hook that throws, or returns something that is not a code,
-fails the request with a 500: a bug in it is not hidden behind a redirect.
+never reaches it. A hook that throws, or returns something that is not a code, is
+logged (`console.error`, with the provider and tenant) and the failure is answered
+as if there were no hook, with the package's code: the browser came from the
+provider, and a bug in the app's trail must not leave the person on a JSON page.
 
 ## Password reset (end-to-end)
 

@@ -1392,8 +1392,10 @@ samlRoutes({ errorRedirect: '/#/sso', onFailure })
 ```
 
 Sem `errorRedirect` o gancho corre na mesma e o erro JSON não muda. Um 5xx nunca
-lhe chega. Um gancho que lança, ou que devolve algo que não é um código, falha o
-pedido com 500: um bug nele não fica escondido atrás de um redireccionamento.
+lhe chega. Um gancho que lança, ou que devolve algo que não é um código, fica no
+log (`console.error`, com o fornecedor e o tenant) e a falha é respondida como se
+não houvesse gancho, com o código do pacote: o browser vem do fornecedor, e um bug
+no trilho da app não deve deixar a pessoa numa página JSON.
 
 ## Reposição de password (ponta a ponta)
 
