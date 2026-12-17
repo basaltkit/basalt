@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { BasaltError, createToken, ctx, definePlugin, isProductionEnvironment, type Container } from '@basaltkit/core'
-import { AUTH, deliverLogin, federatedFailure, federatedLogin, PerTenant, type Auth, type LoginDelivery, type ProvidersSource, type PublicUser, type SocialMfa, type TokenPair } from '@basaltkit/auth'
+import { AUTH, deliverLogin, federatedLogin, handleFederatedFailure, type FederatedFailureHook, PerTenant, type Auth, type LoginDelivery, type ProvidersSource, type PublicUser, type SocialMfa, type TokenPair } from '@basaltkit/auth'
 import { route, type BasaltRoute } from '@basaltkit/http'
 import { z } from 'zod'
 import { generateServiceProviderMetadata, SAML } from '@node-saml/node-saml'
@@ -948,6 +948,12 @@ export interface SamlRoutesOptions {
    */
   errorRedirect?: string
   /**
+   * Sees every 4xx failure of the ACS in the request's context (the app's own
+   * trail), and may return the code the browser gets in `errorRedirect`'s
+   * `error=` — see `FederatedFailureHook` in `@basaltkit/auth`.
+   */
+  onFailure?: FederatedFailureHook
+  /**
    * The HttpOnly cookie binding a login to the browser that started it (see
    * {@link SamlOptions.bindToBrowser}). The IdP returns with a cross-site POST,
    * so the cookie is `SameSite=None`, which browsers only keep with `Secure`:
@@ -1058,7 +1064,8 @@ export function samlRoutes(options: SamlRoutesOptions = {}): BasaltRoute[] {
             ),
           )
         } catch (err) {
-          return reply.code(302).header('location', federatedFailure(options.errorRedirect, err)).send()
+          const location = await handleFederatedFailure(options, err, { request, provider: params.provider })
+          return reply.code(302).header('location', location).send()
         }
         if ('mfaRedirect' in result) return reply.code(302).header('location', result.mfaRedirect).send()
         const { user, tokens } = result
