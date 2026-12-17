@@ -1375,6 +1375,26 @@ fica `#error=AUTH_OAUTH_DENIED&provider_error=access_denied`. Um callback de err
 forjado ou reutilizado é `AUTH_OAUTH_STATE_INVALID`; um callback sem código nem erro
 é `400 AUTH_OAUTH_CALLBACK_INVALID`.
 
+O `onFailure` vê cada uma dessas falhas 4xx no contexto do pedido, antes do
+redireccionamento — para a registar no trilho da própria app e para lhe dar o nome
+que a app usa. Uma string devolvida é o código que o browser recebe em vez do
+`AUTH_*` (letras, dígitos, `_ . : -`, no máximo 64); sem retorno fica o código do
+pacote. Recebe o erro (a classe diz o que falhou) e `{ request, provider, tenantId }`:
+
+```ts
+const onFailure: FederatedFailureHook = async (err, { provider, tenantId }) => {
+  await trilho.registar('sso:login-recusado', { provider, tenantId, motivo: err.code })
+  if (err instanceof OAuthDeniedError) return 'SSO_CANCELADO'
+  if (err instanceof OAuthStateInvalidError) return 'SSO_PEDIDO_EXPIRADO'
+}
+oauthRoutes({ callbackBaseUrl, errorRedirect: '/#/sso', onFailure })
+samlRoutes({ errorRedirect: '/#/sso', onFailure })
+```
+
+Sem `errorRedirect` o gancho corre na mesma e o erro JSON não muda. Um 5xx nunca
+lhe chega. Um gancho que lança, ou que devolve algo que não é um código, falha o
+pedido com 500: um bug nele não fica escondido atrás de um redireccionamento.
+
 ## Reposição de password (ponta a ponta)
 
 O módulo nunca envia email — emite um hook que transporta um token de uso único
@@ -1885,6 +1905,7 @@ ambos.
 | `successRedirect` (rotas) | `string` | — (resposta JSON) | Devolve o browser para aqui (um URL, ou um caminho no host do callback) em vez de responder JSON — o fluxo para SPA |
 | `delivery` (rotas) | `'fragment' \| 'code'` | `'fragment'` | `'fragment'`: `#access_token=…&refresh_token=…`. `'code'`: um `#login_code=…` de uso único, preso ao browser, trocado em `POST /auth/login/redeem` |
 | `errorRedirect` (rotas) | `string` | — (erro JSON) | Manda o browser para aqui numa falha 4xx, com `#error=<código>` (e `provider_error` numa recusa) — [detalhes](#sso-errors) |
+| `onFailure` (rotas) | `(err, { request, provider, tenantId }) => string \| void` | — | Vê cada falha 4xx no contexto do pedido; uma string devolvida é o código que o `errorRedirect` envia — [detalhes](#sso-errors) |
 | `bindingCookie` (rotas) | `{ secure?, maxAgeSeconds? }` | secure salvo com `NODE_ENV` `development`/`test`, 15 min | O cookie HttpOnly que liga o fluxo ao browser (`__Host-basalt_oauth` quando secure) |
 | `rateLimit` (rotas) | `{ limit, windowMs } \| false` | 10 / min por ip e rota | `meta.rateLimit` nas duas rotas (aplicado pelo `securityPlugin` do http) |
 

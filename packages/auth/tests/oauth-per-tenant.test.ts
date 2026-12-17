@@ -344,4 +344,50 @@ describe.each(availableAdapters)('OAuth callback failures (%s)', (adapter) => {
     expect(upstream.status).toBe(502)
     expect(upstream.body.error.code).toBe('AUTH_OAUTH_EXCHANGE_FAILED')
   })
+
+  it('onFailure: sees every 4xx in the request context, renames the code for errorRedirect, never sees a 5xx (LexFirma)', async () => {
+    const seen: Array<{ code: string; provider: string; tenantId?: string; path: string; className: string }> = []
+    const onFailure = (err: { code: string; constructor: { name: string } }, info: { provider: string; tenantId?: string; request: { url: string } }) => {
+      seen.push({ code: err.code, provider: info.provider, ...(info.tenantId ? { tenantId: info.tenantId } : {}), path: info.request.url.split('?')[0]!, className: err.constructor.name })
+      return err.code === 'AUTH_OAUTH_DENIED' ? 'SSO_CANCELADO' : undefined
+    }
+    harness = await boot(adapter, plugins(), routes({ errorRedirect: '/#/sso', onFailure }))
+    const a = await begin()
+    const denied = await harness.call({ method: 'GET', url: `/auth/oauth/entra/callback?error=access_denied&state=${encodeURIComponent(a.state)}`, headers: { cookie: a.cookie } })
+    expect(denied.headers['location']).toBe('https://app.test/#/sso?error=SSO_CANCELADO&provider_error=access_denied')
+    const expired = await harness.call({ method: 'GET', url: '/auth/oauth/entra/callback?code=c&state=x.y', headers: { cookie: a.cookie } })
+    expect(expired.headers['location']).toBe('https://app.test/#/sso?error=AUTH_OAUTH_STATE_INVALID')
+    expect(seen).toEqual([
+      { code: 'AUTH_OAUTH_DENIED', provider: 'entra', path: '/auth/oauth/entra/callback', className: 'OAuthDeniedError' },
+      { code: 'AUTH_OAUTH_STATE_INVALID', provider: 'entra', path: '/auth/oauth/entra/callback', className: 'OAuthStateInvalidError' },
+    ])
+    await harness.close()
+
+    // Without errorRedirect the hook still sees it, and the JSON error is unchanged.
+    seen.length = 0
+    harness = await boot(adapter, plugins(), routes({ onFailure }))
+    const b = await begin()
+    const json = await harness.call({ method: 'GET', url: `/auth/oauth/entra/callback?error=access_denied&state=${encodeURIComponent(b.state)}`, headers: { cookie: b.cookie } })
+    expect(json.status).toBe(401)
+    expect(json.body.error.code).toBe('AUTH_OAUTH_DENIED')
+    expect(seen.map((s) => s.code)).toEqual(['AUTH_OAUTH_DENIED'])
+    await harness.close()
+
+    // A 5xx never reaches it; a hook returning garbage or throwing is a 500.
+    seen.length = 0
+    harness = await boot(adapter, plugins(failing), routes({ errorRedirect: '/sso', onFailure }))
+    const c = await begin()
+    const upstream = await harness.call({ method: 'GET', url: `/auth/oauth/entra/callback?code=c&state=${encodeURIComponent(c.state)}`, headers: { cookie: c.cookie } })
+    expect(upstream.status).toBe(502)
+    expect(seen).toEqual([])
+    await harness.close()
+
+    harness = await boot(adapter, plugins(), routes({ errorRedirect: '/sso', onFailure: () => 'not ok!' }))
+    const bad = await harness.call({ method: 'GET', url: '/auth/oauth/entra/callback?code=c&state=x.y' })
+    expect(bad.status).toBe(500)
+    await harness.close()
+    harness = await boot(adapter, plugins(), routes({ errorRedirect: '/sso', onFailure: async () => { throw new Error('trail down') } }))
+    const throwing = await harness.call({ method: 'GET', url: '/auth/oauth/entra/callback?code=c&state=x.y' })
+    expect(throwing.status).toBe(500)
+  })
 })

@@ -172,6 +172,22 @@ describe.each(availableAdapters)('SAML single logout · %s', (adapter) => {
     expect(res.status).toBe(302)
     expect(res.headers['location']).toBe(`/#/sso?error=${code}`)
   })
+
+  it('onFailure: sees the refused assertion with its provider, and names the code the browser gets', async () => {
+    const seen: string[] = []
+    await setup({
+      errorRedirect: '/#/sso',
+      onFailure: (err, { provider }) => {
+        seen.push(`${provider}:${err.code}`)
+        return 'SSO_RESPOSTA_INVALIDA'
+      },
+    })
+    const res = await app!.call({ method: 'POST', url: '/auth/saml/acme/acs', payload: { SAMLResponse: 'bm90IHhtbA==' } })
+    expect(res.status).toBe(302)
+    expect(res.headers['location']).toBe('/#/sso?error=SSO_RESPOSTA_INVALIDA')
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatch(/^acme:AUTH_SAML_/)
+  })
 })
 
 describe('SAML single logout · configuration', () => {

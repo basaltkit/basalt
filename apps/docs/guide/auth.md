@@ -1354,6 +1354,27 @@ becomes `#error=AUTH_OAUTH_DENIED&provider_error=access_denied`. A forged or rep
 error callback is `AUTH_OAUTH_STATE_INVALID`; a callback with neither a code nor an
 error is `400 AUTH_OAUTH_CALLBACK_INVALID`.
 
+`onFailure` sees each of those 4xx failures in the request's context, before the
+redirect — to record it in the app's own trail, and to name it in the app's own
+terms. A returned string is the code the browser gets instead of the `AUTH_*`
+(letters, digits, `_ . : -`, at most 64); nothing returned keeps the package's code.
+It receives the error (its class says what went wrong) and
+`{ request, provider, tenantId }`:
+
+```ts
+const onFailure: FederatedFailureHook = async (err, { provider, tenantId }) => {
+  await trail.record('sso:login_refused', { provider, tenantId, reason: err.code })
+  if (err instanceof OAuthDeniedError) return 'SSO_CANCELLED'
+  if (err instanceof OAuthStateInvalidError) return 'SSO_EXPIRED'
+}
+oauthRoutes({ callbackBaseUrl, errorRedirect: '/#/sso', onFailure })
+samlRoutes({ errorRedirect: '/#/sso', onFailure })
+```
+
+Without `errorRedirect` the hook still runs and the JSON error is unchanged. A 5xx
+never reaches it. A hook that throws, or returns something that is not a code,
+fails the request with a 500: a bug in it is not hidden behind a redirect.
+
 ## Password reset (end-to-end)
 
 The module never sends email — it emits a hook carrying a single-use token
@@ -1859,6 +1880,7 @@ synchronous; with an async one they return promises — `Auth` awaits both.
 | `successRedirect` (routes) | `string` | — (JSON response) | Bounce the browser here (a URL, or a path on the callback's host) instead of returning JSON — the SPA flow |
 | `delivery` (routes) | `'fragment' \| 'code'` | `'fragment'` | `'fragment'`: `#access_token=…&refresh_token=…`. `'code'`: a single-use, browser-bound `#login_code=…` traded at `POST /auth/login/redeem` |
 | `errorRedirect` (routes) | `string` | — (JSON error) | Send the browser here on a 4xx failure, with `#error=<code>` (and `provider_error` for a denial) — [details](#sso-errors) |
+| `onFailure` (routes) | `(err, { request, provider, tenantId }) => string \| void` | — | Sees each 4xx failure in the request's context; a returned string is the code `errorRedirect` sends — [details](#sso-errors) |
 | `bindingCookie` (routes) | `{ secure?, maxAgeSeconds? }` | secure unless `NODE_ENV` is `development`/`test`, 15 min | The HttpOnly cookie binding the flow to the browser (`__Host-basalt_oauth` when secure) |
 | `rateLimit` (routes) | `{ limit, windowMs } \| false` | 10 / min per ip and route | `meta.rateLimit` on both routes (enforced by the http `securityPlugin`) |
 

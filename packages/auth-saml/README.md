@@ -90,10 +90,10 @@ attribute with `emailAttribute` on the provider — then **only** that attribute
 read, with no fallback (default: `email`, common email claims, or an email-shaped
 `NameID`).
 
-`samlRoutes({ successRedirect?, errorRedirect?, bindingCookie?, rateLimit? })`: the login and ACS
+`samlRoutes({ successRedirect?, errorRedirect?, onFailure?, bindingCookie?, rateLimit? })`: the login and ACS
 routes carry `meta.rateLimit` (10 per minute per ip and route by default, enforced by
 the http `securityPlugin`; `rateLimit: false` removes it). `bindingCookie` is
-`{ secure?, maxAgeSeconds? }` for the binding cookie (see *Security notes*). `errorRedirect` sends the browser back to the app when the ACS refuses a login for a reason it can act on (a 4xx), with `#error=<code>` in the fragment (a target with a fragment, like `/#/sso`, gets `?error=…` appended), instead of a JSON error; a 5xx still answers JSON.
+`{ secure?, maxAgeSeconds? }` for the binding cookie (see *Security notes*). `errorRedirect` sends the browser back to the app when the ACS refuses a login for a reason it can act on (a 4xx), with `#error=<code>` in the fragment (a target with a fragment, like `/#/sso`, gets `?error=…` appended), instead of a JSON error; a 5xx still answers JSON. `onFailure(err, { request, provider, tenantId })` sees each 4xx refusal in the request's context and may return the code the browser gets (see `FederatedFailureHook` in `@basaltkit/auth`).
 
 `samlPlugin` is adapter-agnostic — the Fastify, Express and Hono adapters all
 parse the `application/x-www-form-urlencoded` ACS POST. Register it after `authPlugin`.

@@ -1,5 +1,5 @@
-import { BasaltError, createToken, ctx, definePlugin, isProductionEnvironment, type Container } from '@basaltkit/core'
-import { route, type BasaltRoute } from '@basaltkit/http'
+import { BasaltError, createToken, ctx, definePlugin, isProductionEnvironment, tryCtx, type Container } from '@basaltkit/core'
+import { route, type BasaltRoute, type HttpRequest } from '@basaltkit/http'
 import { z } from 'zod'
 import { AUTH } from './plugin.js'
 import { MfaRequiredError } from './auth.js'
@@ -115,6 +115,8 @@ export interface OAuthRoutesOptions {
    * failure (5xx) still answers JSON, so it is logged. Omitted → JSON errors.
    */
   errorRedirect?: string
+  /** Sees every 4xx failure of the callback, and may rename its code — see {@link FederatedFailureHook}. */
+  onFailure?: FederatedFailureHook
   /**
    * The HttpOnly cookie that binds a login to the browser that started it.
    * `secure` defaults to true unless `NODE_ENV` is explicitly `development`
@@ -155,17 +157,71 @@ export async function federatedLogin<T>(
   }
 }
 
+/** A failure the person can act on: a 4xx {@link BasaltError}. */
+const isClientFailure = (err: unknown): err is BasaltError => {
+  if (!(err instanceof BasaltError)) return false
+  const status = (err as { status?: unknown }).status
+  return typeof status === 'number' && status >= 400 && status < 500
+}
+
+/** What {@link FederatedFailureHook} is told about the failed login. */
+export interface FederatedFailureInfo {
+  /** The callback / ACS request. */
+  request: HttpRequest
+  /** The provider name from the route (`:provider`). */
+  provider: string
+  /** The tenant the login happened on (`ctx().tenant?.id`), if any. */
+  tenantId?: string
+}
+
+/**
+ * Called when a federated login fails for a reason the person can act on (a
+ * 4xx: expired state, the person cancelled, a refused assertion or account),
+ * in the request's context — to record it in the app's own trail, and to name
+ * it in the app's own terms: a returned string is the code the browser gets in
+ * `errorRedirect`'s `error=` instead of the package's `AUTH_*` (letters,
+ * digits, `_ . : -`, at most 64). Without `errorRedirect` the hook still runs
+ * and the JSON error is unchanged. A 5xx never reaches it. A hook that throws
+ * fails the request (500) — a bug in it is not hidden behind a redirect.
+ */
+export type FederatedFailureHook = (err: BasaltError, info: FederatedFailureInfo) => Promise<string | void> | string | void
+
+const APP_FAILURE_CODE = /^[A-Za-z0-9_.:-]{1,64}$/
+
+/**
+ * Runs {@link FederatedFailureHook} for a 4xx failure, then answers it with
+ * `errorRedirect` (or rethrows). Shared with the SAML routes.
+ */
+export async function handleFederatedFailure(
+  options: { errorRedirect?: string; onFailure?: FederatedFailureHook },
+  err: unknown,
+  info: Omit<FederatedFailureInfo, 'tenantId'>,
+  base?: string,
+): Promise<string> {
+  if (!isClientFailure(err)) throw err
+  let code: string | undefined
+  if (options.onFailure) {
+    const tenantId = (tryCtx() as { tenant?: { id?: unknown } } | undefined)?.tenant?.id
+    const returned = await options.onFailure(err, { ...info, ...(typeof tenantId === 'string' && tenantId !== '' ? { tenantId } : {}) })
+    if (returned !== undefined) {
+      if (typeof returned !== 'string' || !APP_FAILURE_CODE.test(returned)) {
+        throw new TypeError(`onFailure must return a code of letters, digits, _ . : - (at most 64), got ${JSON.stringify(returned)}`)
+      }
+      code = returned
+    }
+  }
+  return federatedFailure(options.errorRedirect, err, base, code)
+}
+
 /**
  * Turns a failed federated login into the redirect of `errorRedirect` (see
  * {@link OAuthRoutesOptions.errorRedirect}); rethrows when there is no target
  * or the failure is not the client's (not a 4xx {@link BasaltError}). Shared
  * with the SAML routes.
  */
-export function federatedFailure(target: string | undefined, err: unknown, base?: string): string {
-  if (target === undefined || !(err instanceof BasaltError)) throw err
-  const status = (err as { status?: unknown }).status
-  if (typeof status !== 'number' || status < 400 || status >= 500) throw err
-  const params = new URLSearchParams({ error: err.code })
+export function federatedFailure(target: string | undefined, err: unknown, base?: string, code?: string): string {
+  if (target === undefined || !isClientFailure(err)) throw err
+  const params = new URLSearchParams({ error: code ?? err.code })
   if (err instanceof OAuthDeniedError) params.set('provider_error', err.providerError)
   const hash = target.indexOf('#')
   if (hash !== -1) {
@@ -255,7 +311,8 @@ export function oauthRoutes(options: OAuthRoutesOptions): BasaltRoute[] {
             base,
           )
         } catch (err) {
-          return reply.code(302).header('location', federatedFailure(options.errorRedirect, err, base)).send()
+          const location = await handleFederatedFailure(options, err, { request, provider: params.provider }, base)
+          return reply.code(302).header('location', location).send()
         }
         if ('mfaRedirect' in result) return reply.code(302).header('location', result.mfaRedirect).send()
         const { user, tokens } = result
