@@ -1,5 +1,12 @@
 # @basaltkit/auth
 
+## 5.13.0
+
+### Minor Changes
+
+- 3e0bbf8: `onFailure` that throws, or returns something that is not a code, no longer fails the request with a 500: it is logged (`console.error`, with the provider, tenant and failure code) and the failure is answered as if there were no hook — `errorRedirect` with the package's `AUTH_*` code, or the JSON error. The browser came from the IdP; a bug in the app's trail must not leave the person on a JSON page.
+- dce7fca: `oauthRoutes({ onFailure })` / `samlRoutes({ onFailure })` (LexFirma): a `FederatedFailureHook` called with the error and `{ request, provider, tenantId }` for every 4xx failure of the OAuth callback or the SAML ACS, in the request's context — for the app's own trail — before `errorRedirect` answers. A returned string (letters, digits, `_ . : -`, at most 64) is the code the browser gets instead of the package's `AUTH_*`. Without `errorRedirect` it still runs and the JSON error is unchanged; a 5xx never reaches it; a hook that throws or returns a non-code is a 500. New exports `handleFederatedFailure`, `FederatedFailureHook`, `FederatedFailureInfo`.
+
 ## 5.12.0
 
 ### Minor Changes
