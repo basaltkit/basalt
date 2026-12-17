@@ -59,6 +59,12 @@ auditConfig:
     # `vite ^5.4.14`. The standalone launch-editor (via @changesets/cli) is
     # raised by an override below, not covered by this entry's reasoning.
     - GHSA-587h-7wmj-h5pm
+    # vite dev server exposed on the network lets a remote page read files
+    # (critical, 2026-12; fixed in 6.4.6 and 8.3.7). Ignored for the vite 5 copy
+    # only, for the reason of GHSA-fx2h-pf6j-xcff above: vitepress requires
+    # `vite ^5.4.14` and the 5.x line has no fix; it needs `pnpm docs:dev` running.
+    # The vite 8 copy (vitest) IS raised, by the override below.
+    - GHSA-p4f5-76q4-ffq7
 
 minimumReleaseAgeExclude:
   - '@typescript-eslint/eslint-plugin@8.68.0'
@@ -90,6 +96,10 @@ minimumReleaseAgeExclude:
 # The zod entry below no longer forces a major — every package now declares
 # zod 4 — but it keeps the whole tree on one copy and one tested version.
 overrides:
+  # GHSA-p4f5-76q4-ffq7 (critical, 2026-12): vite's dev server exposed on the
+  # network lets a remote page read files. The vite 8 copy (vitest, the test
+  # runner) is raised within 8.x; the vite 5 copy (vitepress) is ignored above.
+  'vite@^8': ^8.3.7
   # GHSA-37g9-w4hg-h9qr (high, 2026-12): ws 8.x below 8.23.0 answers every ping
   # with a pong without bound, so a peer can exhaust memory. Every copy here is a
   # dev tool's (docs > wrangler > miniflare; the Prisma 8 harness): same major,
