@@ -423,6 +423,14 @@ basalt tenant:create acme --name=Acme
 # → Created and provisioned tenant "acme".
 ```
 
+The record gets two reserved fields, as ISO 8601 strings: `createdAt`, set once
+by `create()` (a value you pass is kept, for imports), and `updatedAt`, set on
+every write tenancy makes — creation, each status change, and
+`tenancy.update(id, patch)`. Use `update()` to change a tenant's own fields
+(name, plan, domains, `status: 'suspended'`): it merges the patch into the stored
+record, cannot change `id` or `createdAt`, refuses an unknown status, and emits
+`tenancy:updated`. Records created before keep no dates until their next write.
+
 ::: warning `source.create()` skips all of this
 The source only writes the row. A tenant whose record exists but whose schema
 does not is routable **immediately** — `subdomainResolver` will send it traffic
@@ -1261,6 +1269,7 @@ the lookup fails — the claim stands and `add()` throws `DOMAIN_TAKEN`.
 | `tenancy:switched` | `{ tenant, via }` — emitted on every entry into a tenant context, by the HTTP enricher (`via: 'http'`) and by `tenancy.run()` (`via: 'run'`) |
 | `tenancy:exited` | `{ tenant }` — emitted when a `tenancy.run()` callback settles (resolved or thrown), still inside that tenant's context, so a listener can release what it took on `tenancy:switched` (prismaPlugin returns its leased client). Not emitted for HTTP requests — an enricher returns a disposer for those |
 | `tenancy:created` | `{ tenant }` — emitted once a new tenant is created **and provisioned**, so a listener may assume its storage exists. Does not fire if `onProvision` threw |
+| `tenancy:updated` | `{ tenant }` — emitted by `tenancy.update()` after the record was saved |
 | `tenancy:destroyed` | `{ tenant }` — emitted by `tenancy.destroy()` after `onDeprovision` ran and the record was deleted from the source |
 
 Durable tenant registries and the per-tenant database options are covered in

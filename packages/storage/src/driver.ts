@@ -111,6 +111,12 @@ export interface StorageDriver {
     expiresInMs: number,
     options: TemporaryUploadUrlDriverOptions,
   ): Promise<TemporaryUploadUrl>
+  /**
+   * The public URL of a full key, for a backend that serves objects publicly
+   * (a public bucket, an image CDN). Optional; `Disk.url()` prefers the disk's
+   * `publicUrl` option when it is set.
+   */
+  url?(path: string): string
   disconnect(): Promise<void>
 }
 

@@ -497,6 +497,33 @@ argon2id driver can be swapped in via the `PasswordHasher` contract
 capped: a hash declaring more than N=2^20, r=32, p=16 (or 512 MiB) never verifies,
 and a tampered row cannot pin the CPU on every login attempt.
 
+### Session profiles: different lifetimes per client {#session-profiles}
+
+A mobile app usually keeps a session longer than a browser tab. `sessionProfiles`
+names token lifetimes, and a password login picks one:
+
+```ts
+authPlugin({
+  userSource,
+  secret: env.JWT_SECRET,
+  sessionProfiles: { mobile: { accessTtl: '1h', refreshTtl: '90d' } },
+})
+
+// the ready-made routes choose the profile from the request
+authRoutes({ sessionProfile: (request) => (request.headers['x-client-type'] === 'mobile' ? 'mobile' : undefined) })
+
+// or in code
+await auth.login(email, password, { profile: 'mobile' })
+```
+
+A login without a profile uses `accessTtl` and `refreshTtl`, and a profile that
+leaves one out falls back to it. The profile is recorded in the refresh-token
+family, so every rotation keeps the lifetimes of the login that started the
+session; the client cannot switch profile at refresh. A profile name that is not
+configured is refused with `UnknownSessionProfileError` (400), before the password
+is checked. Profile names match `^[a-z][a-z0-9_-]{0,31}$`, and a bad name or
+duration fails at boot. Profiles apply to password logins only.
+
 ## Custom token claims {#token-claims}
 
 An access token carries `sub`, and `tv` / `amr` when they apply. `tokenClaims`
@@ -1863,6 +1890,7 @@ the plugin supplies:
 | `mfa` | `MfaStore` | in-memory | TOTP enrollment state and recovery codes |
 | `accessTtl` | `DurationInput` | `'15m'` | Access-token lifetime. Short by design — the refresh token is what carries the session |
 | `refreshTtl` | `DurationInput` | `'30d'` | Refresh-token lifetime — effectively "how long until a user must log in again" |
+| `sessionProfiles` | `Record<string, { accessTtl?, refreshTtl? }>` | — | Named lifetimes a password login can pick (`login(..., { profile })`, `authRoutes({ sessionProfile })`); kept across refreshes. See [Session profiles](#session-profiles) |
 | `sessionTtl` | `DurationInput` | `'30d'` | Server-side session lifetime (absolute) |
 | `sessionIdleTtl` | `DurationInput` | — (no idle timeout) | Refuse and delete a session unused for longer; needs a store with `touch` ([details](#session-hardening)) |
 | `sessionCookie` | `SessionCookieOptions` | default `basalt_session`, `HttpOnly`, `SameSite=Lax`, `Path=/` | Browser session cookie attributes; `Secure` defaults on unless `NODE_ENV` is explicitly `development`/`test`. A `__Host-`/`__Secure-` name implies `Secure` (and `Path=/` for `__Host-`); a contradicting `secure: false` or `__Host-` path refuses the boot (`AUTH_SESSION_COOKIE_INVALID`) |
@@ -1960,6 +1988,7 @@ users in.
 | `TokenInvalidError` / `TokenExpiredError` | `AUTH_TOKEN_INVALID` / `AUTH_TOKEN_EXPIRED` | 401 | The presented **access token** is malformed/wrongly signed, or past its TTL |
 | `AuthTokenInvalidError` | `AUTH_TOKEN_INVALID` | 400 | A verification or reset **link** token is unknown, already used, or expired |
 | `PasswordPolicyError` | `AUTH_PASSWORD_POLICY` | 400 | `auth.setPassword()` was given a password the policy refuses; the reasons are in `details.issues` |
+| `UnknownSessionProfileError` | `AUTH_UNKNOWN_SESSION_PROFILE` | 400 | A login named a session profile that `sessionProfiles` does not configure |
 | `RefreshInvalidError` | `AUTH_REFRESH_INVALID` | 401 | Refresh token unknown, revoked or expired |
 | `RefreshReusedError` | `AUTH_REFRESH_REUSED` | 401 | A **consumed** refresh token came back — theft indicator; the whole family is revoked |
 | `MfaRequiredError` | `AUTH_MFA_REQUIRED` | 401 | Password correct, MFA enabled, no `mfaCode` supplied. Counted against the login and per-IP budgets like a failure (it reveals the password was right) |

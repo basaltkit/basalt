@@ -359,7 +359,8 @@ misalign — prefer the object.
 |---|---|---|
 | `current()` | `Tenant \| undefined` | The tenant of the active context. |
 | `find(id)` | `Promise<Tenant \| null>` | Looks it up in the source. |
-| `create(tenant)` | `Promise<Tenant>` | Persists a new tenant, applies `canonicalDomain`, runs `onProvision` and emits `tenancy:created`. The creation path — the source only writes the row. An id that already exists is refused with `TenantAlreadyExistsError` (409) before anything is written; retry a failed tenant with `provision(id)`, update one with `source.save()`. |
+| `create(tenant)` | `Promise<Tenant>` | Persists a new tenant, applies `canonicalDomain`, runs `onProvision` and emits `tenancy:created`. The creation path — the source only writes the row. An id that already exists is refused with `TenantAlreadyExistsError` (409) before anything is written; retry a failed tenant with `provision(id)`, update one with `update(id, patch)`. Stamps `createdAt` (kept when given) and `updatedAt`, as ISO strings. |
+| `update(id, patch)` | `Promise<Tenant>` | Merges `patch` into the stored record and saves it (`source.save`), stamping `updatedAt`; `id` and `createdAt` cannot change, an unknown `status` is refused. Emits `tenancy:updated`. `TenantNotFoundError` (404) for an unknown id, `TenantUpdateUnsupportedError` for a source without `save`. |
 | `provision(tenantOrId)` | `Promise<Tenant>` | Runs `onProvision` for a tenant left `provisioning` by `provision: 'deferred'`, then flips it to `ready`. |
 | `destroy(id, { force? })` | `Promise<void>` | Marks the tenant `deleting`, runs `onDeprovision` in its context and removes the record. `force` removes it even if the teardown threw. |
 | `resolve(request)` | `Promise<Tenant \| null>` | Runs the resolvers over `{ headers?, params?, url? }` — authoritative first, fallbacks only if none named a tenant. Throws `TenantResolutionConflictError` under `onConflict: 'error'`. |

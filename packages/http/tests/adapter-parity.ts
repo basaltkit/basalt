@@ -673,6 +673,37 @@ export function openApiParitySuite(adapter: string, driver: ParityDriver): void 
       )
       expect(doc).toEqual(JSON.parse(JSON.stringify(expected)))
     })
+
+    it('serves the Swagger UI page and its local assets (BK-003)', async () => {
+      const { mkdtempSync, writeFileSync } = await import('node:fs')
+      const { tmpdir } = await import('node:os')
+      const { join } = await import('node:path')
+      const assetsDir = mkdtempSync(join(tmpdir(), 'swagger-ui-'))
+      writeFileSync(join(assetsDir, 'swagger-ui.css'), '.swagger-ui{}')
+      writeFileSync(join(assetsDir, 'swagger-ui-bundle.js'), 'window.SwaggerUIBundle=function(){}')
+      const routes = [route({ method: 'GET', url: '/public', handler: () => ({}) })]
+      const send = await driver.boot(routes, [openapiPlugin({ info: { title: 'Docs <x>', version: '1' }, ui: { path: '/api/docs', assetsDir } })])
+      const page = await send({ method: 'GET', url: '/api/docs' })
+      expect(page.status).toBe(200)
+      expect(page.headers['content-type']).toMatch(/^text\/html/)
+      expect(page.headers['content-security-policy']).toContain("script-src 'self'")
+      const html = page.bytes.toString('utf8')
+      expect(html).toContain('<title>Docs &lt;x&gt;</title>')
+      expect(html).toContain('src="/api/docs/swagger-ui-bundle.js"')
+      expect(html).not.toMatch(/<script>(?!<)/) // no inline script
+      const init = await send({ method: 'GET', url: '/api/docs/init.js' })
+      expect(init.bytes.toString('utf8')).toContain('"/openapi.json"')
+      const bundle = await send({ method: 'GET', url: '/api/docs/swagger-ui-bundle.js' })
+      expect(bundle.headers['content-type']).toMatch(/^text\/javascript/)
+      expect(bundle.bytes.toString('utf8')).toBe('window.SwaggerUIBundle=function(){}')
+      const css = await send({ method: 'GET', url: '/api/docs/swagger-ui.css' })
+      expect(css.headers['content-type']).toMatch(/^text\/css/)
+    })
+
+    it('a missing swagger-ui-dist fails the boot with the fix', async () => {
+      const routes = [route({ method: 'GET', url: '/public', handler: () => ({}) })]
+      await expect(driver.boot(routes, [openapiPlugin({ info: { title: 'x', version: '1' }, ui: { assetsDir: '/nonexistent/swagger-ui-dist' } })])).rejects.toThrow(/pnpm add swagger-ui-dist/)
+    })
   })
 }
 

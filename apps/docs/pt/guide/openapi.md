@@ -88,41 +88,35 @@ replay, 409 e 422 descrito. Passa `idempotency: false` para o deixar de fora. O
 
 ## Renderizar uma UI
 
-`/openapi.json` é um documento standard — aponta qualquer viewer para ele. Uma
-rota Swagger UI minúscula e autocontida:
+`ui: true` serve uma Swagger UI do documento em `/docs`, ou em `ui: { path }`:
 
-```ts
-route({
-  method: 'GET',
-  url: '/docs',
-  async handler({ reply }) {
-    void reply.header('content-type', 'text/html')
-    return `<!doctype html><html><head>
-      <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist/swagger-ui.css">
-    </head><body><div id="ui"></div>
-      <script src="https://unpkg.com/swagger-ui-dist/swagger-ui-bundle.js"></script>
-      <script>SwaggerUIBundle({ url: '/openapi.json', dom_id: '#ui' })</script>
-    </body></html>`
-  },
-})
+```bash
+pnpm add swagger-ui-dist
 ```
 
-::: warning O `securityPlugin` bloqueia a UI de docs por omissão
-O `securityPlugin` (ligado por omissão no scaffold) mete um CSP de lock-down
-(`default-src 'none'`) que bloqueia o CDN e os scripts inline que esta página
-precisa, por isso a UI aparece em branco. Sobrepõe o CSP **só para a rota
-`/docs`** — o handler corre depois do pre-hook de segurança, por isso o header
-dele vence e o resto da API continua bloqueado:
-
 ```ts
-void reply.header(
-  'content-security-policy',
-  "default-src 'self'; script-src 'self' https://unpkg.com 'unsafe-inline'; " +
-    "style-src 'self' https://unpkg.com 'unsafe-inline'; img-src 'self' data:; " +
-    "font-src 'self' data:; connect-src 'self'",
-)
+openapiPlugin({ info: { title: 'Orders API', version: '1.0.0' }, ui: true })
+// GET /docs → Swagger UI sobre o /openapi.json
 ```
-:::
+
+A página e os seus assets são servidos pela própria app, a partir da instalação
+do `swagger-ui-dist` da app, sem CDN. A página tem um CSP estrito próprio
+(`script-src 'self'`, sem script inline), por isso aparece mesmo com o CSP de
+lock-down do `securityPlugin`, e o resto da API continua bloqueado. As rotas da
+UI usam o mesmo `meta` que o documento: se `meta: { auth: true }` protege o
+`/openapi.json`, protege também o `/docs`. Os assets são lidos uma vez, no
+arranque. Sem o `swagger-ui-dist`, o arranque falha com
+`OpenApiUiAssetsMissingError`, que indica o comando de instalação. Passa
+`ui: { assetsDir }` para servir os ficheiros de outra pasta.
+
+| Opção `ui` | Omissão | Descrição |
+| --- | --- | --- |
+| `path` | `'/docs'` | Caminho da página. Os assets são servidos debaixo dele. |
+| `assetsDir` | o `swagger-ui-dist` da app | Pasta com o `swagger-ui.css` e o `swagger-ui-bundle.js`. |
+| `title` | `info.title` | Título da página. |
+
+O `/openapi.json` é um documento standard, por isso também se pode apontar
+qualquer outro viewer (Redoc, Scalar) para ele.
 
 ## Gerar sem servir
 

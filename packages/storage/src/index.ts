@@ -39,6 +39,7 @@ import {
   TemporaryUrlTtlTooLongError,
   TemporaryUrlUnsupportedError,
   UnknownDiskError,
+  PublicUrlUnsupportedError,
 } from './errors.js'
 
 export type {
@@ -85,6 +86,7 @@ export {
   TemporaryUrlTtlTooLongError,
   TemporaryUrlUnsupportedError,
   UnknownDiskError,
+  PublicUrlUnsupportedError,
 } from './errors.js'
 
 // eslint-disable-next-line no-control-regex -- NUL/control chars are exactly what we reject
@@ -315,6 +317,16 @@ export interface DiskOptions {
   maxTemporaryUploadUrlTtl?: DurationInput
   /** Engine that backs `disk.image(...)`. Injected by `storagePlugin`. */
   imageProcessor?: ImageProcessor
+  /**
+   * Base URL the disk's objects are publicly served from — a CDN, a public
+   * bucket, a static route of the app: `'https://cdn.example.com/media'`.
+   * `disk.url(key)` joins it with the full key (scope included), each segment
+   * percent-encoded (BK-013). Without it, `url()` uses the driver's own `url`
+   * when it has one, and throws {@link PublicUrlUnsupportedError} otherwise.
+   * Only for objects that are meant to be public; private ones get
+   * `temporaryUrl()`.
+   */
+  publicUrl?: string
 }
 
 const isUnsafeScopeSegment = (segment: string): boolean =>
@@ -376,6 +388,7 @@ export class Disk {
   private readonly maxTemporaryUrlTtl: number
   private readonly maxTemporaryUploadUrlTtl: number
   private readonly imageProcessor: ImageProcessor | undefined
+  private readonly publicUrl: string | undefined
 
   constructor(
     readonly name: string,
@@ -400,6 +413,19 @@ export class Disk {
         ? Math.min(DEFAULT_MAX_TEMPORARY_UPLOAD_URL_TTL, this.maxTemporaryUrlTtl)
         : parseDuration(options.maxTemporaryUploadUrlTtl)
     this.imageProcessor = options.imageProcessor
+    if (options.publicUrl !== undefined) {
+      let parsed: URL
+      try {
+        parsed = new URL(options.publicUrl)
+      } catch {
+        throw new TypeError(`Disk "${name}": publicUrl must be an absolute URL, got ${JSON.stringify(options.publicUrl)}`)
+      }
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new TypeError(`Disk "${name}": publicUrl must be http(s)`)
+      if (parsed.search !== '' || parsed.hash !== '') throw new TypeError(`Disk "${name}": publicUrl must not carry a query or a fragment`)
+      this.publicUrl = parsed.href.endsWith('/') ? parsed.href.slice(0, -1) : parsed.href
+    } else {
+      this.publicUrl = undefined
+    }
   }
 
   /**
@@ -412,8 +438,33 @@ export class Disk {
    * else await disk.put(key, await buffer(body), { contentType })
    * ```
    */
-  supports(capability: 'temporaryUrl' | 'temporaryUploadUrl' | 'putStream' | 'getStream' | 'copy' | 'stat'): boolean {
+  supports(capability: 'temporaryUrl' | 'temporaryUploadUrl' | 'putStream' | 'getStream' | 'copy' | 'stat' | 'url'): boolean {
+    if (capability === 'url') return this.publicUrl !== undefined || typeof this.driver.url === 'function'
     return typeof this.driver[capability] === 'function'
+  }
+
+  /**
+   * The key the driver stores `path` under: validated, with the disk's scope
+   * in front (`tenants/acme/avatars/a.png`) — what to hand to a system that
+   * reads the backend directly (BK-013). Throws like any operation when the
+   * key is invalid or a scoped disk has no tenant.
+   */
+  resolveKey(path: string): string {
+    return this.path(path)
+  }
+
+  /**
+   * The public URL of an object (BK-013): `publicUrl` joined with the full key
+   * (scope included), each segment percent-encoded — or the driver's own
+   * `url(key)` when the disk has no `publicUrl`. It does not check that the
+   * object exists or is public. Throws {@link PublicUrlUnsupportedError} when
+   * the disk has neither; use `temporaryUrl()` for private objects.
+   */
+  url(path: string): string {
+    const key = this.path(path)
+    if (this.publicUrl !== undefined) return `${this.publicUrl}/${key.split('/').map(encodeURIComponent).join('/')}`
+    if (this.driver.url) return this.driver.url(key)
+    throw new PublicUrlUnsupportedError(this.name, this.driver.name)
   }
 
   /**
@@ -783,6 +834,7 @@ export function storagePlugin(options: StoragePluginOptions) {
                 ? { maxTemporaryUploadUrlTtl: config.maxTemporaryUploadUrlTtl }
                 : {}),
               ...(options.imageProcessor ? { imageProcessor: options.imageProcessor } : {}),
+              ...(config.publicUrl !== undefined ? { publicUrl: config.publicUrl } : {}),
             }, tenancyActive),
           )
         }

@@ -860,6 +860,8 @@ Routes with `meta: { auth: true }` are marked with `bearerAuth` security in the 
 
 The document is built on `app:booted` — after every plugin has published its routes, and before the server listens — so plugin order never matters.
 
+`ui: true` also serves a Swagger UI at `/docs` (or `ui: { path, assetsDir, title }`). The app serves the page and the assets from its own `swagger-ui-dist` install (`pnpm add swagger-ui-dist`), with no CDN. The page has its own strict CSP, so it renders under `securityPlugin`, and it is guarded by the same `meta` as the document. A missing install fails the boot with `OpenApiUiAssetsMissingError`.
+
 The same plugin registers a **`generate:docs`** CLI command that writes the
 document to disk (or stdout) — handy for CI, publishing, or feeding a static docs
 site — without starting the server:

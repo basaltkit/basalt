@@ -490,6 +490,22 @@ export function assertSessionOptions(options: Pick<AuthOptions, 'sessionCookie' 
 /** Runs `fn` inside one transaction and returns its result: see {@link AuthOptions.transaction}. */
 export type AuthTransactionRunner = <T>(fn: () => Promise<T>) => Promise<T>
 
+/** Token lifetimes of a named session profile (see `AuthOptions.sessionProfiles`). */
+export interface SessionProfile {
+  accessTtl?: DurationInput
+  refreshTtl?: DurationInput
+}
+
+const PROFILE_NAME = /^[a-z][a-z0-9_-]{0,31}$/
+
+/** A login named a session profile that `sessionProfiles` does not declare. */
+export class UnknownSessionProfileError extends BasaltError {
+  readonly status = 400
+  constructor(profile: string) {
+    super('AUTH_UNKNOWN_SESSION_PROFILE', `Unknown session profile "${profile.slice(0, 40)}".`)
+  }
+}
+
 export interface AuthOptions {
   users: UserSource
   secret: string
@@ -505,6 +521,16 @@ export interface AuthOptions {
   refreshTokens?: RefreshTokenStore
   accessTtl?: DurationInput
   refreshTtl?: DurationInput
+  /**
+   * Named token lifetimes for clients that need other ones than `accessTtl` /
+   * `refreshTtl` — e.g. an offline-first mobile app (BK-002):
+   * `{ mobile: { accessTtl: '1h', refreshTtl: '180d' } }`. A login picks one
+   * (`auth.login(..., { profile: 'mobile' })`, or
+   * `authRoutes({ sessionProfile })`); the profile is recorded in the refresh
+   * family, so every refresh of that login keeps it. A field a profile leaves
+   * out falls back to the default. Names: lowercase letters, digits, `_`, `-`.
+   */
+  sessionProfiles?: Readonly<Record<string, SessionProfile>>
   /** Absolute lifetime of a server-side session. Default `30d`. */
   sessionTtl?: DurationInput
   /**
@@ -673,6 +699,7 @@ export class Auth {
   private readonly secret: string
   private readonly accessTtl: DurationInput
   private readonly refreshTtl: DurationInput
+  private readonly sessionProfiles: ReadonlyMap<string, SessionProfile>
   private readonly sessionTtl: DurationInput
   private readonly sessionIdleMs: number | undefined
   private readonly sessionTouchEveryMs: number
@@ -712,6 +739,15 @@ export class Auth {
     this.refreshTokens = options.refreshTokens ?? new MemoryRefreshTokenStore()
     this.accessTtl = options.accessTtl ?? '15m'
     this.refreshTtl = options.refreshTtl ?? '30d'
+    const profiles = new Map<string, SessionProfile>()
+    for (const [name, profile] of Object.entries(options.sessionProfiles ?? {})) {
+      if (!PROFILE_NAME.test(name)) throw new TypeError(`sessionProfiles: "${name}" is not a valid profile name (lowercase letters, digits, _ and -, starting with a letter)`)
+      // Parsed now, so a bad duration fails at boot, not at the first login.
+      if (profile.accessTtl !== undefined) parseDuration(profile.accessTtl)
+      if (profile.refreshTtl !== undefined) parseDuration(profile.refreshTtl)
+      profiles.set(name, { ...profile })
+    }
+    this.sessionProfiles = profiles
     this.sessionTtl = options.sessionTtl ?? '30d'
     this.sessionIdleMs = resolveSessionIdle(options.sessionIdleTtl, this.sessions)
     this.sessionTouchEveryMs = Math.min(MAX_SESSION_TOUCH_INTERVAL_MS, (this.sessionIdleMs ?? 0) / 4)
@@ -1232,8 +1268,10 @@ export class Auth {
     email: string,
     password: string,
     mfaCode?: string,
-    context: { ip?: string } = {},
+    context: { ip?: string; profile?: string } = {},
   ): Promise<{ user: PublicUser; tokens: TokenPair; amr: string[] }> {
+    // Refused before any work: a profile the options never declared is a bug.
+    if (context.profile !== undefined) this.profile(context.profile)
     const key = canonicalEmail(email)
     const throttleKey = accountThrottleKey(key)
     const ipKey = context.ip ? `ip:${context.ip}` : undefined
@@ -1289,7 +1327,7 @@ export class Auth {
     await this.throttle?.reset(throttleKey)
     if (ipKey) await this.ipThrottle?.release(ipKey)
     const tokens = await this.atomic(async () => {
-      const issued = await this.issueTokens(user.id, undefined, amr, claims)
+      const issued = await this.issueTokens(user.id, undefined, amr, claims, context.profile)
       await this.hooks?.emit('auth:login', { user: publicUser(user) })
       return issued
     })
@@ -1847,32 +1885,57 @@ export class Auth {
     return checkCustomClaims(claims)
   }
 
+  /** A declared session profile; throws {@link UnknownSessionProfileError} otherwise. */
+  private profile(name: string): SessionProfile {
+    const profile = this.sessionProfiles.get(name)
+    if (!profile) throw new UnknownSessionProfileError(name)
+    return profile
+  }
+
   private async issueTokens(
     userId: string,
     family?: string,
     amr?: string[],
     claims: Record<string, unknown> = {},
+    profileName?: string,
   ): Promise<TokenPair> {
-    // A new family records the login's authentication methods in its id, so
-    // every rotation carries them forward without a store schema change.
-    const familyId = family ?? (amr && isAmr(amr) ? `${randomUUID()}.${amr.join('+')}` : randomUUID())
+    // A new family records the login's authentication methods and session
+    // profile in its id (`<uuid>~<profile>.<amr>`), so every rotation carries
+    // them forward without a store schema change.
+    const familyId =
+      family ??
+      `${randomUUID()}${profileName !== undefined ? `~${profileName}` : ''}${amr && isAmr(amr) ? `.${amr.join('+')}` : ''}`
+    const name = profileName ?? profileOfFamily(familyId)
+    // A family whose profile was removed from the options falls back to the defaults.
+    const profile = name !== undefined ? this.sessionProfiles.get(name) : undefined
+    const refreshTtl = profile?.refreshTtl ?? this.refreshTtl
+    const accessTtl = profile?.accessTtl ?? this.accessTtl
     const refreshToken = randomBytes(32).toString('base64url')
     await this.refreshTokens.create({
       // Persist only the hash; the raw token is returned to the client below.
       token: this.hashToken(refreshToken),
       familyId,
       userId,
-      expiresAt: Date.now() + parseDuration(this.refreshTtl),
+      expiresAt: Date.now() + parseDuration(refreshTtl),
     })
     const tv = this.tokenVersions ? await this.tokenVersions.get(userId) : undefined
     return {
       accessToken: signJwt(
         { ...claims, sub: userId, ...(tv !== undefined ? { tv } : {}), ...(amr && isAmr(amr) ? { amr } : {}) },
-        { secret: this.secret, expiresIn: this.accessTtl },
+        { secret: this.secret, expiresIn: accessTtl },
       ),
       refreshToken,
     }
   }
+}
+
+/** The session profile recorded in a refresh family id (`<uuid>~<profile>[.<amr>]`), if any. */
+function profileOfFamily(familyId: string): string | undefined {
+  const head = familyId.split('.', 1)[0] as string
+  const tilde = head.indexOf('~')
+  if (tilde === -1) return undefined
+  const name = head.slice(tilde + 1)
+  return PROFILE_NAME.test(name) ? name : undefined
 }
 
 /** The `amr` recorded in a refresh family id by {@link Auth} (undefined for older families). */

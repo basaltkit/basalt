@@ -503,6 +503,33 @@ driver argon2id pode ser trocado através do contrato `PasswordHasher`
 tem tecto: um hash que declare mais do que N=2^20, r=32, p=16 (ou 512 MiB) nunca
 verifica, e uma linha adulterada não consegue prender o CPU em cada tentativa de login.
 
+### Perfis de sessão: durações diferentes por cliente {#session-profiles}
+
+Uma app móvel costuma manter a sessão mais tempo do que um separador do browser. O
+`sessionProfiles` dá nome a durações de tokens, e um login por password escolhe uma:
+
+```ts
+authPlugin({
+  userSource,
+  secret: env.JWT_SECRET,
+  sessionProfiles: { mobile: { accessTtl: '1h', refreshTtl: '90d' } },
+})
+
+// as rotas prontas escolhem o perfil a partir do pedido
+authRoutes({ sessionProfile: (request) => (request.headers['x-client-type'] === 'mobile' ? 'mobile' : undefined) })
+
+// ou em código
+await auth.login(email, password, { profile: 'mobile' })
+```
+
+Um login sem perfil usa o `accessTtl` e o `refreshTtl`, e um perfil que omite um
+deles usa o valor geral. O perfil fica registado na família do refresh token, por
+isso cada rotação mantém as durações do login que abriu a sessão; o cliente não
+pode mudar de perfil no refresh. Um nome de perfil que não está configurado é
+recusado com `UnknownSessionProfileError` (400), antes de a password ser
+verificada. Os nomes de perfil seguem `^[a-z][a-z0-9_-]{0,31}$`, e um nome ou uma
+duração inválidos falham no arranque. Os perfis aplicam-se só a logins por password.
+
 ## Claims personalizadas no token {#token-claims}
 
 Um access token leva `sub`, e `tv` / `amr` quando se aplicam. `tokenClaims`
@@ -1889,6 +1916,7 @@ plugin fornece:
 | `mfa` | `MfaStore` | em memória | Estado de inscrição TOTP e códigos de recuperação |
 | `accessTtl` | `DurationInput` | `'15m'` | Duração do access token. Curta por desenho — é o refresh token que sustenta a sessão |
 | `refreshTtl` | `DurationInput` | `'30d'` | Duração do refresh token — na prática, "quanto tempo até o utilizador ter de entrar outra vez" |
+| `sessionProfiles` | `Record<string, { accessTtl?, refreshTtl? }>` | — | Durações com nome que um login por password pode escolher (`login(..., { profile })`, `authRoutes({ sessionProfile })`); mantêm-se nos refreshes. Ver [Perfis de sessão](#session-profiles) |
 | `sessionTtl` | `DurationInput` | `'30d'` | Duração da sessão do lado do servidor (absoluta) |
 | `sessionIdleTtl` | `DurationInput` | — (sem timeout de inatividade) | Recusa e apaga uma sessão sem uso durante mais tempo; requer um store com `touch` ([detalhes](#session-hardening)) |
 | `sessionCookie` | `SessionCookieOptions` | `basalt_session`, `HttpOnly`, `SameSite=Lax`, `Path=/` | Atributos do cookie de sessão; `Secure` activo por omissão salvo com `NODE_ENV` explicitamente `development`/`test`. Um nome `__Host-`/`__Secure-` implica `Secure` (e `Path=/` para `__Host-`); um `secure: false` ou um path `__Host-` contraditório recusa o arranque (`AUTH_SESSION_COOKIE_INVALID`) |
@@ -1987,6 +2015,7 @@ autenticar os utilizadores.
 | `TokenInvalidError` / `TokenExpiredError` | `AUTH_TOKEN_INVALID` / `AUTH_TOKEN_EXPIRED` | 401 | O **access token** apresentado está malformado/mal assinado, ou passou o TTL |
 | `AuthTokenInvalidError` | `AUTH_TOKEN_INVALID` | 400 | Um token de **link** de verificação ou reposição é desconhecido, já usado ou expirado |
 | `PasswordPolicyError` | `AUTH_PASSWORD_POLICY` | 400 | O `auth.setPassword()` recebeu uma password que a política recusa; os motivos estão em `details.issues` |
+| `UnknownSessionProfileError` | `AUTH_UNKNOWN_SESSION_PROFILE` | 400 | Um login pediu um perfil de sessão que o `sessionProfiles` não configura |
 | `RefreshInvalidError` | `AUTH_REFRESH_INVALID` | 401 | Refresh token desconhecido, revogado ou expirado |
 | `RefreshReusedError` | `AUTH_REFRESH_REUSED` | 401 | Um refresh token já **consumido** voltou — indicador de roubo; a família inteira é revogada |
 | `MfaRequiredError` | `AUTH_MFA_REQUIRED` | 401 | Password correta, MFA ativo, sem `mfaCode`. Conta nos orçamentos de login e por IP como uma falha (revela que a password estava certa) |

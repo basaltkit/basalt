@@ -405,6 +405,7 @@ inside a `@basaltkit/queue` job to keep it off the request path.
 | `onMissingScope` | `'root' \| 'error'` | No | `'error'` for every scoped disk; `'root'` only for a `storagePlugin` disk on the default scope without tenancy | What happens with no tenant in context. |
 | `maxTemporaryUrlTtl` | `DurationInput` | No | `'7d'` | Longest `temporaryUrl` lifetime. |
 | `maxTemporaryUploadUrlTtl` | `DurationInput` | No | `'1h'` (or `maxTemporaryUrlTtl` if lower) | Longest `temporaryUploadUrl` lifetime. |
+| `publicUrl` | `string` | No | — | Base URL the objects are publicly served from. `disk.url(key)` returns it joined with the scoped key, and `disk.resolveKey(key)` returns the scoped key alone. |
 
 #### `PutOptions`
 

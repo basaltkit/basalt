@@ -83,6 +83,8 @@ export {
   AccountEmailAmbiguousError,
   RegistrationClosedError,
   AccountDisabledError,
+  UnknownSessionProfileError,
+  type SessionProfile,
   SignInMethodNotAllowedError,
   type SignInMethod,
   type SignInAttempt,

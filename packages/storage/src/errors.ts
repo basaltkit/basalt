@@ -260,3 +260,13 @@ export class TemporaryUrlTtlTooLongError extends BasaltError {
     )
   }
 }
+
+/** `disk.url()` on a disk with no `publicUrl` and a driver without `url()`. */
+export class PublicUrlUnsupportedError extends BasaltError {
+  constructor(disk: string, driver: string) {
+    super(
+      'STORAGE_PUBLIC_URL_UNSUPPORTED',
+      `Disk "${disk}" has no public URL: set its publicUrl option (the CDN or public bucket its objects are served from), or use temporaryUrl() for private objects. The "${driver}" driver has no url() of its own.`,
+    )
+  }
+}

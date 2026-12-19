@@ -20,6 +20,8 @@ import {
   TenantAlreadyExistsError,
   TenantNotProvisionableError,
   TenantCreateUnsupportedError,
+  TenantUpdateUnsupportedError,
+  TENANT_STATUSES,
   TenantDeleteUnsupportedError,
   TenantResolutionConflictError,
   assertTenantServing,
@@ -44,6 +46,7 @@ export {
   TenantAlreadyExistsError,
   TenantNotProvisionableError,
   TenantCreateUnsupportedError,
+  TenantUpdateUnsupportedError,
   TenantDeleteUnsupportedError,
   TenantNotReadyError,
   TenantSuspendedError,
@@ -105,6 +108,8 @@ declare module '@basaltkit/core' {
      * that reacts to a half-built tenant is worse than one that never runs.
      */
     'tenancy:created': { tenant: Tenant }
+    /** `tenancy.update()` changed a tenant's record. */
+    'tenancy:updated': { tenant: Tenant }
     /**
      * A tenant was removed — record and storage both gone.
      *
@@ -291,7 +296,7 @@ export class Tenancy {
       throw new TenantAlreadyExistsError(tenant.id, existing['status'] as TenantStatus | undefined)
     }
 
-    tenant = this.withCanonicalDomain(tenant)
+    tenant = stampDates(this.withCanonicalDomain(tenant), true)
 
     // Nothing to provision means nothing to wait for and nothing to gate on.
     // Stamping a status here would mark the record `provisioning` forever,
@@ -427,10 +432,31 @@ export class Tenancy {
     return { ...tenant, domains: [...domains, canonical] } as Tenant
   }
 
+  /**
+   * Changes a tenant's own fields (name, plan, domains, `suspended` status…)
+   * and stamps `updatedAt` (BK-016). The patch is merged into the stored
+   * record; `id` and `createdAt` cannot change. Needs a source with `save`.
+   */
+  async update(id: string, patch: Partial<Tenant>): Promise<Tenant> {
+    assertValidTenantId(id, this.validateTenantId)
+    if (!this.source.save) throw new TenantUpdateUnsupportedError()
+    if (patch.id !== undefined && patch.id !== id) throw new TypeError('tenancy.update(): a tenant id cannot change')
+    if (patch['status'] !== undefined && patch['status'] !== null && !TENANT_STATUSES.includes(patch['status'] as TenantStatus)) {
+      throw new TypeError(`tenancy.update(): unknown status ${JSON.stringify(patch['status'])}`)
+    }
+    const existing = await this.source.find(id)
+    if (!existing) throw new TenantNotFoundError(id)
+    const { createdAt: _createdAt, updatedAt: _updatedAt, ...rest } = patch
+    const next = stampDates(this.withCanonicalDomain({ ...existing, ...rest, id }), false)
+    const saved = await this.source.save.call(this.source, next)
+    await this.hooks?.emit('tenancy:updated', { tenant: saved })
+    return saved
+  }
+
   /** Persists a status transition, preferring the upsert when the source has one. */
   private async writeStatus(tenant: Tenant, status: TenantStatus): Promise<Tenant> {
     const write = this.source.save ?? this.source.create
-    const next = { ...tenant, status }
+    const next = stampDates({ ...tenant, status }, false)
     if (!write) return next
     return write.call(this.source, next)
   }
@@ -621,6 +647,18 @@ export class Tenancy {
     const domain = tryNormalizeDomain(ref.domain)
     return domain === null ? null : this.source.findByDomain(domain)
   }
+}
+
+/**
+ * Stamps the record's reserved dates, as ISO 8601 strings (BK-016):
+ * `createdAt` once, at creation — a value the caller gave is kept, e.g. when
+ * importing tenants — and `updatedAt` on every write tenancy makes.
+ */
+function stampDates(tenant: Tenant, creating: boolean): Tenant {
+  const now = new Date().toISOString()
+  const given = tenant['createdAt']
+  const createdAt = typeof given === 'string' && given !== '' ? given : creating ? now : given
+  return { ...tenant, ...(createdAt !== undefined ? { createdAt } : {}), updatedAt: now } as Tenant
 }
 
 export const TENANCY = createToken<Tenancy>('tenancy')

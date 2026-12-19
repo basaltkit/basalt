@@ -345,6 +345,30 @@ por isso uma duração maior (ou não positiva) lança `TemporaryUrlTtlTooLongEr
 `TemporaryUrlUnsupportedError` (serve ficheiros locais através de uma rota em dev, ou
 corre MinIO localmente com um disco `s3`).
 
+## URLs públicos {#public-urls}
+
+Para objetos que são públicos de propósito (fotos de produtos, logótipos), o
+`disk.url(key)` dá um URL simples. Define o `publicUrl` do disco com o sítio de
+onde os objetos são servidos (um CDN, um bucket público, uma rota estática da app):
+
+```ts
+storagePlugin({
+  disks: { media: { driver: s3Disk({ bucket: 'media' }), publicUrl: 'https://cdn.example.com' } },
+})
+
+disk.url('products/a.png')        // https://cdn.example.com/tenants/acme/products/a.png
+disk.resolveKey('products/a.png') // tenants/acme/products/a.png
+```
+
+O URL inclui o scope do tenant, por isso a app nunca reconstrói o prefixo
+`tenants/<id>/` à mão. Cada segmento da chave é codificado em percent-encoding. Sem
+`publicUrl`, o `url()` usa o `url(key)` do próprio driver quando ele o tem, e
+lança `PublicUrlUnsupportedError` caso contrário. O `url()` não verifica se o
+objeto existe nem se o backend o serve mesmo em público: os objetos privados
+usam o `temporaryUrl()`. O `resolveKey(key)` devolve a chave completa que o driver
+guarda, para um sistema que lê o backend diretamente. O `disk.supports('url')`
+diz se o `url()` vai funcionar.
+
 ## Uploads diretos do browser
 
 Para ficheiros grandes, deixa o browser fazer `PUT` diretamente para o bucket em
@@ -477,6 +501,7 @@ Sem processador, o terminal do pipeline lança
 | `onMissingScope` | `'root' \| 'error'` | `'error'` para todo o disco com scope; `'root'` só para um disco do `storagePlugin` com o `scope` predefinido numa app sem tenancy | O que uma operação faz sem tenant no contexto: `'error'` lança `StorageTenantRequiredError`, `'root'` usa a chave contra a raiz do disco. Um valor explícito ganha sempre |
 | `maxTemporaryUrlTtl` | `DurationInput` | `'7d'` | Duração máxima que `temporaryUrl` aceita; acima disso lança `TemporaryUrlTtlTooLongError` |
 | `maxTemporaryUploadUrlTtl` | `DurationInput` | `'1h'` (ou `maxTemporaryUrlTtl` se for menor) | Duração máxima que `temporaryUploadUrl` aceita; acima disso lança `TemporaryUrlTtlTooLongError` |
+| `publicUrl` | `string` | — | URL base http(s) absoluto de onde os objetos são servidos em público; o `disk.url(key)` junta-o com a chave com scope. Ver [URLs públicos](#public-urls) |
 
 ### `PutOptions` (por `put`)
 
