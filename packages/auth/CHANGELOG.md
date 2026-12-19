@@ -1,5 +1,11 @@
 # @basaltkit/auth
 
+## 5.15.0
+
+### Minor Changes
+
+- 55b98cf: `auth.setPassword()` for an account that does not exist throws `AuthAccountNotFoundError` (404 `AUTH_ACCOUNT_NOT_FOUND`) instead of `AUTH_TOKEN_INVALID`, which reads as the caller's own credentials being bad and could sign the administrator out.
+
 ## 5.14.0
 
 ### Minor Changes
