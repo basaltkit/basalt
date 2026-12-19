@@ -71,6 +71,7 @@ export {
   RefreshReusedError,
   AuthRequiredError,
   AuthTokenInvalidError,
+  AuthAccountNotFoundError,
   UserUpdateUnsupportedError,
   MfaRequiredError,
   MfaStepUpRequiredError,

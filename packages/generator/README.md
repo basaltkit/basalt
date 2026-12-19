@@ -248,7 +248,13 @@ pnpm basalt prisma:fields --schema=prisma/tenant --out=src/generated/tenant-fiel
 pnpm basalt prisma:fields --check               # CI: exit 1 when missing or stale
 ```
 
-Writes a deterministic, typed module from the schema: `MODEL_FIELDS` (every model's fields with `kind`, `type`, `isList`, `isRequired`, `hasDefault`, `isId`, `isUpdatedAt`, `column`), the `ModelField` interface and a `ModelName` union. It depends on no Prisma version — for the runtime counterpart see `modelFields()` in `@basaltkit/prisma`. The parser behind it, `parsePrismaSchema()`, is exported too.
+Writes a deterministic, typed module from the schema: `MODEL_FIELDS` (every model's fields with `kind`, `type`, `isList`, `isRequired`, `hasDefault`, `isId`, `isUpdatedAt`, `column`), the `ModelField` interface and a `ModelName` union. It depends on no Prisma version — for the runtime counterpart see `modelFields()` in `@basaltkit/prisma`.
+
+An app that imports the generated module cannot run `basalt prisma:fields` in a clean checkout — the app's CLI loads `src/app.ts`, whose import of the missing file fails first. The package's own bin runs the command without the app; use it in `postinstall` and `db:generate`:
+
+```json
+"db:generate": "prisma generate && basalt-generate prisma:fields"
+``` The parser behind it, `parsePrismaSchema()`, is exported too.
 
 ### Generating just one piece: `make:schema`, `make:repository`, …
 

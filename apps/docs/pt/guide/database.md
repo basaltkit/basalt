@@ -467,6 +467,21 @@ import { MODEL_FIELDS } from './generated/model-fields.js'
 const required = MODEL_FIELDS.StockBatch.filter((f) => f.isRequired && !f.hasDefault)
 ```
 
+Quando a app passa a importar esse ficheiro, o `basalt prisma:fields` já não o
+consegue criar num checkout limpo: o CLI da app carrega primeiro o
+`src/app.ts`, e o import falha. Gera-o com o `basalt-generate`, do
+`@basaltkit/generator`, que corre o mesmo comando sem carregar a app — assim uma
+instalação nova e um primeiro deploy funcionam:
+
+```json
+{
+  "scripts": {
+    "db:generate": "prisma generate && basalt-generate prisma:fields",
+    "postinstall": "basalt-generate prisma:fields"
+  }
+}
+```
+
 Cada campo traz `kind`, `type`, `isList`, `isRequired`, `hasDefault`, `isId`,
 `isUpdatedAt` e a sua coluna `@map`. São dados simples, tipados, e funcionam com
 qualquer versão do Prisma, porque vêm do schema.

@@ -2015,6 +2015,7 @@ autenticar os utilizadores.
 | `TokenInvalidError` / `TokenExpiredError` | `AUTH_TOKEN_INVALID` / `AUTH_TOKEN_EXPIRED` | 401 | O **access token** apresentado está malformado/mal assinado, ou passou o TTL |
 | `AuthTokenInvalidError` | `AUTH_TOKEN_INVALID` | 400 | Um token de **link** de verificação ou reposição é desconhecido, já usado ou expirado |
 | `PasswordPolicyError` | `AUTH_PASSWORD_POLICY` | 400 | O `auth.setPassword()` recebeu uma password que a política recusa; os motivos estão em `details.issues` |
+| `AuthAccountNotFoundError` | `AUTH_ACCOUNT_NOT_FOUND` | 404 | O `auth.setPassword()` recebeu uma conta que não existe (não `AUTH_TOKEN_INVALID`, para não terminar a sessão do administrador) |
 | `UnknownSessionProfileError` | `AUTH_UNKNOWN_SESSION_PROFILE` | 400 | Um login pediu um perfil de sessão que o `sessionProfiles` não configura |
 | `RefreshInvalidError` | `AUTH_REFRESH_INVALID` | 401 | Refresh token desconhecido, revogado ou expirado |
 | `RefreshReusedError` | `AUTH_REFRESH_REUSED` | 401 | Um refresh token já **consumido** voltou — indicador de roubo; a família inteira é revogada |

@@ -470,7 +470,12 @@ node node_modules/@basaltkit/deploy/dist/bin.js rollback              # the last
 node node_modules/@basaltkit/deploy/dist/bin.js rollback --to=<sha>   # a release you pick
 ```
 
-A rollback restores **code only**: the database keeps its migrations. A manual
+A rollback restores **code only**: the database keeps its migrations, and the
+`.env` stays as it is now. The old commit is built and started with the
+**current** values. When the release you are leaving also changed a value the
+old code depends on — a port, a renamed variable — put the old value back with
+`env` before rolling back. A changed pm2 `script` needs nothing: the process is
+re-created with the configured script instead of restarting the old command. A manual
 rollback refuses a checkout with local edits, and it **holds** the commit it
 left. A scheduled `run` will not deploy that commit again until the branch
 moves on. To deploy it anyway, deliberately:
