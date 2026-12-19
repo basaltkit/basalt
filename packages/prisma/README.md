@@ -563,6 +563,12 @@ Prisma client extension (`prisma.$extends(...)`) that scopes every query to the 
 
 `describeDbError(error: unknown, options?: { url?: string; role?: string }): { code, cause, fix } | undefined` — maps a database failure to what it means and the one-line fix: `DB_PERMISSION_DENIED` (`42501`, also inside `P2010`; `P1010`), `DB_NOT_EMPTY_BASELINE` (`P3005`), `DB_UNREACHABLE` (`P1001`/`P1002`/`P1000`/`P1003`, `ECONNREFUSED`, …) and `DB_NOT_MIGRATED` (`P2021`, `42P01`). Reads Prisma errors, driver errors, Prisma CLI stderr and plain strings; returns `undefined` for anything else; credentials are redacted. `tenant:migrate` prints its fix under a failing tenant. See the [Database operations](https://basaltkit-docs.pages.dev/guide/database-operations) guide.
 
+### `modelFields(client, model)`
+
+`modelFields(client: unknown, model: string): ModelField[]` — a model's fields as the generated client describes them (`{ name, kind, type, isList?, isRequired?, hasDefault?, isId?, isUpdatedAt? }`); `runtimeModels(client)` returns every model with its table. This is the only place in the framework that reads Prisma's internal `_runtimeDataModel`, so a Prisma change is absorbed here.
+
+Prisma 5–7 provide `name`, `kind` and `type`. **Prisma 7 does not provide `isRequired` or `isList`**: a flag the client does not carry is `undefined`, never guessed. For the full set at any Prisma version, generate them from the schema with `basalt prisma:fields` (`@basaltkit/generator`). A client with no data model (Prisma 8) throws `ModelFieldsUnavailableError` (`PRISMA_DATA_MODEL_UNAVAILABLE`); an unknown model throws `UnknownModelError` (`PRISMA_UNKNOWN_MODEL`, listing the known ones).
+
 ### `dbStatusCommand(config?)`
 
 Builds the read-only `basalt db:status` command (register it via `commandsPlugin()`): runs `prisma migrate status` for the central plane (`central: { configPath?, schemaPath? } | false`) and for every tenant (`tenants: { list, target, configPath?, schemaPath?, concurrency? }`, the same `target` as `tenantMigrateCommand`) — plus every shard of a `ShardRouter` with `shards: { urls, configPath?, schemaPath? }` (`prisma migrate dev` never migrates them) — prints one line per plane with the fix for what is wrong, and exits 1 when anything is pending, failed, drifted, unmanaged or unreachable. `--json` prints `{ ok, planes }`. `run` overrides how the Prisma CLI is invoked. Helpers: `parseMigrateStatus(output, exitCode)`, `prismaStatusArgs(target)`.

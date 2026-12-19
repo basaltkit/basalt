@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { parsePrismaSchema } from '@basaltkit/generator/resource'
 import { join } from 'node:path'
 
 /**
@@ -675,54 +676,22 @@ function normalizeProvider(raw: string | undefined): DetectedStack['database'] {
   }
 }
 
+/**
+ * The models of a schema, through the generator's schema reader — the one
+ * parser `make:crud`, `prisma:fields` and this context share.
+ */
 function parseModels(schema: string): PrismaModel[] {
-  const models: PrismaModel[] = []
-  const modelRegex = /model\s+(\w+)\s*\{([^}]*)\}/gs
-  // Comments go first: a `}` in one (`// { id, ...anything }`) would end the
-  // model there, losing every field and the @@map after it.
-  const source = stripComments(schema)
-  let match: RegExpExecArray | null
-  while ((match = modelRegex.exec(source)) !== null) {
-    const name = match[1]
-    const body = match[2]
-    if (!name || body === undefined) continue
-    const columns: PrismaColumn[] = []
-    for (const line of body.split('\n')) {
-      const [field, rawType] = line.trim().split(/\s+/)
-      if (!field || field.startsWith('@') || field.startsWith('//')) continue
-      const type = (rawType ?? '').replace(/[?[\]]/g, '')
-      const relation = relationOf(line)
-      columns.push({
-        name: field,
-        type,
-        optional: rawType?.endsWith('?') === true,
-        list: rawType?.endsWith('[]') === true,
-        ...(relation ? { relation } : {}),
-      })
-    }
+  return parsePrismaSchema(schema).models.map((model) => {
+    const columns: PrismaColumn[] = model.fields.map((f) => ({
+      name: f.name,
+      type: f.type,
+      optional: !f.isRequired,
+      list: f.isList,
+      ...(f.relation ? { relation: f.relation } : {}),
+    }))
     const fields = columns.map((c) => c.name)
-    const table = /@@map\(\s*"([^"]+)"\s*\)/.exec(body)?.[1]
-    models.push({ name, fields, columns, tenantScoped: fields.includes('tenantId'), ...(table ? { table } : {}) })
-  }
-  return models
-}
-
-/** The `fields` / `references` of a field's `@relation(...)`, when it has both (the owning side). */
-function relationOf(line: string): PrismaRelation | undefined {
-  const attribute = /@relation\(([^)]*)\)/.exec(line)?.[1]
-  if (attribute === undefined) return undefined
-  const list = (key: string): string[] | undefined => {
-    const inner = new RegExp(`\\b${key}\\s*:\\s*\\[([^\\]]*)\\]`).exec(attribute)?.[1]
-    return inner === undefined ? undefined : inner.split(',').map((name) => name.trim()).filter(Boolean)
-  }
-  const fields = list('fields')
-  const references = list('references')
-  return fields && references ? { fields, references } : undefined
-}
-
-/** Drops `//` comments — only at a line start or after whitespace, so `"postgres://…"` survives. */
-function stripComments(schema: string): string {
-  return schema.replace(/(^|\s)\/\/.*$/gm, '$1')
+    return { name: model.name, fields, columns, tenantScoped: fields.includes('tenantId'), ...(model.table ? { table: model.table } : {}) }
+  })
 }
 
 function buildStack(installed: string[], app: AppFileInfo | null, prisma: PrismaInfo | null): DetectedStack {

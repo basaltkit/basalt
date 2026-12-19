@@ -225,6 +225,31 @@ Types are `string`, `text`, `int`, `float`, `boolean` and `datetime`. A trailing
 
 A required field on a table that already has rows needs a `@default(…)` in the model. When a file no longer has the shape the generator wrote, **nothing is written** and the places to edit by hand are listed. A model in a tenant schema or a multi-file schema gets its line printed for you to add. For SQLite resources, the manual steps are listed.
 
+### A model you already have: `make:crud`
+
+```bash
+pnpm basalt make:crud StockBatch --tenant=column
+pnpm basalt make:crud Invoice --schema=prisma/tenant --tenant=schema
+```
+
+The `make:resource` vertical — schema, repository, service, plugin, routes, test, wired into `src/app.ts` — for a Prisma model that is already in the schema, with the model's own fields instead of `name`. Same templates, same security defaults, plain editable files; nothing at runtime, and the schema is never written.
+
+- Scalars map as `make:field` maps them (`String`, `Int`, `Float`, `Boolean`, `DateTime`), enums become `z.enum([...])`. `?` → nullable; `@default`/`@updatedAt` → optional on create.
+- `deletedAt DateTime?` turns on soft delete and the restore route.
+- The model must have `id String @id`, `createdAt DateTime` and `updatedAt DateTime`; `--tenant=column` needs a `tenantId` column. Anything else is refused with the fix.
+- Relations, lists, `Json`, `Decimal`, `BigInt`, `Bytes` and `Unsupported(…)` are left out and listed — with a warning when one is required with no default, and a note on foreign keys the generated test fills with sample values.
+- `--schema=<file|folder>` reads another schema (a folder is a multi-file schema). `--sqlite` does not apply.
+
+### Field metadata: `prisma:fields`
+
+```bash
+pnpm basalt prisma:fields                       # → src/generated/model-fields.ts
+pnpm basalt prisma:fields --schema=prisma/tenant --out=src/generated/tenant-fields.ts
+pnpm basalt prisma:fields --check               # CI: exit 1 when missing or stale
+```
+
+Writes a deterministic, typed module from the schema: `MODEL_FIELDS` (every model's fields with `kind`, `type`, `isList`, `isRequired`, `hasDefault`, `isId`, `isUpdatedAt`, `column`), the `ModelField` interface and a `ModelName` union. It depends on no Prisma version — for the runtime counterpart see `modelFields()` in `@basaltkit/prisma`. The parser behind it, `parsePrismaSchema()`, is exported too.
+
 ### Generating just one piece: `make:schema`, `make:repository`, …
 
 Each artifact type has its own command:
