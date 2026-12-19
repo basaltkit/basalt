@@ -1,5 +1,12 @@
 # @basaltkit/tenancy
 
+## 4.6.0
+
+### Minor Changes
+
+- d19ac17: Tenant record dates (SmartLand BK-016): `tenancy.create()` stamps `createdAt` (a value passed in is kept, for imports) and every write tenancy makes stamps `updatedAt`, as ISO 8601 strings. New `tenancy.update(id, patch)` merges a patch into the stored record, keeps `id` and `createdAt`, refuses an unknown status, and emits `tenancy:updated`; a source without `save` throws `TenantUpdateUnsupportedError`.
+- 387a286: **A tenant id in another case resolves (BK-006).** Tenant ids are lowercase by grammar, so `X-Tenant-ID: ACME` or `/t/Acme/` named no tenant at all. An id that the grammar refuses only because of its case is now folded before the lookup, as an oddly-cased Host already was: those requests resolve tenant `acme`. Folding only happens when the raw id is refused, so a custom `validateTenantId` that admits mixed-case legacy ids keeps them exact, and an id outside the grammar is still never sent to the source.
+
 ## 4.5.0
 
 ### Minor Changes

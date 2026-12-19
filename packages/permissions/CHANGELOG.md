@@ -1,5 +1,16 @@
 # @basaltkit/permissions
 
+## 5.4.0
+
+### Minor Changes
+
+- c70a5f9: **A final `**` covers any depth (BK-008).** `'platform:*'` only covers one more segment, so apps granted `'platform:*:*'` to reach `'platform:a:b'`. `'platform:**'` now covers one or more segments under `platform` (`platform:tenants`, `platform:tenants:suspend`), but not `platform` itself. It works in `permissionMatches` (including the browser entry `@basaltkit/permissions/match`), in grants and roles, and in delegations, which intersect it exactly. `**` is valid only as the last segment after at least one other; `'**'`, `'**:read'` and `'a:**:b'` are refused as malformed.
+
+### Patch Changes
+
+- Updated dependencies [d19ac17]
+  - @basaltkit/http@3.6.0
+
 ## 5.3.0
 
 ### Minor Changes

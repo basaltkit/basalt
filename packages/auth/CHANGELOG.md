@@ -1,5 +1,26 @@
 # @basaltkit/auth
 
+## 5.14.0
+
+### Minor Changes
+
+- c70a5f9: **Password hashes are upgraded at login (BK-001).** `PasswordHasher` gains an optional `needsRehash(hash)`, and `ScryptPasswordHasher` implements it: it is `true` for a hash made with other parameters or by another scheme. When a login's password checks out and the hash is outdated, `Auth` stores a fresh hash (`users.update`) and emits `auth:password_rehashed`; a failing write never fails the login. The new `legacyVerifiers` option verifies hashes from a previous stack: `bcryptVerifier(bcrypt.compare)` takes the app's own bcrypt library (Basalt ships none). Such a login moves the account to the main hasher. `auth.needsRehash(hash)` exposes the check.
+  
+  **Choose which auth routes to serve, and where (BK-007).** `authRoutes({ only })` keeps some groups — `'register' | 'login' | 'session' | 'verify' | 'password'` — so an app no longer filters the list by URL. `authRoutes({ basePath: '/api/auth' })` and `mfaRoutes({ basePath })` serve the routes under another path than `/auth`.
+  
+  **An administrator can set a password (BK-009).** `auth.setPassword(userId, password, { revokeSessions?, policy? })` checks the password against the policy (default `min(8)`, or the `policy` you pass), throws `PasswordPolicyError` (`400 AUTH_PASSWORD_POLICY`) when the policy refuses it, revokes the account's sessions and tokens unless `revokeSessions: false`, and emits `auth:password_set`. `passwordSchema(policy)` is exported.
+- 387a286: **The login lockout is per tenant (BK-004).** The per-account throttle used the canonical email as its only key. With a schema or database per tenant the same address is a different account in each tenant, so failed logins in one tenant locked the same address out of every other tenant (a cross-tenant DoS). When the request has a tenant (`ctx().tenant?.id`), the key is now the tenant plus the email, for password logins and for MFA codes. The central plane keeps the bare email; the per-IP budget stays global.
+  
+  **A disabled account's held credentials answer 401.** `canSignIn` refusing a bearer token, a session or a refresh token now answers `401 AUTH_ACCOUNT_DISABLED` instead of 403, so clients treat it as a session that ended and go back to login rather than showing "forbidden". Login, social login and `createSession()` still answer 403. `AccountDisabledError` takes the status (`new AccountDisabledError(401)`), and `auth.assertCanSignIn(user, { status: 401 })` checks a held credential from your own code.
+  
+  **Breaking in a minor, by decision:** a client that matched `403 AUTH_ACCOUNT_DISABLED` on authenticated requests should match the code, not the status. An app that remapped that 403 to 401 can drop the mapping.
+- d19ac17: Session profiles (SmartLand BK-002): `sessionProfiles: { mobile: { accessTtl, refreshTtl } }` names token lifetimes that a password login picks, with `auth.login(email, password, { profile })` or `authRoutes({ sessionProfile: (request) => name })`. The profile is recorded in the refresh-token family, so rotations keep the login's lifetimes, and no store schema changes. An unknown profile is refused with `UnknownSessionProfileError` (400) before the password is checked; a bad profile name or duration fails at boot.
+
+### Patch Changes
+
+- Updated dependencies [d19ac17]
+  - @basaltkit/http@3.6.0
+
 ## 5.13.0
 
 ### Minor Changes
