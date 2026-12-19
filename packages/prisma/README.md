@@ -618,6 +618,7 @@ Returns `Promise<TenantMigrationResult[]>` — one result per tenant, in the sam
 | `concurrency` | `number` | No | `5` | Max tenants migrated in parallel. |
 | `onResult` | `(result: TenantMigrationResult) => void` | No | — | Called as each tenant finishes. |
 | `verifyTables` | `boolean` | No | `true` | After migrating, check the tenant's schema actually has tables and report `ok: false` if not. Schema mode only, and only when `provision` can also read (a `PrismaClient` can). |
+| `schemaLock` | `boolean \| { timeoutMs?: number }` | No | on when `provision` can open a transaction | Schema mode: each tenant migrates while holding `pg_advisory_xact_lock` on its own schema, and Prisma's database-wide advisory lock is turned off for that run (`PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK`). The same schema is still never migrated twice at once; different tenants no longer queue behind one lock and fail with `P1002`. `timeoutMs` bounds one tenant's migration (default 10 minutes); `false` keeps Prisma's lock. `withSchemaMigrationLock(client, schema, fn)` takes the same lock for your own code. |
 
 `MigrateTarget` is one of two shapes:
 
@@ -626,7 +627,7 @@ Returns `Promise<TenantMigrationResult[]>` — one result per tenant, in the sam
 
 `TenantMigrationResult`: `{ tenantId: string; url: string; schema?: string; ok: boolean; error?: string }`.
 
-`MigrateFn`: `(info: { tenantId: string; url: string; schema?: string }) => Promise<void>`.
+`MigrateFn`: `(info: { tenantId: string; url: string; schema?: string; schemaLocked?: boolean }) => Promise<void>` — `schemaLocked` is `true` when `migrateTenants` holds the schema's lock for the call (`prismaMigrator` then skips Prisma's database-wide lock).
 
 ### `prismaMigrator(options?: PrismaMigratorOptions)`
 

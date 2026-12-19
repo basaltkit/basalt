@@ -689,6 +689,24 @@ query per tenant, and like every other failure it is reported per tenant without
 aborting the rest of the run. Pass `verifyTables: false` if a tenant legitimately
 starts empty.
 
+### Tenants migrate in parallel: one lock per schema {#schema-lock}
+
+`prisma migrate deploy` takes ONE advisory lock for the whole database and gives
+up after about 10 seconds (`P1002`). In schema mode every tenant has its own
+`_prisma_migrations`, so that lock protects nothing between tenants: it only
+makes them queue, and tenants provisioned or migrated at the same time (the
+default concurrency of 5, two replicas booting, a `create()` during a
+`tenant:migrate`) time out.
+
+So when `provision` is a `PrismaClient`, `migrateTenants` locks each tenant's
+**schema** instead: the migration runs while a transaction on `provision` holds
+`pg_advisory_xact_lock` for that schema, and Prisma's database-wide lock is
+turned off for the run (`PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK=1`). Two runs on the
+same schema still wait for each other; different schemas go in parallel. The
+lock goes with the transaction, even if the process dies. Nothing to configure;
+`schemaLock: { timeoutMs }` bounds one tenant's migration (default 10 minutes),
+and `schemaLock: false` brings back Prisma's lock.
+
 ::: tip This is why the check counts tables, not migrations
 `prisma db push` creates the tables straight from `schema.prisma`, with no
 migration history at all. Asking "were migrations applied?" would report a false

@@ -247,11 +247,20 @@ export const canonicalEmail = (email: string): string => email.trim().toLowerCas
  * it (deactivated, suspended). Raised only after the password (or the session,
  * token, provider) checked out, so it reveals the account state to its owner
  * and to nobody else.
+ *
+ * The status says what the client should do. At the door (login, social
+ * login, `createSession`) it is `403`: the credentials were right, signing in
+ * is refused. On a credential the client already holds (a bearer token, a
+ * session, a refresh token) it is `401`: that credential no longer works, and
+ * clients treat a 401 as "the session ended, back to login" — a 403 there
+ * would leave the user stuck on a "forbidden" page. The code is
+ * `AUTH_ACCOUNT_DISABLED` either way, so the login page can say why.
  */
 export class AccountDisabledError extends BasaltError {
-  readonly status = 403
-  constructor() {
+  readonly status: 401 | 403
+  constructor(status: 401 | 403 = 403) {
     super('AUTH_ACCOUNT_DISABLED', 'This account is disabled.')
+    this.status = status
   }
 }
 
@@ -296,6 +305,18 @@ export type RegisterPolicy = (input: { email: string; tenantId?: string }) => bo
 const currentTenantId = (): string | undefined => {
   const id = (tryCtx() as { tenant?: { id?: unknown } } | undefined)?.tenant?.id
   return typeof id === 'string' && id !== '' ? id : undefined
+}
+
+/**
+ * The per-account throttle key. Scoped by the request's tenant: with one
+ * schema (or database) per tenant the same address is a DIFFERENT account in
+ * each tenant, so failures against `bob@x` in tenant A must never lock
+ * `bob@x` out of tenant B — a cross-tenant lockout (DoS). The central plane
+ * (no tenant) keeps the bare address.
+ */
+const accountThrottleKey = (email: string): string => {
+  const tenantId = currentTenantId()
+  return tenantId === undefined ? email : `tenant:${tenantId}:${email}`
 }
 
 /** An MFA action needed an enrollment that doesn't exist. */
@@ -505,7 +526,12 @@ export interface AuthOptions {
    * hashing happens before it opens. Default: no transaction (BK-U23).
    */
   transaction?: AuthTransactionRunner
-  /** Brute-force lockout (per email). Enabled by default; pass `false` to disable. */
+  /**
+   * Brute-force lockout per account: the canonical email, scoped by the
+   * request's tenant (`ctx().tenant?.id`) when there is one, so failures in one
+   * tenant never lock the same address out of another. Enabled by default;
+   * pass `false` to disable.
+   */
   loginThrottle?: LoginThrottle | false
   /**
    * Per-IP login throttle — blunts password spraying (1 attempt across many
@@ -552,7 +578,9 @@ export interface AuthOptions {
    * deactivated or suspended account. Consulted on login (after the password),
    * social login, refresh, `createSession`, every session lookup and every
    * request carrying a bearer token, so a disabled account is refused
-   * everywhere with `403 AUTH_ACCOUNT_DISABLED`, not just at the door.
+   * everywhere with `AUTH_ACCOUNT_DISABLED`, not just at the door: `403` at
+   * login, `401` on a token, session or refresh the client already holds (so
+   * clients sign the user out instead of showing "forbidden").
    * Default: every account may sign in.
    */
   canSignIn?: (user: PublicUser) => boolean | Promise<boolean>
@@ -923,7 +951,7 @@ export class Auth {
   ): Promise<void> {
     if (options.mfa === 'skip' || options.mfa === 'provider' || !(await this.isMfaEnabled(user.id))) return
     if (!options.mfaCode) throw new MfaRequiredError(await this.issueMfaChallenge(user.id, pending))
-    const key = user.email
+    const key = accountThrottleKey(user.email)
     await this.throttle?.reserve(key)
     if (!(await this.verifyMfaCode(user.id, options.mfaCode))) {
       await this.hooks?.emit('auth:mfa_failed', { userId: user.id })
@@ -1020,14 +1048,15 @@ export class Auth {
     }
     const user = await this.users.findById(claims.sub)
     if (!user) throw new AuthTokenInvalidError()
-    await this.throttle?.reserve(user.email)
+    const throttleKey = accountThrottleKey(user.email)
+    await this.throttle?.reserve(throttleKey)
     if (!(await this.verifyMfaCode(user.id, code))) {
       await this.hooks?.emit('auth:mfa_failed', { userId: user.id })
       throw new MfaInvalidCodeError()
     }
     const record = await this.consumeToken(state.jti, 'mfa_challenge')
     if (record.userId !== user.id) throw new AuthTokenInvalidError()
-    await this.throttle?.reset(user.email)
+    await this.throttle?.reset(throttleKey)
     if (state.identity) await this.linkIdentity(state.identity, user, state.email)
     return this.finishSocialLogin(user, false, ['fed', 'mfa'], state.via)
   }
@@ -1161,12 +1190,13 @@ export class Auth {
     context: { ip?: string } = {},
   ): Promise<{ user: PublicUser; tokens: TokenPair; amr: string[] }> {
     const key = canonicalEmail(email)
+    const throttleKey = accountThrottleKey(key)
     const ipKey = context.ip ? `ip:${context.ip}` : undefined
     // Reserve the attempt BEFORE the (async) verification: the counter moves
     // synchronously, so a parallel burst cannot run more password or MFA
     // guesses than the budget allows. Success gives the reservation back.
     try {
-      await this.throttle?.reserve(key)
+      await this.throttle?.reserve(throttleKey)
     } catch (error) {
       await this.hooks?.emit('auth:locked_out', { email: key })
       throw error
@@ -1175,7 +1205,7 @@ export class Auth {
       try {
         await this.ipThrottle.reserve(ipKey)
       } catch (error) {
-        await this.throttle?.release(key)
+        await this.throttle?.release(throttleKey)
         await this.hooks?.emit('auth:locked_out', { email: key, ip: context.ip as string })
         throw error
       }
@@ -1209,7 +1239,7 @@ export class Auth {
 
     // Before the throttle is reset: a throwing tokenClaims fails the login closed.
     const claims = await this.customClaims(user, 'login', amr)
-    await this.throttle?.reset(key)
+    await this.throttle?.reset(throttleKey)
     if (ipKey) await this.ipThrottle?.release(ipKey)
     const tokens = await this.atomic(async () => {
       const issued = await this.issueTokens(user.id, undefined, amr, claims)
@@ -1239,7 +1269,7 @@ export class Auth {
     if (!(await this.canSignIn(user))) {
       // A disabled account's refresh token is dead for good, not just for now.
       await this.refreshTokens.revokeFamily(record.familyId)
-      throw new AccountDisabledError()
+      throw new AccountDisabledError(401)
     }
     const amr = amrOfFamily(record.familyId)
     // Re-derived before the token is consumed: a throwing tokenClaims leaves
@@ -1409,7 +1439,8 @@ export class Auth {
     if (session && !(await this.sessionStillActive(rawId, session))) return null
     const user = session ? await this.users.findById(session.userId) : null
     if (!user) return null
-    await this.assertCanSignIn(user)
+    // A held credential that stopped working: 401, so the client signs out.
+    await this.assertCanSignIn(user, { status: 401 })
     return amr ? { user, amr } : { user }
   }
 
@@ -1430,9 +1461,13 @@ export class Auth {
     throw new SignInMethodNotAllowedError(attempt.method)
   }
 
-  /** Throws {@link AccountDisabledError} when `canSignIn` refuses `user`. */
-  async assertCanSignIn(user: AuthUser | PublicUser): Promise<void> {
-    if (!(await this.canSignIn(user))) throw new AccountDisabledError()
+  /**
+   * Throws {@link AccountDisabledError} when `canSignIn` refuses `user` —
+   * `403` by default (signing in is refused); pass `{ status: 401 }` when
+   * checking a credential the client already holds, so it signs out.
+   */
+  async assertCanSignIn(user: AuthUser | PublicUser, options: { status?: 401 | 403 } = {}): Promise<void> {
+    if (!(await this.canSignIn(user))) throw new AccountDisabledError(options.status ?? 403)
   }
 
   /**

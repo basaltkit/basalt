@@ -109,6 +109,8 @@ export {
   prismaMigrateArgs,
   prismaMigrateEnv,
   prismaMigrator,
+  withSchemaMigrationLock,
+  SCHEMA_MIGRATION_LOCK,
   type MigrateTarget,
   type MigrateFn,
   type MigrateTenantsOptions,

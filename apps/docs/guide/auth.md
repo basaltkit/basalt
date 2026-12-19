@@ -573,8 +573,11 @@ authPlugin({
 
 It is asked on every way in: password login, social login and SSO, refresh,
 `createSession()`, and on every request that carries a bearer token or a
-session. A refused account gets `403 AUTH_ACCOUNT_DISABLED`
-(`AccountDisabledError`); a refused refresh also revokes the token family, so
+session. A refused account gets `AUTH_ACCOUNT_DISABLED`
+(`AccountDisabledError`): `403` at login, social login and `createSession()`,
+where signing in is refused; `401` on a bearer token, session or refresh token
+the client already holds, so the client treats it as a session that ended and
+goes back to login instead of showing "forbidden". A refused refresh also revokes the token family, so
 the old refresh token cannot be replayed later. The policy reads the
 `PublicUser` your store returns: keep the field it checks in the store, so a
 change is seen on the next request. `auth.canSignIn(user)` and
@@ -1744,6 +1747,12 @@ requests cannot run more guesses than the budget. The throttle keeps SHA-256
 digests of the identifiers, never the raw email, and at most `maxEntries`
 (100 000) of them.
 
+**Per tenant.** When the request has a tenant (`ctx().tenant`), the account key
+is the tenant plus the email. With a schema or database per tenant the same
+address is a different account in each tenant, so failures against
+`bob@x.test` in one tenant never lock `bob@x.test` out of another. The central
+plane, with no tenant, keeps the bare email. The per-IP budget stays global.
+
 **`AUTH_MFA_REQUIRED` is counted too.** On an MFA account that answer only comes
 back for the *right* password, so it is a password oracle — the same one every
 two-step MFA login has. It therefore spends the per-account and per-IP budgets
@@ -1807,7 +1816,7 @@ the plugin supplies:
 | `sessionCookie` | `SessionCookieOptions` | default `basalt_session`, `HttpOnly`, `SameSite=Lax`, `Path=/` | Browser session cookie attributes; `Secure` defaults on unless `NODE_ENV` is explicitly `development`/`test`. A `__Host-`/`__Secure-` name implies `Secure` (and `Path=/` for `__Host-`); a contradicting `secure: false` or `__Host-` path refuses the boot (`AUTH_SESSION_COOKIE_INVALID`) |
 | `verificationTtl` | `DurationInput` | `'24h'` | Email-verification link lifetime |
 | `resetTtl` | `DurationInput` | `'1h'` | Password-reset link lifetime; keep it short |
-| `loginThrottle` | `LoginThrottle \| false` | `new LoginThrottle()` (5 per 15m, per email) | Brute-force lockout per email. `false` disables it — tests only |
+| `loginThrottle` | `LoginThrottle \| false` | `new LoginThrottle()` (5 per 15m, per email, per tenant) | Brute-force lockout per account (the email, scoped by the request's tenant). `false` disables it — tests only |
 | `emailRequestThrottle` | `LoginThrottle \| false` | 3 per 15m, per account and purpose | Caps reset/verification emails; over budget a request is silently dropped and the live link stays valid |
 | `throttleStore` | `ThrottleStore` | in-memory, per process | Where the **default** throttles keep their counters — `RedisThrottleStore` for one budget across replicas. See [Across replicas](#across-replicas-a-shared-throttlestore) |
 | `requireMfa` (plugin) | `boolean \| (user, context) => boolean \| Promise<boolean>` | — (off) | Require a sign-in with MFA on every authenticated route except `meta.mfa: false` ones — see [Requiring MFA by policy](#requiring-mfa-by-policy) |
