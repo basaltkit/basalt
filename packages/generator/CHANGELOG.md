@@ -1,5 +1,11 @@
 # @basaltkit/generator
 
+## 1.12.0
+
+### Minor Changes
+
+- 55b98cf: `basalt-generate prisma:fields` (BK-023): the package's own bin runs `prisma:fields` without loading the app, so an app that imports the generated module can create it in a clean checkout (`postinstall`, `db:generate`, a first deploy).
+
 ## 1.11.0
 
 ### Minor Changes

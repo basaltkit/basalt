@@ -1,5 +1,12 @@
 # @basaltkit/deploy-ui
 
+## 0.7.6
+
+### Patch Changes
+
+- Updated dependencies [55b98cf]
+  - @basaltkit/deploy@0.17.0
+
 ## 0.7.5
 
 ### Patch Changes
