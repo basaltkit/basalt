@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { processName, type Pm2Runtime } from './config.js'
+import { extraProcesses, processName, type Pm2Runtime } from './config.js'
 import { DeployError, type DeployContext, type Finding } from './context.js'
 import { envFile, privilegedFile } from './env-step.js'
 import { freePort, listeners } from './ports.js'
@@ -66,7 +66,8 @@ export async function resolvePort(ctx: DeployContext, values: Map<string, string
   if (typeof runtime.port === 'number') return runtime.port
   const current = Number(values.get('PORT'))
   if (Number.isInteger(current) && current > 0) return current
-  return freePort(ctx.host, PORT_FROM, runtime.avoid)
+  // `auto` never lands on a port of one of the extra processes (BK-019).
+  return freePort(ctx.host, PORT_FROM, [...runtime.avoid, ...extraProcesses(ctx.config).map((p) => p.port)])
 }
 
 /** `--env-file`, dotenv or `process.loadEnvFile` in the script: the app loads its environment itself. */
@@ -119,8 +120,41 @@ export async function pm2Preflight(ctx: DeployContext, port: number): Promise<Fi
   }
   // C1 — the port must be free or ours. "Ours" includes the process above
   // even from its old directory: it is about to be replaced.
+  const sockets = await listeners(ctx.host)
+  const taken = await foreignListener(ctx, sockets, port, ours)
+  if (taken) {
+    findings.push({
+      id: 'C1',
+      level: 'error',
+      message: `port ${port} (PORT in .env) is already taken by a process that is not ${name} (on ${taken})`,
+      fix: 'pick another: put "port": <n> in /etc/basalt/<app>.json, or remove PORT from .env to pick a free one',
+    })
+  }
+  // The same for every extra process (BK-019), each on its own fixed port.
+  for (const extra of extraProcesses(ctx.config)) {
+    const own = processes.find((p) => p.name === extra.processName)
+    const elsewhere = await foreignListener(ctx, sockets, extra.port, own)
+    if (elsewhere) {
+      findings.push({
+        id: 'C1',
+        level: 'error',
+        message: `port ${extra.port} (runtime.processes "${extra.name}") is already taken by a process that is not ${extra.processName} (on ${elsewhere})`,
+        fix: `pick another port for "${extra.name}" in deploy.config.ts`,
+      })
+    }
+  }
+  return findings
+}
+
+/**
+ * The address of a listener on `port` that is not this app's (C1), if any.
+ * `ours` is the pm2 process meant to hold the port: from this checkout, or
+ * from an old one about to be replaced.
+ */
+async function foreignListener(ctx: DeployContext, sockets: Awaited<ReturnType<typeof listeners>>, port: number, ours: Pm2Process | undefined): Promise<string | undefined> {
+  const user = appUser(ctx)
   const ourDirs = new Set([ctx.dir, ...(ours ? [ours.cwd] : [])])
-  for (const listener of (await listeners(ctx.host)).filter((l) => l.port === port)) {
+  for (const listener of sockets.filter((l) => l.port === port)) {
     // `ss -p` names only the deploy user's own processes: the app user's listener shows no
     // pid, and is ours when the app user's pm2 runs the process from this checkout.
     let foreign = listener.pids.length === 0 && !(user !== undefined && ours !== undefined && ourDirs.has(ours.cwd) && ours.status === 'online')
@@ -128,17 +162,9 @@ export async function pm2Preflight(ctx: DeployContext, port: number): Promise<Fi
       const cwd = await processCwd(ctx, pid)
       if (cwd === undefined || !ourDirs.has(cwd)) foreign = true
     }
-    if (foreign) {
-      findings.push({
-        id: 'C1',
-        level: 'error',
-        message: `port ${port} (PORT in .env) is already taken by a process that is not ${name} (on ${listener.address})`,
-        fix: 'pick another: put "port": <n> in /etc/basalt/<app>.json, or remove PORT from .env to pick a free one',
-      })
-      break
-    }
+    if (foreign) return listener.address
   }
-  return findings
+  return undefined
 }
 
 /** A process's working directory; the app user's are read as that user (`/proc/<pid>/cwd` is the owner's only). */
@@ -267,14 +293,26 @@ export function processEnv(ctx: DeployContext, env: Map<string, string>, listen?
   return out
 }
 
-/** Starts, restarts or re-creates the process; says which. */
+/**
+ * Starts, restarts or re-creates the process, then every extra process of
+ * `runtime.processes` (BK-019) — a release and a rollback both come through
+ * here, so they never leave one of them on the other commit's code. Says which.
+ */
 export async function pm2Release(ctx: DeployContext, env: Map<string, string>): Promise<string> {
-  const { host } = ctx
-  const name = processName(ctx.config)
+  const lines = [await releaseOne(ctx, processName(ctx.config), pm2Of(ctx).script, env)]
+  for (const extra of extraProcesses(ctx.config)) {
+    // Its own PORT; the `.env` preload never overrides PORT (see processEnv).
+    lines.push(await releaseOne(ctx, extra.processName, extra.script, new Map(env).set('PORT', String(extra.port))))
+  }
+  await must(ctx, ['save'], { cwd: ctx.dir, env: processEnv(ctx, env), inheritEnv: false })
+  return lines.join('; ')
+}
+
+async function releaseOne(ctx: DeployContext, name: string, script: string, env: Map<string, string>): Promise<string> {
   const options = { cwd: ctx.dir, env: processEnv(ctx, env), inheritEnv: false }
   const ours = (await pm2List(ctx))?.find((p) => p.name === name)
   if (ours && ours.cwd !== ctx.dir) {
-    host.out.info(`pm2 delete ${name} (it ran from ${ours.cwd})`)
+    ctx.host.out.info(`pm2 delete ${name} (it ran from ${ours.cwd})`)
     await must(ctx, ['delete', name], options)
   }
   let done: string
@@ -282,11 +320,10 @@ export async function pm2Release(ctx: DeployContext, env: Map<string, string>): 
     await must(ctx, ['restart', name, '--update-env'], options)
     done = `${name} restarted`
   } else {
-    await must(ctx, ['start', ctx.pm, '--name', name, '--cwd', ctx.dir, '--', 'run', pm2Of(ctx).script], options)
+    await must(ctx, ['start', ctx.pm, '--name', name, '--cwd', ctx.dir, '--', 'run', script], options)
     done = ours ? `${name} re-created in ${ctx.dir}` : `${name} started`
   }
-  await must(ctx, ['save'], options)
-  return `${done} (${ctx.pm} run ${pm2Of(ctx).script}, port ${env.get('PORT') ?? '?'})`
+  return `${done} (${ctx.pm} run ${script}, port ${env.get('PORT') ?? '?'})`
 }
 
 async function must(ctx: DeployContext, args: string[], options: { cwd: string; env: Record<string, string>; inheritEnv: boolean }) {

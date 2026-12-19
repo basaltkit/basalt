@@ -99,7 +99,12 @@ export default defineDeploy<typeof env>({
 })
 ```
 
-Without the type argument every key is a plain string, as before.
+Without the type argument every key is a plain string, as before; `dockerInfra()`
+and `external()` need no type argument either. An env read under a `defineEnv`
+prefix names its keys with it in the `.env`: type the config with
+`PrefixedEnv<typeof env, 'SHOP', false> & { NODE_ENV: string }` (the third
+argument is the prefix's `fallback`; `true`, the default, also accepts the bare
+names).
 `basalt-deploy check` runs the same checks without a server — the config's
 own validation, then your `tsc` on `deploy.config.ts` with your tsconfig — so
 CI catches them too.
@@ -406,6 +411,21 @@ machine mode — status, plan, the `.env` questions, a detached run with its liv
 log, cancel, rollback, history. Never add it to the app's `package.json`: this
 package installs the app's devDependencies on the server. Design and security
 model: [RFC 0009](https://github.com/basaltkit/basalt/blob/main/docs/rfcs/0009-deploy-local-ui.md).
+
+### More than one process (`pm2({ processes })`)
+
+A second Node server of the same checkout, such as a Next frontend beside the
+API, goes in `processes`:
+
+```ts
+runtime: pm2({ processes: [{ name: 'web', script: 'start:web', port: 3100, health: '/' }] }),
+```
+
+Each entry runs as `<app>-<name>`, with the `.env` and its own `port` as `PORT`.
+Releases and rollbacks restart every process, the health step asks each one for
+its `health` path (`false` skips it), C1 checks every port, and an
+`apache({ managed: false })` vhost may proxy to any of them. Not with
+`zeroDowntime` yet.
 
 ## Docker Compose apps
 

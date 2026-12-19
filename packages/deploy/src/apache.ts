@@ -1,5 +1,5 @@
 import { dirname, join } from 'node:path'
-import { APACHE_SECURITY_HEADERS, vhostName, type ApacheProxy } from './config.js'
+import { APACHE_SECURITY_HEADERS, extraProcesses, vhostName, type ApacheProxy } from './config.js'
 import { DeployError, INSTALL_COMMAND, type DeployContext, type Finding } from './context.js'
 import { lineDiff } from './diff.js'
 import { APT } from './system.js'
@@ -128,6 +128,9 @@ async function unmanagedPreflight(ctx: DeployContext, port: number): Promise<Fin
   const proxy = apacheOf(ctx)
   const root = proxy.root ?? '/etc/apache2'
   const findings: Finding[] = []
+  // A vhost may proxy to any process of the app (BK-021): the main one and
+  // every `runtime.processes` entry, e.g. /api to the API, the rest to Next.
+  const ours = new Map<number, string>([[port, 'the app'], ...extraProcesses(ctx.config).map((p) => [p.port, `"${p.name}"`] as [number, string])])
   for (const file of proxy.vhosts ?? []) {
     const available = join(root, 'sites-available', file)
     const enabled = join(root, 'sites-enabled', file)
@@ -154,8 +157,9 @@ async function unmanagedPreflight(ctx: DeployContext, port: number): Promise<Fin
     const served = await ctx.host.readFile(enabled)
     findings.push(...socketFindings(ctx, served ?? '', file, `edit the ProxyPass lines of sites-available/${file} (basalt-deploy vhost prints them), then sudo apachectl configtest && sudo systemctl reload apache2`))
     for (const proxied of proxiedPorts(served ?? '')) {
-      if (proxied !== port) {
-        findings.push({ id: 'C1', level: 'error', message: `${file} proxies to 127.0.0.1:${proxied}, but the app is reached on ${port}`, fix: `edit the ProxyPass lines of sites-available/${file}, then sudo apachectl configtest && sudo systemctl reload apache2` })
+      if (!ours.has(proxied)) {
+        const reached = [...ours].map(([p, who]) => (ours.size === 1 ? String(p) : `${p} (${who})`)).join(', ')
+        findings.push({ id: 'C1', level: 'error', message: `${file} proxies to 127.0.0.1:${proxied}, but the app is reached on ${reached}`, fix: `edit the ProxyPass lines of sites-available/${file}, then sudo apachectl configtest && sudo systemctl reload apache2` })
       }
     }
   }

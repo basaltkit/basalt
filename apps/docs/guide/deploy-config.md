@@ -68,7 +68,28 @@ export default defineDeploy<typeof env>({
 })
 ```
 
-Without the type argument every key is a plain string.
+Without the type argument every key is a plain string, and `dockerInfra()` and
+`external()` need no type argument either.
+
+When `defineEnv` reads its keys under a prefix (`defineEnv(shape, { prefix: 'SHOP' })`),
+the `.env` holds `SHOP_PORT`, not `PORT`. `PrefixedEnv` gives the deploy config
+those names:
+
+```ts
+import { defineDeploy, type PrefixedEnv } from '@basaltkit/deploy'
+import type { env } from './src/env.js'
+
+// fallback: false in defineEnv → false here; NODE_ENV is read without the prefix
+type ServerEnv = PrefixedEnv<typeof env, 'SHOP', false> & { NODE_ENV: string }
+
+export default defineDeploy<ServerEnv>({
+  env: { fixed: { NODE_ENV: 'production', SHOP_HOST: '127.0.0.1' } },
+  // …
+})
+```
+
+The third argument mirrors `prefix: { fallback }`. With `true`, the default, the
+bare names are valid keys too.
 
 ## Top-level options {#top-level}
 
@@ -374,6 +395,7 @@ How the app runs. Required: `pm2()` or `compose()`.
 | `loadEnv` | `true` | Gives the app its `env.file`; see below |
 | `zeroDowntime` | `false` | Releases with no gap, over a unix socket in two colours; see [Zero-downtime releases](/guide/deploy#zero-downtime) (0.13.0) |
 | `drainSeconds` | `10` | With `zeroDowntime`: how long the previous release keeps serving what it had after the switch, 0–300 |
+| `processes` | `[]` | More processes of the same checkout, each on its own port; see [More than one process](#pm2-processes) |
 
 Behind Apache, the vhost names the port, and you write it before the first
 deploy. So `basalt-deploy init --domain=<host> --server`, run on the server, pins one: the port the
@@ -387,6 +409,36 @@ dump. [How the app gets its `.env`](/guide/deploy#env-file) has the details.
 
 `loadEnv: false` is for an app that loads its environment itself. The preflight
 warns when the start script shows no loader.
+
+#### More than one process {#pm2-processes}
+
+An app with a second Node server, such as a Next frontend beside the API,
+declares it in `processes`:
+
+```ts
+runtime: pm2({
+  script: 'start',                // the API: <app>-api, on the app's port
+  processes: [{ name: 'web', script: 'start:web', port: 3100, health: '/' }],
+}),
+```
+
+Each entry runs as `<app>-<name>` from the same checkout, with the same `.env`,
+and gets its own `port` as `PORT`. Every release and every rollback restarts all
+the processes together, so none of them is left on the other commit's code. The
+health step then asks each one for its `health` path on `127.0.0.1:<port>`
+(default `/`; `false` skips it), and a process that does not answer fails the
+release like the main one. The C1 preflight checks every port, and the vhosts of
+`apache({ managed: false })` may proxy to any of them.
+
+| Field | Default | What it does |
+|---|---|---|
+| `name` | — | pm2 runs it as `<app>-<name>`; lowercase letters, digits and `-` |
+| `script` | — | The package.json script the process runs |
+| `port` | — | Its fixed port, given to it as `PORT`; never one of the other processes', nor in `avoid` |
+| `health` | `'/'` | Path checked after a release or a rollback (any 2xx or 3xx); `false` skips it |
+
+Not with `zeroDowntime` yet: only the main process has colours. A process
+removed from the list keeps running until you stop it: `pm2 delete <app>-<name>`.
 
 ### `compose(options)` {#compose}
 
@@ -446,7 +498,7 @@ What sits in front of the app: `apache()`, `caddy()` or `none()` (the default).
 checks that:
 
 - each file is linked in `sites-enabled` (C2);
-- every `ProxyPass` to `127.0.0.1` targets the app's port (C1).
+- every `ProxyPass` to `127.0.0.1` targets the app's port, or the port of one of its [`processes`](#pm2-processes) (C1).
 
 To start such a vhost, don't copy one from another app: it names that app's
 checkout and port. Run `basalt-deploy vhost > acme.conf` in the checkout. It
