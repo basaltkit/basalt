@@ -141,6 +141,9 @@ export {
 export {
   tenantMigrationNewCommand,
   migrationTimestamp,
+  filterDroppedIndexes,
+  AUTHORING_SCHEMA_PREFIX,
+  AUTHORING_SCHEMA_PATTERN,
   type TenantMigrationNewCommandConfig,
   type PrismaScriptRunner,
 } from './migration-new-command.js'

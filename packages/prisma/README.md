@@ -436,7 +436,7 @@ commandsPlugin([tenantMigrationNewCommand()]) // defaults: prisma/tenants/{prism
 // pnpm basalt tenant:migration:new add_credits
 ```
 
-Needs a PostgreSQL URL (`DATABASE_URL`, `envKey` or `url`) and a client for `CREATE SCHEMA` (the command context's, from `prismaPlugin({ client })`, or `admin`). See [Writing a tenant migration](https://basaltkit-docs.pages.dev/guide/database-per-tenant#tenant-migration-new).
+Needs a PostgreSQL URL (`DATABASE_URL`, `envKey` or `url`) and a client for `CREATE SCHEMA` (the command context's, from `prismaPlugin({ client })`, or `admin`). `keepIndexes: string[]` names hand-written indexes the schema cannot express: their `DROP INDEX` is left out of the new migration, and any other dropped index is printed as a warning (`filterDroppedIndexes(sql, keep)` is the same filter). The scratch schema is named `AUTHORING_SCHEMA_PREFIX` + 12 hex characters; `AUTHORING_SCHEMA_PATTERN` matches it, for a tenant config that only accepts tenant schemas. See [Writing a tenant migration](https://basaltkit-docs.pages.dev/guide/database-per-tenant#tenant-migration-new).
 
 ### `tenant:migrate` CLI command
 

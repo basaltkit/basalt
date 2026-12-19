@@ -6,23 +6,10 @@ import { RegistrationClosedError, type RegisterPolicy } from './auth.js'
 import { API_KEYS } from './apikeys-plugin.js'
 import { ApiKeyNotFoundError } from './apikeys.js'
 import { loginHandoffCookie, loginHandoffCookieName } from './login-delivery.js'
+import { MAX_PASSWORD_LENGTH, passwordSchema, type PasswordPolicy } from './password-policy.js'
 
-/**
- * How strong a password has to be.
- *
- * The rule was `min(8)`, fixed, with no way to change it — the 2012 minimum, in
- * routes an application either uses as they are or replaces wholesale. One that
- * needed more reached into the route's Zod object and swapped the field,
- * depending on the internal shape of a body it does not own.
- *
- * A whole schema and not just a number, because the interesting rules are not
- * lengths: "at least one symbol", "not the email address", "not in a breach
- * list". An option taking only a number would send those applications straight
- * back to patching.
- */
-export interface PasswordPolicy {
-  minLength?: number
-}
+export { MAX_PASSWORD_LENGTH, type PasswordPolicy }
+
 
 /**
  * Who may sign up through `POST /auth/register`:
@@ -74,12 +61,72 @@ export interface AuthRoutesOptions {
    * `tenancyPlugin({ required: true })`; a function decides per route.
    */
   meta?: RouteMetaDefaults
+  /**
+   * Only these groups of routes (BK-007). Default: all of them.
+   * - `register`: `POST /auth/register`;
+   * - `login`: `POST /auth/login`, `/auth/login/mfa`, `/auth/login/redeem`;
+   * - `session`: `POST /auth/refresh`, `POST /auth/logout`, `GET /auth/me`;
+   * - `verify`: `POST /auth/verify/request`, `POST /auth/verify`;
+   * - `password`: `POST /auth/password/forgot`, `POST /auth/password/reset`.
+   *
+   * An app with its own login keeps e.g. `['verify', 'password']` without
+   * filtering the list by URL (which silently keeps a route the package adds
+   * later).
+   */
+  only?: readonly AuthRouteGroup[]
+  /**
+   * Path the routes are served under instead of `/auth` — e.g. `'/api/auth'`
+   * gives `POST /api/auth/login`. Default `'/auth'`.
+   */
+  basePath?: string
+}
+
+/** The groups {@link AuthRoutesOptions.only} chooses from. */
+export type AuthRouteGroup = 'register' | 'login' | 'session' | 'verify' | 'password'
+
+const AUTH_ROUTE_GROUPS: Readonly<Record<string, AuthRouteGroup>> = {
+  '/auth/register': 'register',
+  '/auth/login': 'login',
+  '/auth/login/mfa': 'login',
+  '/auth/login/redeem': 'login',
+  '/auth/refresh': 'session',
+  '/auth/logout': 'session',
+  '/auth/me': 'session',
+  '/auth/verify/request': 'verify',
+  '/auth/verify': 'verify',
+  '/auth/password/forgot': 'password',
+  '/auth/password/reset': 'password',
+}
+
+/** `'/api/auth/'` → `'/api/auth'`; refuses anything that is not an absolute path. */
+function normalizeBasePath(basePath: string | undefined): string {
+  if (basePath === undefined) return '/auth'
+  // A loop, not /\/+$/: that regex is polynomial on a long run of slashes.
+  let end = basePath.length
+  while (end > 0 && basePath.charCodeAt(end - 1) === 47 /* '/' */) end--
+  const trimmed = basePath.slice(0, end)
+  if (basePath.length > 256 || !/^\/[A-Za-z0-9._~\/-]*$/.test(basePath) || trimmed === '' || trimmed.includes('//')) {
+    throw new TypeError(`basePath must be an absolute path like '/api/auth', got ${JSON.stringify(basePath)}`)
+  }
+  return trimmed
+}
+
+/** Moves routes declared under `/auth` to `basePath` (unchanged when it is `/auth`). */
+function rebase(routes: BasaltRoute[], basePath: string): BasaltRoute[] {
+  if (basePath === '/auth') return routes
+  return routes.map((r) => (r.url.startsWith('/auth/') ? { ...r, url: basePath + r.url.slice('/auth'.length) } : r))
 }
 
 /** Options shared by the route factories that take nothing else. */
 export interface PackageRoutesOptions {
   /** Meta added to every route, as defaults — see {@link AuthRoutesOptions.meta}. */
   meta?: RouteMetaDefaults
+}
+
+/** Options of {@link mfaRoutes}. */
+export interface MfaRoutesOptions extends PackageRoutesOptions {
+  /** Path the routes are served under instead of `/auth` (`/api/auth/mfa/enroll`, …). Default `'/auth'`. */
+  basePath?: string
 }
 
 /**
@@ -92,24 +139,11 @@ export const ACCOUNT_META = { account: true, mfa: false } as const
 
 /** RFC 5321 caps a forward path at 254 characters. */
 export const MAX_EMAIL_LENGTH = 254
-/** Far above any passphrase; bounds the work an unauthenticated body can cause. */
-export const MAX_PASSWORD_LENGTH = 1024
 /** Default `meta.rateLimit` on the public auth routes: 10 requests per minute per ip and route. */
 export const DEFAULT_AUTH_RATE_LIMIT = { limit: 10, windowMs: 60_000 } as const
 
 const email = () => z.string().trim().max(MAX_EMAIL_LENGTH).email()
 const token = () => z.string().max(512)
-const DEFAULT_PASSWORD = z.string().min(8).max(MAX_PASSWORD_LENGTH)
-
-const passwordSchema = (policy: AuthRoutesOptions['password']): z.ZodType<string> => {
-  if (!policy) return DEFAULT_PASSWORD
-  if (typeof (policy as z.ZodType).safeParse === 'function') {
-    return z.string().max(MAX_PASSWORD_LENGTH).pipe(policy as unknown as z.ZodType<string, string>) as unknown as z.ZodType<string>
-  }
-  const { minLength } = policy as PasswordPolicy
-  return minLength === undefined ? DEFAULT_PASSWORD : z.string().min(minLength).max(MAX_PASSWORD_LENGTH)
-}
-
 const auth = () => (ctx().container as Container).get(AUTH)
 const apiKeys = () => (ctx().container as Container).get(API_KEYS)
 
@@ -121,7 +155,29 @@ const apiKeys = () => (ctx().container as Container).get(API_KEYS)
  * Every one is a plain BasaltRoute: replace or omit any of them freely.
  */
 export function authRoutes(options: AuthRoutesOptions = {}): BasaltRoute[] {
-  const password = passwordSchema(options.password)
+  const basePath = normalizeBasePath(options.basePath)
+  const only = options.only === undefined ? undefined : new Set<AuthRouteGroup>(options.only)
+  if (only) {
+    for (const group of only) {
+      if (!Object.values(AUTH_ROUTE_GROUPS).includes(group)) {
+        throw new TypeError(`authRoutes({ only }): unknown group ${JSON.stringify(group)}`)
+      }
+    }
+  }
+  const routes = rebase(
+    allAuthRoutes(options).filter((r) => {
+      if (!only) return true
+      const group = AUTH_ROUTE_GROUPS[r.url]
+      // A route this map does not know yet stays out of an explicit subset.
+      return group !== undefined && only.has(group)
+    }),
+    basePath,
+  )
+  return withRouteMeta(routes, options.meta)
+}
+
+function allAuthRoutes(options: AuthRoutesOptions): BasaltRoute[] {
+  const password = passwordSchema(options.password ?? undefined)
   const credentials = z.object({ email: email(), password })
   const limit = options.rateLimit === false ? {} : { rateLimit: options.rateLimit ?? { ...DEFAULT_AUTH_RATE_LIMIT } }
   // Every route here is about the caller's own account: exempt from the
@@ -136,7 +192,7 @@ export function authRoutes(options: AuthRoutesOptions = {}): BasaltRoute[] {
     if (sessionCookie) reply.header('set-cookie', sessionCookie)
   }
 
-  return withRouteMeta([
+  return [
     register === 'closed'
       ? // No body schema: every request gets the same 404, whatever it sends.
         route({
@@ -319,7 +375,7 @@ export function authRoutes(options: AuthRoutesOptions = {}): BasaltRoute[] {
         return { ok: true }
       },
     }),
-  ], options.meta)
+  ]
 }
 
 /** `?includeExpired=true|false` — a query string is text, so coerce it explicitly. */
@@ -467,8 +523,9 @@ const currentUserId = (): string => {
  * alongside {@link authRoutes} and enable MFA at login via the optional
  * `mfaCode` field on `POST /auth/login`.
  */
-export function mfaRoutes(options: PackageRoutesOptions = {}): BasaltRoute[] {
-  return withRouteMeta([
+export function mfaRoutes(options: MfaRoutesOptions = {}): BasaltRoute[] {
+  const basePath = normalizeBasePath(options.basePath)
+  return withRouteMeta(rebase([
     route({
       method: 'POST',
       url: '/auth/mfa/enroll',
@@ -509,7 +566,7 @@ export function mfaRoutes(options: PackageRoutesOptions = {}): BasaltRoute[] {
         return reply.code(204).send()
       },
     }),
-  ], options.meta)
+  ], basePath), options.meta)
 }
 
 /** One cookie's value from a `Cookie` header. */

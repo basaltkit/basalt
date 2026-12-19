@@ -312,6 +312,15 @@ tokens **and** opens a server session with its cookie. A client that only uses t
 bearer tokens (a SPA sending `Authorization`) never presents that cookie, so the
 session would just sit in the store until it expired: `authRoutes({ session: false })`
 hands out tokens only — no session row, no cookie.
+
+**Choosing routes and their path.** `authRoutes({ only })` keeps only some groups:
+`register`, `login` (`/login`, `/login/mfa`, `/login/redeem`), `session`
+(`/refresh`, `/logout`, `/me`), `verify` and `password`. An app with its own login
+keeps `only: ['verify', 'password']`, without filtering the list by URL (which would
+quietly keep a route the package adds later). `basePath` serves them somewhere
+other than `/auth`: `authRoutes({ basePath: '/api/auth' })` gives
+`POST /api/auth/login`, and `mfaRoutes({ basePath: '/api/auth' })` does the same
+for the MFA routes.
 Independently of that, `Auth` sends at most 3 reset and 3 verification emails per
 account every 15 minutes (`emailRequestThrottle`): extra requests still answer
 `200` but mint no token, so the endpoints can't mail-bomb a user or keep
@@ -1411,6 +1420,48 @@ everywhere** — all sessions and refresh tokens are revoked. Email verification
 works identically: hook `auth:verify_requested`, routes `POST /auth/verify/request`
 and `POST /auth/verify` (token valid 24h).
 
+### Setting a password as an administrator {#set-password}
+
+`auth.setPassword(userId, password)` sets another account's password, from an
+admin route the app guards itself (`meta.can`). The password must pass the policy
+(default at least 8 characters; pass the same `policy` you give
+`authRoutes({ password })`), or the call throws `PasswordPolicyError`
+(`400 AUTH_PASSWORD_POLICY`, the reasons in `details.issues`). Like a reset, it
+revokes every session, refresh token and (with a `TokenVersionStore`) access token
+of the account; `{ revokeSessions: false }` keeps them. It emits
+`auth:password_set`.
+
+```ts
+route({
+  method: 'POST', url: '/admin/users/:id/password',
+  meta: { auth: true, can: 'users:manage' },
+  body: z.object({ password: z.string() }),
+  handler: async ({ params, body }) => auth().setPassword(params.id, body.password, { policy: { minLength: 12 } }),
+})
+```
+
+### Upgrading password hashes {#rehash}
+
+A hasher may say a stored hash is outdated: `ScryptPasswordHasher.needsRehash(hash)`
+is `true` for a hash made with other scrypt parameters or by another algorithm.
+When a login's password checks out and the hash is outdated, `Auth` hashes the
+password again and stores it (`users.update`), then emits
+`auth:password_rehashed`. A failing write never fails the login.
+
+Hashes from a previous stack verify through `legacyVerifiers`. Basalt ships no
+bcrypt; pass the compare function of the library you already have:
+
+```ts
+import bcrypt from 'bcryptjs'
+import { authPlugin, bcryptVerifier } from '@basaltkit/auth'
+
+authPlugin({ users, secret, legacyVerifiers: [bcryptVerifier(bcrypt.compare)] })
+```
+
+A verifier is consulted only when the main hasher refuses a hash and the verifier
+recognizes it (`$2a$`, `$2b$`, `$2y$` for bcrypt). Each such login moves the
+account to the main hasher, so the legacy hashes disappear as people sign in.
+
 ## API keys
 
 `apiKeysPlugin()` authenticates `mk_live_…` keys (via `Authorization: Bearer` or
@@ -1804,7 +1855,8 @@ the plugin supplies:
 | --- | --- | --- | --- |
 | `users` | `UserSource` | — (required) | Where accounts live. `MemoryUserSource` in dev; `auth-sqlite`/`auth-prisma`, or your own four methods over your tables. The optional fifth, `findByIds`, adds batched contact lookups |
 | `secret` | `string` | — (required) | HS256 signing key for access tokens. Rejected empty, and rejected under 32 chars unless `NODE_ENV` is explicitly `development`/`test` — unset counts as production (`AUTH_WEAK_SECRET`) |
-| `hasher` | `PasswordHasher` | `new ScryptPasswordHasher()` | Password hashing. Swap for an argon2id implementation without touching call sites |
+| `hasher` | `PasswordHasher` | `new ScryptPasswordHasher()` | Password hashing. Swap for an argon2id implementation without touching call sites. A login re-hashes a password whose hash `needsRehash()` says is outdated ([details](#rehash)) |
+| `legacyVerifiers` | `PasswordVerifier[]` | `[]` | Verify hashes from a previous scheme (`bcryptVerifier(bcrypt.compare)`); such a login moves the account to `hasher` ([details](#rehash)) |
 | `sessions` | `SessionStore` | in-memory | Cookie/`x-session-id` sessions — swap for durability |
 | `refreshTokens` | `RefreshTokenStore` | in-memory | Refresh-token families; in-memory means every redeploy logs everyone out |
 | `tokens` | `AuthTokenStore` | in-memory | Email-verification and password-reset tokens |
@@ -1907,6 +1959,7 @@ users in.
 | `AuthRequiredError` | `AUTH_REQUIRED` | 401 | A `meta.auth` route (or an MFA route) ran with no `ctx().user` |
 | `TokenInvalidError` / `TokenExpiredError` | `AUTH_TOKEN_INVALID` / `AUTH_TOKEN_EXPIRED` | 401 | The presented **access token** is malformed/wrongly signed, or past its TTL |
 | `AuthTokenInvalidError` | `AUTH_TOKEN_INVALID` | 400 | A verification or reset **link** token is unknown, already used, or expired |
+| `PasswordPolicyError` | `AUTH_PASSWORD_POLICY` | 400 | `auth.setPassword()` was given a password the policy refuses; the reasons are in `details.issues` |
 | `RefreshInvalidError` | `AUTH_REFRESH_INVALID` | 401 | Refresh token unknown, revoked or expired |
 | `RefreshReusedError` | `AUTH_REFRESH_REUSED` | 401 | A **consumed** refresh token came back — theft indicator; the whole family is revoked |
 | `MfaRequiredError` | `AUTH_MFA_REQUIRED` | 401 | Password correct, MFA enabled, no `mfaCode` supplied. Counted against the login and per-IP budgets like a failure (it reveals the password was right) |
@@ -1987,6 +2040,8 @@ users in.
 | `auth:logout` | `{ user }` | Audit trail |
 | `auth:verify_requested` · `auth:email_verified` | `{ user, token }` · `{ user }` | **Email the token** — it is never returned over HTTP |
 | `auth:password_reset_requested` · `auth:password_reset` | `{ user, token }` · `{ user }` | **Email the token**; the second confirms the change |
+| `auth:password_set` | `{ user, revokedSessions }` | An administrator set the password with `auth.setPassword()` |
+| `auth:password_rehashed` | `{ userId }` | A login replaced an outdated hash ([details](#rehash)) |
 | `auth:mfa_enabled` · `auth:mfa_disabled` | `{ user }` | Security notification |
 | `auth:apikey_issued` · `auth:apikey_revoked` | `{ id, tenantId?, userId?, serviceId? }` · `{ id }` | Audit trail |
 | `auth:apikey_rotated` | `{ id, tenantId?, userId?, serviceId?, graceUntil? }` | Audit trail — `graceUntil` is when the replaced secret stops working |

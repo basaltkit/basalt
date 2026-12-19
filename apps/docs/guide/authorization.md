@@ -108,6 +108,21 @@ So a two-level grant never silently absorbs a deeper, more specific permission
 you add later — grant `projects:*:*` (or the exact string) if you mean the
 deeper level. The bare `'*'` matches any permission regardless of depth.
 
+When you DO mean "everything under this prefix, at any depth", end the pattern
+with `**`. It stands for one or more segments:
+
+```ts
+'platform:**'  covers 'platform:tenants'          // ✅ one more segment
+'platform:**'  covers 'platform:tenants:suspend'  // ✅ or several
+'platform:**'  does NOT cover 'platform'          // ❌ needs at least one more
+'*:reports:**' covers 'acme:reports:q1:read'      // ✅ combines with '*'
+```
+
+`**` is only valid as the last segment, after at least one other: `'**'`,
+`'**:read'` and `'a:**:b'` are refused like any malformed permission. Delegations
+intersect it exactly: delegating `platform:tenants:**` from a holder of
+`platform:**` hands over `platform:tenants:**`, nothing wider.
+
 A permission with an **empty segment** — `''`, `'projects:'`, `':read'`,
 `'projects::read'` — is malformed and matches nothing, not even itself, and no
 wildcard covers it (`hasEmptySegment()` tells you, from the same browser-safe

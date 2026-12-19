@@ -1,4 +1,5 @@
-export { ScryptPasswordHasher, type PasswordHasher } from './hashing.js'
+export { ScryptPasswordHasher, bcryptVerifier, type PasswordHasher, type PasswordVerifier } from './hashing.js'
+export { PasswordPolicyError, passwordSchema } from './password-policy.js'
 export {
   signJwt,
   verifyJwt,
@@ -171,6 +172,8 @@ export {
   MAX_PASSWORD_LENGTH,
   type AuthRoutesOptions,
   type PackageRoutesOptions,
+  type MfaRoutesOptions,
+  type AuthRouteGroup,
   type PasswordPolicy,
   type RegisterOption,
 } from './routes.js'

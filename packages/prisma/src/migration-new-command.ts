@@ -45,6 +45,52 @@ export interface TenantMigrationNewCommandConfig {
   run?: PrismaScriptRunner
   /** Clock for the migration folder's timestamp (tests). */
   now?: () => Date
+  /**
+   * Indexes written by hand in a migration's SQL — ones `schema.prisma`
+   * cannot express (a unique over `COALESCE(...)`, a partial index). The diff
+   * against the schema file would drop them; their `DROP INDEX` is left out of
+   * the new migration. Any OTHER dropped index is printed as a warning, so a
+   * hand-written one is never removed silently.
+   */
+  keepIndexes?: readonly string[]
+}
+
+/** Prefix of the scratch schema `tenant:migration:new` replays the history into. */
+export const AUTHORING_SCHEMA_PREFIX = '_basalt_authoring_'
+
+/**
+ * Matches exactly the scratch schema names `tenant:migration:new` creates —
+ * for a tenant `prisma.config.ts` that only accepts tenant schemas and must
+ * also admit the authoring run.
+ */
+export const AUTHORING_SCHEMA_PATTERN = /^_basalt_authoring_[0-9a-f]{12}$/
+
+/** `DROP INDEX [IF EXISTS] ["schema".]"name";` — what `migrate diff --script` writes. */
+const DROP_INDEX = /^\s*DROP INDEX\s+(?:IF EXISTS\s+)?(?:"[^"]+"\.)?"([^"]+)"\s*;\s*$/i
+
+/**
+ * Splits the indexes a diff drops into the ones to keep (their statements are
+ * removed, with Prisma's `-- DropIndex` comment) and the others (reported).
+ */
+export function filterDroppedIndexes(sql: string, keep: readonly string[]): { sql: string; kept: string[]; dropped: string[] } {
+  const keepSet = new Set(keep)
+  const kept: string[] = []
+  const dropped: string[] = []
+  const out: string[] = []
+  for (const line of sql.split('\n')) {
+    const match = DROP_INDEX.exec(line)
+    if (match) {
+      const name = match[1] as string
+      if (keepSet.has(name)) {
+        kept.push(name)
+        if (out.length > 0 && /^\s*--\s*DropIndex\s*$/i.test(out[out.length - 1] as string)) out.pop()
+        continue
+      }
+      dropped.push(name)
+    }
+    out.push(line)
+  }
+  return { sql: out.join('\n'), kept, dropped }
 }
 
 const MIGRATION_NAME = /^[a-z0-9_]{1,64}$/
@@ -97,7 +143,7 @@ export function tenantMigrationNewCommand(config: TenantMigrationNewCommandConfi
         }
       }
 
-      const scratch = `_basalt_authoring_${randomBytes(6).toString('hex')}`
+      const scratch = `${AUTHORING_SCHEMA_PREFIX}${randomBytes(6).toString('hex')}`
       const env = prismaMigrateEnv(config.envKey !== undefined ? { envKey: config.envKey } : {}, schemaUrl(url, scratch), {})
       const prisma = async (args: string[]) => {
         const result = await run([...args, '--config', configPath], env)
@@ -109,7 +155,15 @@ export function tenantMigrationNewCommand(config: TenantMigrationNewCommandConfi
       try {
         const history = existsSync(migrationsDir) ? readdirSync(migrationsDir).filter((entry) => /^\d/.test(entry)) : []
         if (history.length > 0) await prisma(['migrate', 'deploy'])
-        const sql = await prisma(['migrate', 'diff', '--from-config-datasource', '--to-schema', schemaPath, '--script'])
+        const diff = await prisma(['migrate', 'diff', '--from-config-datasource', '--to-schema', schemaPath, '--script'])
+        const { sql, kept, dropped } = filterDroppedIndexes(diff, config.keepIndexes ?? [])
+        if (kept.length > 0) io.log(`Kept hand-written index${kept.length > 1 ? 'es' : ''}: ${kept.join(', ')} (keepIndexes).`)
+        for (const index of dropped) {
+          io.error(
+            `Warning: this migration drops index "${index}". If it was written by hand (the schema cannot express it), ` +
+              'add it to tenantMigrationNewCommand({ keepIndexes }) and run the command again.',
+          )
+        }
         if (!/\b(CREATE|ALTER|DROP)\b/.test(sql)) {
           io.log(`No changes: ${schemaPath} matches the tenant migration history.`)
           return 0

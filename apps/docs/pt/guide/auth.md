@@ -318,6 +318,15 @@ só usa os tokens bearer (uma SPA que envia `Authorization`) nunca apresenta ess
 cookie, e a sessão ficaria no store até expirar: `authRoutes({ session: false })`
 entrega só os tokens — sem sessão, sem cookie.
 
+**Escolher as rotas e o caminho.** `authRoutes({ only })` mantém só alguns grupos:
+`register`, `login` (`/login`, `/login/mfa`, `/login/redeem`), `session`
+(`/refresh`, `/logout`, `/me`), `verify` e `password`. Uma app com o seu próprio login
+mantém `only: ['verify', 'password']`, sem filtrar a lista pelo URL (o que manteria
+sem aviso uma rota que o pacote acrescente mais tarde). `basePath` serve-as noutro
+sítio que não `/auth`: `authRoutes({ basePath: '/api/auth' })` dá
+`POST /api/auth/login`, e `mfaRoutes({ basePath: '/api/auth' })` faz o mesmo com as
+rotas de MFA.
+
 Independentemente disso, o `Auth` envia no
 máximo 3 emails de reposição e 3 de verificação por conta a cada 15 minutos
 (`emailRequestThrottle`): pedidos a mais continuam a responder `200` mas não criam
@@ -1431,6 +1440,50 @@ utilizador em todo o lado** — todas as sessões e refresh tokens são revogado
 verificação de email funciona de forma idêntica: hook `auth:verify_requested`, rotas
 `POST /auth/verify/request` e `POST /auth/verify` (token válido 24h).
 
+### Definir uma password como administrador {#set-password}
+
+`auth.setPassword(userId, password)` define a password de outra conta, a partir de
+uma rota de administração que a própria app protege (`meta.can`). A password tem de
+cumprir a política (por omissão, pelo menos 8 caracteres; passa a mesma `policy` que
+dás a `authRoutes({ password })`), senão a chamada lança `PasswordPolicyError`
+(`400 AUTH_PASSWORD_POLICY`, com os motivos em `details.issues`). Tal como uma
+reposição, revoga todas as sessões, refresh tokens e (com um `TokenVersionStore`)
+access tokens da conta; `{ revokeSessions: false }` mantém-nos. Emite
+`auth:password_set`.
+
+```ts
+route({
+  method: 'POST', url: '/admin/users/:id/password',
+  meta: { auth: true, can: 'users:manage' },
+  body: z.object({ password: z.string() }),
+  handler: async ({ params, body }) => auth().setPassword(params.id, body.password, { policy: { minLength: 12 } }),
+})
+```
+
+### Actualizar os hashes de password {#rehash}
+
+Um hasher pode dizer que um hash guardado está desactualizado:
+`ScryptPasswordHasher.needsRehash(hash)` é `true` para um hash feito com outros
+parâmetros scrypt ou por outro algoritmo. Quando a password de um login está certa e o
+hash está desactualizado, o `Auth` volta a fazer o hash da password e guarda-o
+(`users.update`), e emite `auth:password_rehashed`. Uma escrita que falhe nunca faz
+falhar o login.
+
+Os hashes de uma stack anterior verificam-se através de `legacyVerifiers`. O Basalt
+não traz bcrypt; passa a função de comparação da biblioteca que já tens:
+
+```ts
+import bcrypt from 'bcryptjs'
+import { authPlugin, bcryptVerifier } from '@basaltkit/auth'
+
+authPlugin({ users, secret, legacyVerifiers: [bcryptVerifier(bcrypt.compare)] })
+```
+
+Um verificador só é consultado quando o hasher principal recusa um hash e o
+verificador o reconhece (`$2a$`, `$2b$`, `$2y$` no caso do bcrypt). Cada login destes
+passa a conta para o hasher principal, por isso os hashes antigos desaparecem à medida
+que as pessoas entram.
+
 ## API keys
 
 `apiKeysPlugin()` autentica chaves `mk_live_…` (via `Authorization: Bearer` ou
@@ -1828,7 +1881,8 @@ plugin fornece:
 | --- | --- | --- | --- |
 | `users` | `UserSource` | — (obrigatório) | Onde vivem as contas. `MemoryUserSource` em dev; `auth-sqlite`/`auth-prisma`, ou os teus quatro métodos sobre as tuas tabelas. O quinto, opcional, `findByIds`, acrescenta pesquisas de contactos em lote |
 | `secret` | `string` | — (obrigatório) | Chave de assinatura HS256 dos access tokens. Rejeitada vazia, e rejeitada abaixo de 32 caracteres salvo com `NODE_ENV` explicitamente `development`/`test` — não definido conta como produção (`AUTH_WEAK_SECRET`) |
-| `hasher` | `PasswordHasher` | `new ScryptPasswordHasher()` | Hashing de passwords. Troca por uma implementação argon2id sem mexer nos pontos de chamada |
+| `hasher` | `PasswordHasher` | `new ScryptPasswordHasher()` | Hashing de passwords. Troca por uma implementação argon2id sem mexer nos pontos de chamada. Um login refaz o hash de uma password cujo hash o `needsRehash()` diz estar desactualizado ([detalhes](#rehash)) |
+| `legacyVerifiers` | `PasswordVerifier[]` | `[]` | Verifica hashes de um esquema anterior (`bcryptVerifier(bcrypt.compare)`); um login destes passa a conta para o `hasher` ([detalhes](#rehash)) |
 | `sessions` | `SessionStore` | em memória | Sessões por cookie/`x-session-id` — troca para durabilidade |
 | `refreshTokens` | `RefreshTokenStore` | em memória | Famílias de refresh tokens; em memória significa que cada redeploy expulsa toda a gente |
 | `tokens` | `AuthTokenStore` | em memória | Tokens de verificação de email e de reposição de password |
@@ -1932,6 +1986,7 @@ autenticar os utilizadores.
 | `AuthRequiredError` | `AUTH_REQUIRED` | 401 | Uma rota com `meta.auth` (ou uma rota de MFA) correu sem `ctx().user` |
 | `TokenInvalidError` / `TokenExpiredError` | `AUTH_TOKEN_INVALID` / `AUTH_TOKEN_EXPIRED` | 401 | O **access token** apresentado está malformado/mal assinado, ou passou o TTL |
 | `AuthTokenInvalidError` | `AUTH_TOKEN_INVALID` | 400 | Um token de **link** de verificação ou reposição é desconhecido, já usado ou expirado |
+| `PasswordPolicyError` | `AUTH_PASSWORD_POLICY` | 400 | O `auth.setPassword()` recebeu uma password que a política recusa; os motivos estão em `details.issues` |
 | `RefreshInvalidError` | `AUTH_REFRESH_INVALID` | 401 | Refresh token desconhecido, revogado ou expirado |
 | `RefreshReusedError` | `AUTH_REFRESH_REUSED` | 401 | Um refresh token já **consumido** voltou — indicador de roubo; a família inteira é revogada |
 | `MfaRequiredError` | `AUTH_MFA_REQUIRED` | 401 | Password correta, MFA ativo, sem `mfaCode`. Conta nos orçamentos de login e por IP como uma falha (revela que a password estava certa) |
@@ -2014,6 +2069,8 @@ autenticar os utilizadores.
 | `auth:logout` | `{ user }` | Trilho de auditoria |
 | `auth:verify_requested` · `auth:email_verified` | `{ user, token }` · `{ user }` | **Envia o token por email** — nunca é devolvido por HTTP |
 | `auth:password_reset_requested` · `auth:password_reset` | `{ user, token }` · `{ user }` | **Envia o token por email**; o segundo confirma a alteração |
+| `auth:password_set` | `{ user, revokedSessions }` | Um administrador definiu a password com `auth.setPassword()` |
+| `auth:password_rehashed` | `{ userId }` | Um login substituiu um hash desactualizado ([detalhes](#rehash)) |
 | `auth:mfa_enabled` · `auth:mfa_disabled` | `{ user }` | Notificação de segurança |
 | `auth:apikey_issued` · `auth:apikey_revoked` | `{ id, tenantId?, userId?, serviceId? }` · `{ id }` | Trilho de auditoria |
 | `auth:apikey_rotated` | `{ id, tenantId?, userId?, serviceId?, graceUntil? }` | Trilho de auditoria — `graceUntil` é quando o segredo substituído deixa de funcionar |

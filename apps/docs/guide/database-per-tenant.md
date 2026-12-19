@@ -665,6 +665,22 @@ command context's central client, which `prismaPlugin` provides, or `admin`.
 `configPath`, `schemaPath` and `migrationsDir` override the paths. A schema that
 already matches the history writes nothing.
 
+**Hand-written indexes.** An index you wrote in a migration's SQL because
+`schema.prisma` cannot express it (a unique over `COALESCE(...)`, a partial
+index) is not in the schema file, so the diff drops it, as `prisma migrate dev`
+would. List those in `keepIndexes` and their `DROP INDEX` is left out of the new
+migration; any other index the migration drops is printed as a warning, so a
+hand-written one is never removed silently:
+
+```ts
+tenantMigrationNewCommand({ keepIndexes: ['plots_owner_name_coalesce_key'] })
+```
+
+**The scratch schema's name** is `_basalt_authoring_` plus 12 hex characters.
+A tenant `prisma.config.ts` that only accepts URLs with `schema=tenant_…` must
+also accept it: `AUTHORING_SCHEMA_PATTERN` (and `AUTHORING_SCHEMA_PREFIX`) are
+exported for that check.
+
 ### A clean exit is not proof anything happened
 
 `prisma migrate deploy` exits 0 when it finds **no** migrations to apply. If the
