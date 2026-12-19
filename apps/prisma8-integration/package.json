@@ -13,6 +13,8 @@
     "pg": "8.23.1"
   },
   "devDependencies": {
+    "@basaltkit/core": "workspace:*",
+    "@basaltkit/prisma": "workspace:*",
     "@basaltkit/tsconfig": "workspace:*",
     "@prisma/cli-engine": "0.10.4",
     "@types/node": "^26.6.5",
