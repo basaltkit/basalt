@@ -641,6 +641,7 @@ Options (`AuthOptions` / `AuthPluginOptions` — the plugin accepts the same min
 | `refreshTokens` | `RefreshTokenStore` | No | `MemoryRefreshTokenStore` | Refresh token storage. `markUsed` must be a **compare-and-swap** — see below. |
 | `accessTtl` | `DurationInput` | No | `'15m'` | Access token validity. |
 | `refreshTtl` | `DurationInput` | No | `'30d'` | Refresh token validity. |
+| `sessionProfiles` | `Record<string, { accessTtl?, refreshTtl? }>` | No | — | Named lifetimes a password login picks with `login(email, password, { profile })` or `authRoutes({ sessionProfile: (request) => name })`. The profile is kept across refreshes; an unknown name throws `UnknownSessionProfileError` (400). |
 | `sessionTtl` | `DurationInput` | No | `'30d'` | Session validity (absolute). |
 | `sessionIdleTtl` | `DurationInput` | No | — | Idle timeout: a session unused for longer is refused and deleted. Needs a session store with `touch` (memory, auth-sqlite, auth-prisma with `trackSessionActivity`); fails at boot otherwise. |
 | `sessionCookie` | `SessionCookieOptions` | No | `basalt_session`, `HttpOnly`, `SameSite=Lax`, `Path=/` | Browser session cookie attributes. `Secure` defaults on unless `NODE_ENV` is explicitly `development`/`test`. A `__Host-`/`__Secure-` name implies `Secure` (and `Path=/` for `__Host-`); a contradicting `secure: false` or `__Host-` path refuses the boot (`AUTH_SESSION_COOKIE_INVALID`, `SessionCookieConfigError`) — use `name: isProd ? '__Host-sid' : 'sid'`. |
@@ -741,6 +742,7 @@ If you implement your own store, do the same. Returning `void` keeps the older r
 | `TokenInvalidError` / `TokenExpiredError` | `AUTH_TOKEN_INVALID` / `AUTH_TOKEN_EXPIRED` | 401 |
 | `AuthTokenInvalidError` (verification/reset links) | `AUTH_TOKEN_INVALID` | 400 |
 | `PasswordPolicyError` (`auth.setPassword()` given a password the policy refuses; reasons in `details.issues`) | `AUTH_PASSWORD_POLICY` | 400 |
+| `UnknownSessionProfileError` (a login named a session profile `sessionProfiles` does not configure) | `AUTH_UNKNOWN_SESSION_PROFILE` | 400 |
 | `AccountDisabledError` | `AUTH_ACCOUNT_DISABLED` | 403 at login, social login and `createSession()`; 401 on a held bearer token, session or refresh token, so the client signs out (the `canSignIn` policy refused the account; see [Disabled accounts](https://basaltkit-docs.pages.dev/guide/auth#can-sign-in)) |
 | `UserUpdateUnsupportedError` | `AUTH_UPDATE_UNSUPPORTED` | 500 |
 | `MfaRequiredError` / `MfaInvalidCodeError` / `MfaNotEnrolledError` | `AUTH_MFA_*` | 401/401/400 |

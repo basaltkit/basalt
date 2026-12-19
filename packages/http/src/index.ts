@@ -97,6 +97,7 @@ export {
 } from './drivers/redis-idempotency.js'
 export { metricsPlugin, METRICS, type MetricsPluginOptions } from './metrics.js'
 export { tracingPlugin, TRACER, type TracingPluginOptions } from './tracing.js'
+export { OpenApiUiAssetsMissingError, type OpenApiUiOptions } from './openapi-ui.js'
 export {
   openapiPlugin,
   generateOpenApi,

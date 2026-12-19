@@ -427,6 +427,14 @@ basalt tenant:create acme --name=Acme
 # → Created and provisioned tenant "acme".
 ```
 
+O registo ganha dois campos reservados, em strings ISO 8601: `createdAt`, posto uma
+vez pelo `create()` (um valor que passes é mantido, para importações), e `updatedAt`,
+posto em cada escrita que o tenancy faz — a criação, cada mudança de estado e o
+`tenancy.update(id, patch)`. Usa o `update()` para mudar os campos do próprio tenant
+(nome, plano, domínios, `status: 'suspended'`): junta o patch ao registo guardado,
+não muda o `id` nem o `createdAt`, recusa um estado desconhecido e emite
+`tenancy:updated`. Os registos criados antes ficam sem datas até à próxima escrita.
+
 ::: warning O `source.create()` salta tudo isto
 A source só escreve a linha. Um tenant cujo registo existe mas cujo schema não
 existe é encaminhável **imediatamente** — o `subdomainResolver` manda-lhe tráfego
@@ -1285,6 +1293,7 @@ consulta falhar — o claim mantém-se e o `add()` lança `DOMAIN_TAKEN`.
 | `tenancy:switched` | `{ tenant, via }` — emitido em cada entrada num contexto de tenant, pelo enricher HTTP (`via: 'http'`) e pelo `tenancy.run()` (`via: 'run'`) |
 | `tenancy:exited` | `{ tenant }` — emitido quando o callback de um `tenancy.run()` assenta (resolvido ou com erro), ainda dentro do contexto desse tenant, para que um listener liberte o que tomou em `tenancy:switched` (o prismaPlugin devolve o cliente em lease). Não é emitido para pedidos HTTP — para esses, um enricher devolve um disposer |
 | `tenancy:created` | `{ tenant }` — emitido quando um tenant novo é criado **e provisionado**, portanto um listener pode assumir que o storage dele existe. Não dispara se o `onProvision` lançar |
+| `tenancy:updated` | `{ tenant }` — emitido pelo `tenancy.update()` depois de o registo ser gravado |
 | `tenancy:destroyed` | `{ tenant }` — emitido pelo `tenancy.destroy()` depois de o `onDeprovision` correr e o registo ser apagado da source |
 
 Os registos duráveis de tenants e as opções de base de dados por tenant estão em

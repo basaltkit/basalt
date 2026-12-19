@@ -75,6 +75,13 @@ export interface AuthRoutesOptions {
    */
   only?: readonly AuthRouteGroup[]
   /**
+   * Picks the `sessionProfiles` entry for a password login from the request —
+   * e.g. `(request) => request.headers['x-client-type'] === 'mobile' ? 'mobile' : undefined`
+   * (BK-002). `undefined` uses the default lifetimes. Federated logins (OAuth,
+   * SAML) use the defaults.
+   */
+  sessionProfile?: (request: { headers: Record<string, string | string[] | undefined> }) => string | undefined
+  /**
    * Path the routes are served under instead of `/auth` — e.g. `'/api/auth'`
    * gives `POST /api/auth/login`. Default `'/auth'`.
    */
@@ -236,12 +243,11 @@ function allAuthRoutes(options: AuthRoutesOptions): BasaltRoute[] {
         mfaCode: z.string().max(64).optional(),
       }),
       async handler({ body, request, reply }) {
-        const { user, tokens, amr } = await auth().login(
-          body.email,
-          body.password,
-          body.mfaCode,
-          request.ip ? { ip: request.ip } : {},
-        )
+        const profile = options.sessionProfile?.(request as { headers: Record<string, string | string[] | undefined> })
+        const { user, tokens, amr } = await auth().login(body.email, body.password, body.mfaCode, {
+          ...(request.ip ? { ip: request.ip } : {}),
+          ...(profile !== undefined ? { profile } : {}),
+        })
         await openSession(reply, user.id, amr)
         return { user, ...tokens }
       },

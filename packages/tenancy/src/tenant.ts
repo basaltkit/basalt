@@ -379,6 +379,16 @@ export class TenantDeleteUnsupportedError extends BasaltError {
   }
 }
 
+/** `tenancy.update()` on a source without `save()`. */
+export class TenantUpdateUnsupportedError extends BasaltError {
+  constructor() {
+    super(
+      'TENANT_UPDATE_UNSUPPORTED',
+      'tenancy.update() needs a TenantSource with save(). MemoryTenantSource, @basaltkit/tenancy-prisma and @basaltkit/tenancy-sqlite have it.',
+    )
+  }
+}
+
 /** `tenancy.create()` (or `basalt tenant:create`) on a source that cannot persist. */
 export class TenantCreateUnsupportedError extends BasaltError {
   constructor() {

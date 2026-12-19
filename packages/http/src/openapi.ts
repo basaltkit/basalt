@@ -4,6 +4,7 @@ import { idempotencyStageOf } from './idempotency.js'
 import { HTTP_SERVER } from './server.js'
 import { isRawBody } from './raw-body.js'
 import { isUploadBody } from './upload.js'
+import { mountOpenApiUi, type OpenApiUiOptions } from './openapi-ui.js'
 
 type JsonSchema = Record<string, unknown>
 
@@ -320,6 +321,13 @@ export interface OpenApiPluginOptions {
    * `{ auth: true }` — or to place it explicitly, `{ tenant: false }`.
    */
   meta?: Record<string, unknown>
+  /**
+   * Also serve a Swagger UI for the document (BK-003): `true` mounts it at
+   * `/docs`, `{ path }` elsewhere. The assets come from the app's
+   * `swagger-ui-dist` install, served by the app itself — no CDN — under a
+   * same-origin CSP. The UI routes take the same `meta` as the document.
+   */
+  ui?: boolean | OpenApiUiOptions
 }
 
 /** The generation options the plugin derives from its options and the container. */
@@ -358,7 +366,11 @@ export function openapiPlugin(options: OpenApiPluginOptions) {
         const routes = options.routes ?? metadata.get<RouteLike>('http:routes')
         document = generateOpenApi(routes, options.info, options.tags, generationOptions(container, options))
       })
-      container.get(HTTP_SERVER).addRoute('GET', options.path ?? '/openapi.json', () => document, options.meta)
+      const server = container.get(HTTP_SERVER)
+      server.addRoute('GET', options.path ?? '/openapi.json', () => document, options.meta)
+      if (options.ui) {
+        mountOpenApiUi(server, options.ui === true ? {} : options.ui, options.path ?? '/openapi.json', options.info.title, options.meta)
+      }
     },
   })
 }

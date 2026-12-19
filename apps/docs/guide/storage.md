@@ -338,6 +338,30 @@ non-positive) lifetime throws `TemporaryUrlTtlTooLongError`
 throws `TemporaryUrlUnsupportedError` (serve local files through a route in dev,
 or run MinIO locally with an `s3` disk).
 
+## Public URLs
+
+For objects that are public on purpose (product photos, logos), `disk.url(key)`
+gives a plain URL. Set the disk's `publicUrl` to where its objects are served
+from (a CDN, a public bucket, a static route of the app):
+
+```ts
+storagePlugin({
+  disks: { media: { driver: s3Disk({ bucket: 'media' }), publicUrl: 'https://cdn.example.com' } },
+})
+
+disk.url('products/a.png')        // https://cdn.example.com/tenants/acme/products/a.png
+disk.resolveKey('products/a.png') // tenants/acme/products/a.png
+```
+
+The URL includes the tenant scope, so the app never rebuilds the
+`tenants/<id>/` prefix by hand. Each key segment is percent-encoded. Without
+`publicUrl`, `url()` uses the driver's own `url(key)` when it has one, and
+throws `PublicUrlUnsupportedError` otherwise. `url()` does not check that the
+object exists or that the backend really serves it publicly: private objects
+get `temporaryUrl()`. `resolveKey(key)` returns the full key the driver stores,
+for a system that reads the backend directly. `disk.supports('url')` tells
+whether `url()` will work.
+
 ## Direct browser uploads
 
 For large files, let the browser `PUT` straight to the bucket instead of
@@ -469,6 +493,7 @@ Without a processor, the pipeline's terminal throws
 | `onMissingScope` | `'root' \| 'error'` | `'error'` for every scoped disk; `'root'` only for a `storagePlugin` disk on the default `scope` in an app without tenancy | What an operation does when no tenant is in context: `'error'` throws `StorageTenantRequiredError`, `'root'` uses the key against the disk root. An explicit value always wins |
 | `maxTemporaryUrlTtl` | `DurationInput` | `'7d'` | Longest lifetime `temporaryUrl` accepts; above it throws `TemporaryUrlTtlTooLongError` |
 | `maxTemporaryUploadUrlTtl` | `DurationInput` | `'1h'` (or `maxTemporaryUrlTtl` if lower) | Longest lifetime `temporaryUploadUrl` accepts; above it throws `TemporaryUrlTtlTooLongError` |
+| `publicUrl` | `string` | — | Absolute http(s) base URL the objects are publicly served from; `disk.url(key)` joins it with the scoped key. See [Public URLs](#public-urls) |
 
 ### `PutOptions` (per `put`)
 
