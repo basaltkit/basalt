@@ -2,7 +2,7 @@
 
 [Cloudinary](https://cloudinary.com) driver for [`@basaltkit/storage`](https://github.com/basaltkit/basalt/tree/main/packages/storage): a Cloudinary account as a storage disk, over Cloudinary's Upload API (writes, deletes, private downloads) and Admin API (exists, stat, list), with `fetch` and no SDK.
 
-> **Pre-release (0.x), not yet published.** The wire format — the request signature, the upload and destroy parameters, the private download URL and the Admin API paths — follows Cloudinary's documentation and is tested against it, but the driver has not yet run against a live account. It is published once it has.
+> **Pre-release (0.x).** The wire format — the request signature, the upload and destroy parameters, the private download URL and the Admin API paths — follows Cloudinary's documentation and is tested against it, but the driver has not yet run against a live account. Try it on a non-production account first, and report what you find.
 
 ## Installation
 

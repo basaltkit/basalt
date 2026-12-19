@@ -47,6 +47,5 @@
     "typescript",
     "storage",
     "cloudinary"
-  ],
-  "private": true
+  ]
 }
