@@ -101,8 +101,11 @@ const AUTH_ROUTE_GROUPS: Readonly<Record<string, AuthRouteGroup>> = {
 /** `'/api/auth/'` → `'/api/auth'`; refuses anything that is not an absolute path. */
 function normalizeBasePath(basePath: string | undefined): string {
   if (basePath === undefined) return '/auth'
-  const trimmed = basePath.replace(/\/+$/, '')
-  if (!/^\/[A-Za-z0-9._~\/-]*$/.test(basePath) || trimmed === '' || trimmed.includes('//')) {
+  // A loop, not /\/+$/: that regex is polynomial on a long run of slashes.
+  let end = basePath.length
+  while (end > 0 && basePath.charCodeAt(end - 1) === 47 /* '/' */) end--
+  const trimmed = basePath.slice(0, end)
+  if (basePath.length > 256 || !/^\/[A-Za-z0-9._~\/-]*$/.test(basePath) || trimmed === '' || trimmed.includes('//')) {
     throw new TypeError(`basePath must be an absolute path like '/api/auth', got ${JSON.stringify(basePath)}`)
   }
   return trimmed
