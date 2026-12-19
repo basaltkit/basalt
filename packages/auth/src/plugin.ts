@@ -52,6 +52,10 @@ declare module '@basaltkit/core' {
     /** Password reset requested — the app emails the token as a link. */
     'auth:password_reset_requested': { user: PublicUser; token: string }
     'auth:password_reset': { user: PublicUser }
+    /** An administrator set this account's password with `auth.setPassword()`. */
+    'auth:password_set': { user: PublicUser; revokedSessions: boolean }
+    /** A login replaced this account's outdated password hash with a fresh one. */
+    'auth:password_rehashed': { userId: string }
     'auth:mfa_enabled': { user: PublicUser }
     'auth:mfa_disabled': { user: PublicUser }
     /** A wrong MFA code was presented for this user (login or social login). */

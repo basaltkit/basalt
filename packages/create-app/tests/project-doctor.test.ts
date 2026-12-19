@@ -98,11 +98,21 @@ describe('doctor', () => {
     await install(dir, '@basaltkit/tenancy', pkg.dependencies['@basaltkit/tenancy'].slice(1), {
       peerDependencies: { '@basaltkit/core': '^99.0.0' },
     })
-    await write(dir, 'node_modules/.pnpm/@basaltkit+core@0.9.0/x', '')
+    await write(dir, 'pnpm-lock.yaml', `lockfileVersion: '9.0'\n\npackages:\n\n  '@basaltkit/core@0.9.0':\n    resolution: {}\n\n  '@basaltkit/core@${core}':\n    resolution: {}\n\nsnapshots:\n\n  '@basaltkit/core@0.9.0(zod@4.0.0)': {}\n`)
     const { code, out } = await doctor(dir)
     expect(code).toBe(1)
     expect(out).toContain(`@basaltkit/tenancy expects @basaltkit/core ^99.0.0, but ${core} is installed`)
     expect(out).toMatch(/@basaltkit\/core is installed in 2 versions \(0\.9\.0, /)
+  })
+
+  it('an orphaned folder in node_modules/.pnpm is not a second version when the lockfile has one', async () => {
+    const dir = await installedApp('orphan')
+    const pkg = JSON.parse(await read(dir, 'package.json'))
+    const core = pkg.dependencies['@basaltkit/core'].slice(1)
+    await write(dir, 'pnpm-lock.yaml', `lockfileVersion: '9.0'\n\npackages:\n\n  '@basaltkit/core@${core}':\n    resolution: {}\n`)
+    await write(dir, 'node_modules/.pnpm/@basaltkit+core@0.9.0/x', '')
+    const { out } = await doctor(dir)
+    expect(out).not.toMatch(/@basaltkit\/core is installed in 2 versions/)
   })
 
   it('flags installed versions out of sync with package.json', async () => {

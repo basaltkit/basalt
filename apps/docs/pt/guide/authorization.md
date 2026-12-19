@@ -112,6 +112,21 @@ mais profunda e específica que adiciones mais tarde — concede `projects:*:*`
 (ou a string exata) se quiseres o nível mais profundo. O `'*'` simples
 corresponde a qualquer permissão, independentemente da profundidade.
 
+Quando QUERES mesmo dizer "tudo debaixo deste prefixo, a qualquer profundidade",
+termina o padrão com `**`. Representa um ou mais segmentos:
+
+```ts
+'platform:**'  covers 'platform:tenants'          // ✅ one more segment
+'platform:**'  covers 'platform:tenants:suspend'  // ✅ or several
+'platform:**'  does NOT cover 'platform'          // ❌ needs at least one more
+'*:reports:**' covers 'acme:reports:q1:read'      // ✅ combines with '*'
+```
+
+O `**` só é válido como último segmento, depois de pelo menos um outro: `'**'`,
+`'**:read'` e `'a:**:b'` são recusados como qualquer permissão mal formada. As
+delegações fazem a interseção exata: delegar `platform:tenants:**` a partir de quem
+tem `platform:**` entrega `platform:tenants:**`, e nada mais largo.
+
 Uma permissão com um **segmento vazio** — `''`, `'projects:'`, `':read'`,
 `'projects::read'` — é malformada e não corresponde a nada, nem a si própria, e
 nenhum wildcard a cobre (`hasEmptySegment()` di-lo, a partir da mesma entrada

@@ -38,6 +38,51 @@ const DECIMAL = /^[1-9][0-9]{0,9}$/
 export interface PasswordHasher {
   hash(plain: string): Promise<string>
   verify(plain: string, hashed: string): Promise<boolean>
+  /**
+   * Whether a hash that just verified should be replaced by a fresh `hash()`:
+   * it was made with weaker parameters than this hasher now uses, or by
+   * another algorithm. `Auth.login()` re-hashes and stores the password when
+   * this says so (BK-001). Optional: a hasher without it is never upgraded
+   * (except from a {@link AuthOptions.legacyVerifiers} hash).
+   */
+  needsRehash?(hashed: string): boolean
+}
+
+/**
+ * Checks passwords hashed by a scheme the app is moving away from (bcrypt from
+ * a previous stack, …). Consulted only when the main hasher refuses a hash and
+ * `canVerify` claims it; a password that verifies this way is re-hashed with
+ * the main hasher at login, so legacy hashes disappear as users sign in.
+ */
+export interface PasswordVerifier {
+  /** Whether this verifier recognizes the hash's format (e.g. a `$2b$` prefix). */
+  canVerify(hashed: string): boolean
+  verify(plain: string, hashed: string): Promise<boolean>
+}
+
+const BCRYPT_HASH = /^\$2[abxy]?\$\d{2}\$[./A-Za-z0-9]{53}$/
+
+/**
+ * A {@link PasswordVerifier} for bcrypt hashes (`$2a$`, `$2b$`, `$2y$`), with
+ * the compare function of the bcrypt library the app already has — Basalt
+ * ships no bcrypt of its own:
+ *
+ * ```ts
+ * import bcrypt from 'bcryptjs'
+ * authPlugin({ legacyVerifiers: [bcryptVerifier(bcrypt.compare)] })
+ * ```
+ */
+export function bcryptVerifier(compare: (plain: string, hashed: string) => Promise<boolean>): PasswordVerifier {
+  return {
+    canVerify: (hashed) => BCRYPT_HASH.test(hashed),
+    verify: async (plain, hashed) => {
+      try {
+        return (await compare(plain, hashed)) === true
+      } catch {
+        return false
+      }
+    },
+  }
 }
 
 /**
@@ -67,6 +112,14 @@ export class ScryptPasswordHasher implements PasswordHasher {
     const derived = await scryptAsync(plain, salt, 32, { ...this.params, maxmem: MAXMEM })
     const { N, r, p } = this.params
     return `scrypt$${N}$${r}$${p}$${salt.toString('base64url')}$${derived.toString('base64url')}`
+  }
+
+  /** True for a hash that is not scrypt, or was made with other parameters than this hasher's. */
+  needsRehash(hashed: string): boolean {
+    const parts = hashed.split('$')
+    if (parts.length !== 6 || parts[0] !== 'scrypt') return true
+    const { N, r, p } = this.params
+    return parts[1] !== String(N) || parts[2] !== String(r) || parts[3] !== String(p)
   }
 
   async verify(plain: string, hashed: string): Promise<boolean> {

@@ -672,6 +672,22 @@ cliente central do contexto do comando, que o `prismaPlugin` fornece, ou
 `admin`. O `configPath`, o `schemaPath` e o `migrationsDir` mudam os caminhos.
 Um schema que já coincide com o histórico não escreve nada.
 
+**Índices escritos à mão.** Um índice que escreveste no SQL de uma migração porque o
+`schema.prisma` não o consegue exprimir (um unique sobre `COALESCE(...)`, um índice
+parcial) não está no ficheiro do schema, por isso a comparação larga-o, tal como o
+`prisma migrate dev` faria. Lista-os em `keepIndexes` e o seu `DROP INDEX` fica fora
+da nova migração; qualquer outro índice que a migração largue é mostrado como aviso,
+para que um índice escrito à mão nunca seja removido sem dares por isso:
+
+```ts
+tenantMigrationNewCommand({ keepIndexes: ['plots_owner_name_coalesce_key'] })
+```
+
+**O nome do schema temporário** é `_basalt_authoring_` seguido de 12 caracteres
+hexadecimais. Um `prisma.config.ts` dos tenants que só aceite URLs com
+`schema=tenant_…` tem de o aceitar também: o `AUTHORING_SCHEMA_PATTERN` (e o
+`AUTHORING_SCHEMA_PREFIX`) são exportados para essa verificação.
+
 ### Sair com sucesso não prova que aconteceu alguma coisa
 
 O `prisma migrate deploy` sai com código 0 quando **não** encontra migrações

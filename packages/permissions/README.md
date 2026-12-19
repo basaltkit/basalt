@@ -14,7 +14,7 @@ You need this module when different users can do different things in your applic
 
 Authentication (knowing *who* the user is) isn't enough: you also need **authorization** — deciding *what* that user can do. Scattering `if (user.isAdmin)` throughout the code quickly becomes unmanageable. This module centralizes those decisions in one place, the **Gate**, which you ask: "can this user do `projects:delete`?".
 
-The building blocks are: **permissions** (labels like `projects:delete`, with wildcard support — `projects:*` covers all project actions and `*` covers everything), **roles** (named sets of permissions, like `admin`, assigned to users), and **policies** (contextual rules about a specific resource, e.g. "only the project owner can edit it").
+The building blocks are: **permissions** (labels like `projects:delete`, with wildcard support — `projects:*` covers all project actions, `platform:**` everything under `platform` at any depth, and `*` covers everything), **roles** (named sets of permissions, like `admin`, assigned to users), and **policies** (contextual rules about a specific resource, e.g. "only the project owner can edit it").
 
 Everything is **scoped per tenant** by default: a permission granted within the "acme" tenant doesn't apply in the "globex" tenant. Grants in the `global` scope apply everywhere. Assignments live in an `AccessStore` — in memory for development, in your database in production.
 
@@ -96,6 +96,7 @@ A permission is a string; by convention `resource:action`. Matching is done with
 - `projects:delete` covers exactly `projects:delete`;
 - `projects:*` covers `projects:delete`, `projects:read`, … (but **not** `projects:sub:deep` — the number of segments must match);
 - `*` covers everything.
+- a final `**` covers one or more segments: `platform:**` covers `platform:tenants` and `platform:tenants:suspend`, but not `platform`. It is valid only as the last segment after at least one other (`**`, `**:read`, `a:**:b` are refused).
 - a permission with an empty segment (`''`, `projects:`, `:read`, `a::b`) matches nothing — not even itself, and no wildcard covers it. The Gate refuses one with a `TypeError` in `can()`, grants and `roleCatalog`; `hasEmptySegment(permission)` checks it.
 
 ### Roles

@@ -227,13 +227,20 @@ const INVALID_PERMISSION = /[\s\p{Cc}]/u
  * `'a::b'`) — those never match anything, so checking or granting one is a bug.
  */
 function isValidPermission(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && !INVALID_PERMISSION.test(value) && !hasEmptySegment(value)
+  return typeof value === 'string' && value.length > 0 && !INVALID_PERMISSION.test(value) && !hasEmptySegment(value) && !misplacedGlobstar(value)
+}
+
+/** `'**'` is only valid as the final segment, after at least one other (`'platform:**'`). */
+function misplacedGlobstar(permission: string): boolean {
+  const parts = permission.split(':')
+  const index = parts.indexOf('**')
+  return index !== -1 && (index !== parts.length - 1 || index === 0)
 }
 
 function assertPermission(value: unknown, operation: string): asserts value is string {
   if (!isValidPermission(value)) {
     throw new TypeError(
-      `${operation}: a permission must be a non-empty string without whitespace, control characters or empty ":" segments`,
+      `${operation}: a permission must be a non-empty string without whitespace, control characters or empty ":" segments ("**" only as the last segment)`,
     )
   }
 }
@@ -579,7 +586,7 @@ function snapshotRoleCatalog(
     for (const permission of permissions as unknown[]) {
       if (!isValidPermission(permission)) {
         throw new TypeError(
-          `roleCatalog.${role} must contain only well-formed permissions (non-empty, no whitespace, no empty ":" segments)`,
+          `roleCatalog.${role} must contain only well-formed permissions (non-empty, no whitespace, no empty ":" segments, "**" only last)`,
         )
       }
     }
@@ -1363,7 +1370,9 @@ export interface AccessReport {
 /**
  * The permission pattern that matches exactly what both `a` and `b` match, or
  * `undefined` when nothing does. Segment-wise: `'*'` alone matches anything, a
- * `'*'` segment yields to the other side's segment, two literals must agree.
+ * `'*'` segment yields to the other side's segment, two literals must agree,
+ * and a final `'**'` (one or more segments) yields to whatever the other side
+ * has from there on.
  */
 function permissionMeet(a: string, b: string): string | undefined {
   if (!isValidPermission(a) || !isValidPermission(b)) return undefined
@@ -1371,15 +1380,27 @@ function permissionMeet(a: string, b: string): string | undefined {
   if (b === '*') return a
   const left = a.split(':')
   const right = b.split(':')
-  if (left.length !== right.length) return undefined
+  const leftOpen = left[left.length - 1] === '**'
+  const rightOpen = right[right.length - 1] === '**'
+  if ((leftOpen && left.length < 2) || (rightOpen && right.length < 2)) return undefined
+  const l = leftOpen ? left.slice(0, -1) : left
+  const r = rightOpen ? right.slice(0, -1) : right
+  if (!leftOpen && !rightOpen && l.length !== r.length) return undefined
+  // A closed pattern needs more segments than an open one's prefix.
+  if (leftOpen && !rightOpen && r.length <= l.length) return undefined
+  if (rightOpen && !leftOpen && l.length <= r.length) return undefined
   const out: string[] = []
-  for (let i = 0; i < left.length; i++) {
-    const l = left[i]!
-    const r = right[i]!
-    if (l === '*') out.push(r)
-    else if (r === '*' || r === l) out.push(l)
+  const length = Math.max(l.length, r.length)
+  for (let i = 0; i < length; i++) {
+    const ls = l[i]
+    const rs = r[i]
+    if (ls === undefined) out.push(rs!)
+    else if (rs === undefined) out.push(ls)
+    else if (ls === '*') out.push(rs)
+    else if (rs === '*' || rs === ls) out.push(ls)
     else return undefined
   }
+  if (leftOpen && rightOpen) out.push('**')
   return out.join(':')
 }
 

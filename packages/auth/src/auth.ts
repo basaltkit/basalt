@@ -1,6 +1,8 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { BasaltError, isProductionEnvironment, parseDuration, tryCtx, type DurationInput, type HookBus } from '@basaltkit/core'
-import { ScryptPasswordHasher, type PasswordHasher } from './hashing.js'
+import { ScryptPasswordHasher, type PasswordHasher, type PasswordVerifier } from './hashing.js'
+import { PasswordPolicyError, passwordSchema, type PasswordPolicy } from './password-policy.js'
+import type { z } from 'zod'
 import { LoginThrottle, type ThrottleStore } from './throttle.js'
 import { signJwt, TokenInvalidError, verifyJwt, type JwtClaims } from './jwt.js'
 import { checkCustomClaims, type TokenClaimsFn, type TokenClaimsReason } from './token-claims.js'
@@ -492,6 +494,13 @@ export interface AuthOptions {
   users: UserSource
   secret: string
   hasher?: PasswordHasher
+  /**
+   * Verifiers for hashes from a scheme the app is leaving (bcrypt from a
+   * previous stack: `bcryptVerifier(bcrypt.compare)`). Tried only when the
+   * main hasher refuses a hash the verifier recognizes; a login that passes
+   * this way re-hashes the password with `hasher` (BK-001).
+   */
+  legacyVerifiers?: readonly PasswordVerifier[]
   sessions?: SessionStore
   refreshTokens?: RefreshTokenStore
   accessTtl?: DurationInput
@@ -658,6 +667,7 @@ export const publicUser = (user: AuthUser): PublicUser => ({
 export class Auth {
   readonly users: UserSource
   private readonly hasher: PasswordHasher
+  private readonly legacyVerifiers: readonly PasswordVerifier[]
   private readonly sessions: SessionStore
   private readonly refreshTokens: RefreshTokenStore
   private readonly secret: string
@@ -697,6 +707,7 @@ export class Auth {
       throw new WeakJwtSecretError('too short')
     }
     this.hasher = options.hasher ?? new ScryptPasswordHasher()
+    this.legacyVerifiers = options.legacyVerifiers ?? []
     this.sessions = options.sessions ?? new MemorySessionStore()
     this.refreshTokens = options.refreshTokens ?? new MemoryRefreshTokenStore()
     this.accessTtl = options.accessTtl ?? '15m'
@@ -1157,7 +1168,41 @@ export class Auth {
       await this.hasher.verify(password, await this.dummyHash())
       return null
     }
-    return (await this.hasher.verify(password, user.passwordHash)) ? user : null
+    return (await this.verifyPassword(password, user.passwordHash)) ? user : null
+  }
+
+  /** The main hasher, then a legacy verifier that recognizes the hash. */
+  private async verifyPassword(password: string, hashed: string): Promise<boolean> {
+    if (await this.hasher.verify(password, hashed)) return true
+    for (const legacy of this.legacyVerifiers) {
+      if (legacy.canVerify(hashed)) return legacy.verify(password, hashed)
+    }
+    return false
+  }
+
+  /**
+   * Whether a hash that just verified should be replaced: the hasher says its
+   * parameters are outdated, or it is a legacy verifier's hash.
+   */
+  needsRehash(hashed: string): boolean {
+    if (this.hasher.needsRehash?.(hashed) === true) return true
+    return this.legacyVerifiers.some((legacy) => legacy.canVerify(hashed))
+  }
+
+  /**
+   * After a password checked out: stores a fresh hash when the old one is
+   * outdated (BK-001). Best effort — a store without `update`, or a failing
+   * write, never fails the sign-in; the next login tries again.
+   */
+  private async upgradeHash(user: AuthUser, password: string): Promise<void> {
+    if (!this.users.update || !this.needsRehash(user.passwordHash)) return
+    try {
+      const passwordHash = await this.hasher.hash(password)
+      await this.users.update(user.id, { passwordHash })
+      await this.hooks?.emit('auth:password_rehashed', { userId: user.id })
+    } catch {
+      // Keep the sign-in; the old hash still verifies.
+    }
   }
 
   private dummyHashPromise?: Promise<string>
@@ -1216,6 +1261,8 @@ export class Auth {
       await this.hooks?.emit('auth:login_failed', { email: key })
       throw new InvalidCredentialsError()
     }
+    // The password was right: replace an outdated hash now, while we have it.
+    await this.upgradeHash(user, password)
     // After the password, so only the account's owner learns it is disabled.
     await this.assertCanSignIn(user)
     await this.assertSignInMethod(user, { method: 'password' })
@@ -1579,6 +1626,33 @@ export class Auth {
       // their TTL expires (no-op unless a TokenVersionStore is configured).
       await this.tokenVersions?.increment(updated.id)
       await this.hooks?.emit('auth:password_reset', { user: publicUser(updated) })
+      return updated
+    })
+    return publicUser(user)
+  }
+
+  /**
+   * Sets another account's password, for an administrator (BK-009). The
+   * password must pass `policy` — the same `PasswordPolicy` or schema given to
+   * `authRoutes({ password })`, default at least 8 characters — or it throws
+   * {@link PasswordPolicyError} (400 `AUTH_PASSWORD_POLICY`). By default every
+   * session, refresh token and (with a `TokenVersionStore`) access token of
+   * the account is revoked, as a reset does; `revokeSessions: false` keeps
+   * them. Emits `auth:password_set`. Throws `AUTH_TOKEN_INVALID` (401) when
+   * the account does not exist.
+   */
+  async setPassword(
+    userId: string,
+    newPassword: string,
+    options: { revokeSessions?: boolean; policy?: PasswordPolicy | z.ZodType<string> } = {},
+  ): Promise<PublicUser> {
+    const checked = passwordSchema(options.policy).safeParse(newPassword)
+    if (!checked.success) throw new PasswordPolicyError(checked.error.issues)
+    const passwordHash = await this.hasher.hash(newPassword)
+    const user = await this.atomic(async () => {
+      const updated = await this.updateUser(userId, { passwordHash })
+      if (options.revokeSessions !== false) await this.revokeAllTokens(updated.id)
+      await this.hooks?.emit('auth:password_set', { user: publicUser(updated), revokedSessions: options.revokeSessions !== false })
       return updated
     })
     return publicUser(user)

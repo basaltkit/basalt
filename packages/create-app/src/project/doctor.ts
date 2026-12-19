@@ -70,8 +70,30 @@ export async function installedVersion(dir: string, name: string): Promise<strin
 }
 
 /**
- * Every installed version of each @basaltkit package: pnpm's virtual store
- * (`node_modules/.pnpm/@basaltkit+core@1.5.0…`) plus npm/yarn nesting one level deep.
+ * The @basaltkit versions a `pnpm-lock.yaml` resolves (lockfile v6 `/@basaltkit/core@1.5.0`
+ * and v9 `'@basaltkit/core@1.5.0'` keys, peer suffixes ignored).
+ */
+export function lockfileFrameworkVersions(lockfile: string): Map<string, Set<string>> {
+  const found = new Map<string, Set<string>>()
+  const key = /^ {2}'?\/?@basaltkit\/([a-z0-9][a-z0-9._-]*)@(\d+\.\d+\.\d+[^\s(':]*)/
+  for (const line of lockfile.split(/\r?\n/)) {
+    const match = key.exec(line)
+    if (!match) continue
+    const name = `@basaltkit/${match[1]}`
+    const set = found.get(name) ?? new Set<string>()
+    set.add(match[2] as string)
+    found.set(name, set)
+  }
+  return found
+}
+
+/**
+ * Every installed version of each @basaltkit package: with pnpm, what
+ * `pnpm-lock.yaml` resolves — NOT `node_modules/.pnpm`, where an install can
+ * leave orphaned folders of versions nothing uses any more (until `pnpm
+ * prune`), which reported duplicates that were not there. Without a lockfile,
+ * pnpm's virtual store (`node_modules/.pnpm/@basaltkit+core@1.5.0…`). Plus
+ * npm/yarn nesting one level deep.
  */
 async function installedFrameworkVersions(dir: string): Promise<Map<string, Set<string>>> {
   const found = new Map<string, Set<string>>()
@@ -80,10 +102,15 @@ async function installedFrameworkVersions(dir: string): Promise<Map<string, Set<
     set.add(version)
     found.set(name, set)
   }
-  const store = await readdir(join(dir, 'node_modules', '.pnpm')).catch(() => [] as string[])
-  for (const entry of store) {
-    const match = /^@basaltkit\+([^@]+)@(\d+\.\d+\.\d+[^_]*)/.exec(entry)
-    if (match) add(`@basaltkit/${match[1]}`, match[2] as string)
+  const lockfile = await readText(join(dir, 'pnpm-lock.yaml'))
+  if (lockfile !== undefined) {
+    for (const [name, versions] of lockfileFrameworkVersions(lockfile)) for (const version of versions) add(name, version)
+  } else {
+    const store = await readdir(join(dir, 'node_modules', '.pnpm')).catch(() => [] as string[])
+    for (const entry of store) {
+      const match = /^@basaltkit\+([^@]+)@(\d+\.\d+\.\d+[^_]*)/.exec(entry)
+      if (match) add(`@basaltkit/${match[1]}`, match[2] as string)
+    }
   }
   const scope = join(dir, 'node_modules', '@basaltkit')
   for (const entry of await readdir(scope).catch(() => [] as string[])) {
