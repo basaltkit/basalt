@@ -12,7 +12,7 @@ const generated = fileURLToPath(new URL('../generated/client/index.js', import.m
 describe.skipIf(!existsSync(generated))('modelFields on a real Prisma 7 client', () => {
   const client = async () => {
     const { PrismaClient } = (await import(generated)) as { PrismaClient: new (opts: unknown) => unknown }
-    return new PrismaClient({ adapter: new PrismaPg({ connectionString: 'postgresql://never:never@127.0.0.1:1/never' }) })
+    return new PrismaClient({ adapter: new PrismaPg({ connectionString: 'postgresql://127.0.0.1:1/never' }) })
   }
 
   it('reads every model, its table and its fields with their types', async () => {
