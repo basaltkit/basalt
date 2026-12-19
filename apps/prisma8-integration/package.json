@@ -14,11 +14,11 @@
   },
   "devDependencies": {
     "@basaltkit/tsconfig": "workspace:*",
-    "@prisma/cli-engine": "0.10.4",
-    "@types/node": "^26.6.5",
+    "@prisma/cli-engine": "0.11.0",
+    "@types/node": "^26.6.12",
     "@types/pg": "8.23.1",
     "prisma": "8.0.0-rc.36",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.5"
+    "vitest": "^5.1.2"
   }
 }
