@@ -27,3 +27,4 @@ export {
   type WriteOptions,
   type AppRegistration,
 } from './generate.js'
+export { parsePrismaSchema, PRISMA_SCALAR_TYPES, type PrismaSchemaInfo, type SchemaModel, type SchemaField, type SchemaRelation } from './prisma-schema.js'

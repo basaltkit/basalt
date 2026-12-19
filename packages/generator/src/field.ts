@@ -2,6 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { PRISMA_SCHEMA, type WriteOptions } from './generate.js'
 import { names, type Names } from './names.js'
+import { FIELD_TYPES, PRISMA, TS_ROW, ZOD, ZOD_INPUT, type FieldType } from './resource-fields.js'
 
 /**
  * `basalt make:field <Resource> <name>:<type>[?]` — one field added to a
@@ -15,8 +16,7 @@ import { names, type Names } from './names.js'
  * gets the list of places to edit by hand — never half a field.
  */
 
-export const FIELD_TYPES = ['string', 'text', 'int', 'float', 'boolean', 'datetime'] as const
-export type FieldType = (typeof FIELD_TYPES)[number]
+export { FIELD_TYPES, type FieldType } from './resource-fields.js'
 
 export interface FieldSpec {
   name: string
@@ -38,32 +38,6 @@ export function parseFieldSpec(spec: string): FieldSpec {
     throw new FieldSpecError(`"${m[1]}" is managed by the generated code; pick another name.`)
   }
   return { name: m[1]!, type, optional: m[3] === '?' }
-}
-
-const ZOD: Record<FieldType, string> = {
-  string: 'z.string()',
-  text: 'z.string()',
-  int: 'z.number().int()',
-  float: 'z.number()',
-  boolean: 'z.boolean()',
-  datetime: 'z.string()',
-}
-const ZOD_INPUT: Record<FieldType, string> = { ...ZOD, string: 'z.string().min(1)', datetime: 'z.iso.datetime()' }
-const PRISMA: Record<FieldType, string> = {
-  string: 'String',
-  text: 'String',
-  int: 'Int',
-  float: 'Float',
-  boolean: 'Boolean',
-  datetime: 'DateTime',
-}
-const TS_ROW: Record<FieldType, string> = {
-  string: 'string',
-  text: 'string',
-  int: 'number',
-  float: 'number',
-  boolean: 'boolean',
-  datetime: 'Date',
 }
 
 export interface FieldEdit {

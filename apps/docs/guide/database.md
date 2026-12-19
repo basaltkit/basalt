@@ -402,6 +402,77 @@ get in the way:
 MY_SHOP_DATABASE_URL=postgres://postgres:postgres@localhost:5432/my_shop pnpm test
 ```
 
+### A table you already have: `make:crud`
+
+`make:resource` starts a new model with one `name` field. For a model that is
+already in the schema — one you wrote, or one a migration from another stack
+brought — `make:crud` generates the same vertical from the model's own fields:
+
+```bash
+pnpm basalt make:crud StockBatch --tenant=column
+```
+
+```prisma
+model StockBatch {
+  id        String      @id @default(uuid())
+  tenantId  String
+  quantity  Int
+  price     Float?
+  status    BatchStatus @default(OPEN)
+  productId String
+  product   Product     @relation(fields: [productId], references: [id])
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+  deletedAt DateTime?
+}
+```
+
+It is `make:resource`'s templates, not a runtime CRUD: plain files in
+`src/modules/stock-batch/` that you edit like any other, wired into
+`src/app.ts`, with routes that require an authenticated user and the same
+security note. From the model:
+
+- each scalar becomes a schema field — `Int` → `z.number().int()`, an enum →
+  `z.enum([...])`, `DateTime` → an ISO string; `?` makes it nullable, and a
+  `@default` makes it optional on create;
+- `deletedAt DateTime?` turns on soft delete and the restore route;
+- the schema is never touched: the model is yours.
+
+It refuses what the templates cannot keep, with the fix: the model needs
+`id String @id`, `createdAt` and `updatedAt`; `--tenant=column` needs a
+`tenantId` column (a model in a tenant schema takes `--tenant=schema`). Fields
+it cannot express — relations, lists, `Json`, `Decimal`, `BigInt`, `Bytes` —
+are left out and listed, with a warning when one is required. `--schema=<file
+or folder>` reads another schema, such as a multi-file tenant schema.
+
+### Field metadata: `prisma:fields` and `modelFields()`
+
+Code that needs a model's fields — an import screen, an export, a filter
+builder — reads them from a generated file:
+
+```bash
+pnpm basalt prisma:fields          # writes src/generated/model-fields.ts
+pnpm basalt prisma:fields --check  # CI: exit 1 when the file is stale
+```
+
+```ts
+import { MODEL_FIELDS } from './generated/model-fields.js'
+
+const required = MODEL_FIELDS.StockBatch.filter((f) => f.isRequired && !f.hasDefault)
+```
+
+Every field carries `kind`, `type`, `isList`, `isRequired`, `hasDefault`,
+`isId`, `isUpdatedAt` and its `@map` column. It is plain data, typed, and
+works with any Prisma version, since it comes from the schema.
+
+At runtime, `modelFields(client, 'StockBatch')` from `@basaltkit/prisma` reads
+the same list from the generated client — the one place in the framework that
+touches Prisma's internal `_runtimeDataModel`. Prisma 5–7 put `name`, `kind`
+and `type` there; **Prisma 7 leaves out `isRequired` and `isList`**, so those
+are `undefined` rather than guessed. When you need them, use the generated
+file. A client without a data model (Prisma 8) throws
+`PRISMA_DATA_MODEL_UNAVAILABLE`, pointing at `prisma:fields`.
+
 ### In production
 
 `pnpm db:deploy` (`prisma migrate deploy`) applies the committed migrations —
