@@ -274,7 +274,7 @@ storagePlugin({
 | S3 | `@basaltkit/storage-s3` | AWS S3, MinIO, Cloudflare R2 (peers: `@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`) |
 | GCS | `@basaltkit/storage-gcs` | Google Cloud Storage (peer: `@google-cloud/storage`) |
 | Azure Blob | `@basaltkit/storage-azure` | Azure Blob (URLs assinados SAS; peer: `@azure/storage-blob`) |
-| Cloudinary | `@basaltkit/storage-cloudinary` | **Pré-lançamento, ainda não publicado** — APIs Upload e Admin da Cloudinary sobre `fetch`, sem SDK. URLs de download privados; sem `copy`, `putStream` nem `temporaryUploadUrl` ([capacidades][cld]) |
+| Cloudinary | `@basaltkit/storage-cloudinary` | **Pré-lançamento (0.x), ainda não validado numa conta real** — APIs Upload e Admin da Cloudinary sobre `fetch`, sem SDK. URLs de download privados; sem `copy`, `putStream` nem `temporaryUploadUrl` ([capacidades][cld]) |
 
 ### S3, MinIO e Cloudflare R2
 
