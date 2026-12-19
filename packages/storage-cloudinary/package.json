@@ -1,0 +1,52 @@
+{
+  "name": "@basaltkit/storage-cloudinary",
+  "version": "0.0.0",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "description": "Cloudinary driver for @basaltkit/storage — put/get/list/delete/stat, private download URLs and public delivery URLs over Cloudinary's Upload and Admin APIs, with fetch and no SDK.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@basaltkit/core": "workspace:^",
+    "@basaltkit/storage": "workspace:^"
+  },
+  "devDependencies": {
+    "@basaltkit/tsconfig": "workspace:^",
+    "@types/node": "^26.6.5",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/basaltkit/basalt.git",
+    "directory": "packages/storage-cloudinary"
+  },
+  "homepage": "https://github.com/basaltkit/basalt/tree/main/packages/storage-cloudinary#readme",
+  "bugs": "https://github.com/basaltkit/basalt/issues",
+  "keywords": [
+    "basalt",
+    "typescript",
+    "storage",
+    "cloudinary"
+  ],
+  "private": true
+}

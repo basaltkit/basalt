@@ -585,3 +585,11 @@ export {
   DbUnreachableError,
 } from './http-errors.js'
 export type { UniqueIndexLookup } from './http-errors.js'
+export {
+  modelFields,
+  runtimeModels,
+  ModelFieldsUnavailableError,
+  UnknownModelError,
+  type ModelField,
+  type RuntimeModel,
+} from './data-model.js'

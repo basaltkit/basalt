@@ -1,4 +1,5 @@
 import type { Names } from './names.js'
+import { DEFAULT_RESOURCE_FIELDS, entityLine, inputLine, mappedValue, rowMember, sampleValue, type ResourceField } from './resource-fields.js'
 
 /** A file the generator produces, path relative to the project root. */
 export interface GeneratedFile {
@@ -71,6 +72,12 @@ export interface GeneratorOptions {
    */
   softDelete?: boolean
   /**
+   * The resource's domain fields. Default: one required `name` string — what
+   * `make:resource` has always generated. `make:crud` passes the fields of the
+   * existing Prisma model.
+   */
+  fields?: readonly ResourceField[]
+  /**
    * Require an authenticated user on every generated route (`meta.auth`,
    * enforced by `@basaltkit/auth`'s `authPlugin`; the adapters refuse to boot
    * when no plugin enforces it). Default: `true` — secure by default. Pass
@@ -142,20 +149,23 @@ export function moduleFile(n: Names, artifact: ModuleArtifact): string {
 
 export function schemaFile(n: Names, options: GeneratorOptions = {}): GeneratedFile {
   const soft = options.softDelete ? '\n  deletedAt: z.string().nullable(),' : ''
+  const fields = options.fields ?? DEFAULT_RESOURCE_FIELDS
+  const entity = fields.map(entityLine).join('\n')
+  const input = fields.map(inputLine).join('\n')
   return {
     path: `${dir(n)}/${n.kebab}.schema.ts`,
     content: `import { z } from 'zod'
 
 export const ${n.pascal}Schema = z.object({
   id: z.string(),
-  name: z.string(),
+${entity}
   createdAt: z.string(),
   updatedAt: z.string(),${soft}
 })
 export type ${n.pascal} = z.infer<typeof ${n.pascal}Schema>
 
 export const Create${n.pascal}Schema = z.object({
-  name: z.string().min(1),
+${input}
 })
 export type Create${n.pascal}Input = z.infer<typeof Create${n.pascal}Schema>
 
@@ -173,19 +183,19 @@ const repositoryInterface = (n: Names, soft: boolean): string => `export interfa
   delete(id: string): Promise<boolean>${soft ? '\n  restore(id: string): Promise<boolean>' : ''}
 }`
 
-function prismaRepository(n: Names, soft: boolean, prismaClient?: PrismaClientRef, tenant?: TenantMode): string {
+function prismaRepository(n: Names, soft: boolean, prismaClient?: PrismaClientRef, tenant?: TenantMode, fields: readonly ResourceField[] = DEFAULT_RESOURCE_FIELDS): string {
+  const members = fields.map((f) => `${rowMember(f)}; `).join('')
   const rowType = soft
-    ? '{ id: string; name: string; createdAt: Date; updatedAt: Date; deletedAt: Date | null }'
-    : '{ id: string; name: string; createdAt: Date; updatedAt: Date }'
+    ? `{ id: string; ${members}createdAt: Date; updatedAt: Date; deletedAt: Date | null }`
+    : `{ id: string; ${members}createdAt: Date; updatedAt: Date }`
+  const mapped = fields.map((f) => `  ${f.name}: ${mappedValue(f)},\n`).join('')
   const mapper = soft
     ? `  id: r.id,
-  name: r.name,
-  createdAt: r.createdAt.toISOString(),
+${mapped}  createdAt: r.createdAt.toISOString(),
   updatedAt: r.updatedAt.toISOString(),
   deletedAt: r.deletedAt ? r.deletedAt.toISOString() : null,`
     : `  id: r.id,
-  name: r.name,
-  createdAt: r.createdAt.toISOString(),
+${mapped}  createdAt: r.createdAt.toISOString(),
   updatedAt: r.updatedAt.toISOString(),`
   if (tenant === 'column') return tenantPrismaRepository(n, soft, rowType, mapper, prismaClient)
   const listCall = soft ? 'findMany({ where: { deletedAt: null } })' : 'findMany()'
@@ -569,7 +579,7 @@ export function repositoryFile(n: Names, options: GeneratorOptions = {}): Genera
   return {
     path: `${dir(n)}/${n.kebab}.repository.ts`,
     content: options.prisma
-      ? prismaRepository(n, soft, options.prismaClient, tenantMode(options))
+      ? prismaRepository(n, soft, options.prismaClient, tenantMode(options), options.fields)
       : usesSqlite(options)
         ? sqliteRepository(n, soft, sqliteTenant(options))
         : memoryRepository(n, soft, tenantMode(options) !== undefined),
@@ -888,6 +898,15 @@ ${restoreRoute}]${authApply}
 
 export function testFile(n: Names, options: GeneratorOptions = {}): GeneratedFile {
   const auth = options.auth !== false
+  // The bodies the test sends: a string field it can follow through create and
+  // update (\`name\` by default), plus a sample of every other required field.
+  const fields = options.fields ?? DEFAULT_RESOURCE_FIELDS
+  const probe = fields.find((f) => f.type === 'string' || f.type === 'text')
+  const others = fields.filter((f) => f !== probe && !f.optional && !f.hasDefault)
+  const literal = (members: string[]) => (members.length ? `{ ${members.join(', ')} }` : '{}')
+  const body = (label: string) => literal([...(probe ? [probe] : []), ...others].map((f) => `${f.name}: ${sampleValue(f, label)}`))
+  const patch = (label: string) => literal(probe ? [`${probe.name}: ${sampleValue(probe, label)}`] : [])
+  const reads = (subject: string, label: string) => (probe ? `expect(${subject}.json().${probe.name}).toBe('${label}')` : `expect(${subject}.json().id).toBe(id)`)
   const tenant = tenantMode(options) !== undefined
   // A Prisma-backed resource is tested against the app's database: rows
   // outlive the run, so tenants are unique per run and counts are relative.
@@ -924,7 +943,7 @@ const testAuth = definePlugin({
   it('rejects anonymous callers', async () => {
     const app = await boot()
     expect((await app.get('/${n.pluralKebab}'${tenant ? `, { tenant: ${acme} }` : ''})).statusCode).toBe(401)
-    expect((await app.post('/${n.pluralKebab}', { name: 'x' }${tenant ? `, { tenant: ${acme} }` : ''})).statusCode).toBe(401)
+    expect((await app.post('/${n.pluralKebab}', ${body('x')}${tenant ? `, { tenant: ${acme} }` : ''})).statusCode).toBe(401)
     await app.shutdown()
   })`
     : ''
@@ -933,15 +952,15 @@ const testAuth = definePlugin({
 
   it('keeps each tenant\\'s rows invisible to other tenants', async () => {
     const app = (await boot())${actor}
-    const created = await app.post('/${n.pluralKebab}', { name: 'Acme only' })
+    const created = await app.post('/${n.pluralKebab}', ${body('Acme only')})
     const id = created.json().id
 
     const other = { ${auth ? "user: { id: 'user-2' }, " : ''}tenant: ${globex} }
     expect((await app.get('/${n.pluralKebab}', other)).json()).toHaveLength(0)
     expect((await app.get(\`/${n.pluralKebab}/\${id}\`, other)).statusCode).toBe(404)
-    expect((await app.patch(\`/${n.pluralKebab}/\${id}\`, { name: 'Hijacked' }, other)).statusCode).toBe(404)
+    expect((await app.patch(\`/${n.pluralKebab}/\${id}\`, ${patch('Hijacked')}, other)).statusCode).toBe(404)
     expect((await app.delete(\`/${n.pluralKebab}/\${id}\`, other)).statusCode).toBe(404)
-    expect((await app.get(\`/${n.pluralKebab}/\${id}\`)).json().name).toBe('Acme only')
+    ${reads(`(await app.get(\`/${n.pluralKebab}/\${id}\`))`, 'Acme only')}
 
     await app.shutdown()
   })`
@@ -977,15 +996,15 @@ describe${database ? '.skipIf(!client)' : ''}('${n.kebab} resource', () => {
   it('creates, lists, fetches, updates and deletes', async () => {
     const app = (await boot())${actor}
 ${before}
-    const created = await app.post('/${n.pluralKebab}', { name: 'First' })
+    const created = await app.post('/${n.pluralKebab}', ${body('First')})
     expect(created.statusCode).toBe(201)
     const id = created.json().id
 
     expect((await app.get('/${n.pluralKebab}')).json()).toHaveLength(${count(' + 1')})
-    expect((await app.get(\`/${n.pluralKebab}/\${id}\`)).json().name).toBe('First')
+    ${reads(`(await app.get(\`/${n.pluralKebab}/\${id}\`))`, 'First')}
 
-    const updated = await app.patch(\`/${n.pluralKebab}/\${id}\`, { name: 'Renamed' })
-    expect(updated.json().name).toBe('Renamed')
+    const updated = await app.patch(\`/${n.pluralKebab}/\${id}\`, ${patch('Renamed')})
+    ${probe ? reads('updated', 'Renamed') : 'expect(updated.statusCode).toBe(200)'}
 
     expect((await app.delete(\`/${n.pluralKebab}/\${id}\`)).statusCode).toBe(204)
     expect((await app.get('/${n.pluralKebab}')).json()).toHaveLength(${count('')})

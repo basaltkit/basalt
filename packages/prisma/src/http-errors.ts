@@ -1,4 +1,5 @@
 import { BasaltError } from '@basaltkit/core'
+import { runtimeModels } from './data-model.js'
 
 /**
  * Prisma errors a client caused, given the status they deserve.
@@ -132,15 +133,6 @@ function uniqueFields(meta: unknown, lookup?: UniqueIndexLookup): string[] | und
   return fields.length === target.length ? fields : undefined
 }
 
-/**
- * The part of Prisma's runtime data model read here (`client._runtimeDataModel`,
- * Prisma 5–7). The generated client ships a slim one: models with their table
- * (`dbName`) and fields with their names — no unique indexes, no column names.
- */
-interface DataModelShape {
-  models?: Record<string, { dbName?: string | null; fields?: ReadonlyArray<{ name: string; kind?: string }> }>
-}
-
 /** PostgreSQL's identifier limit: a longer name was cut, and its fields can no longer be read from it. */
 const MAX_IDENTIFIER = 63
 
@@ -165,19 +157,16 @@ export class UniqueIndexes {
   private readonly seen = new WeakSet<object>()
 
   learn(client: unknown): void {
-    if (client === null || typeof client !== 'object') return
-    let dataModel: DataModelShape | undefined
-    try {
-      dataModel = (client as { _runtimeDataModel?: DataModelShape })._runtimeDataModel
-    } catch {
-      return
-    }
-    if (!dataModel || typeof dataModel !== 'object' || this.seen.has(dataModel)) return
-    this.seen.add(dataModel)
-    for (const [modelName, model] of Object.entries(dataModel.models ?? {})) {
-      const fields = new Set((model.fields ?? []).filter((f) => f.kind === undefined || f.kind === 'scalar' || f.kind === 'enum').map((f) => f.name))
+    // Read through the data-model adapter (BK-015), the one module that
+    // touches the client's internals; it caches per data model, so a client
+    // learned twice adds nothing.
+    const models = runtimeModels(client)
+    if (models === undefined || this.seen.has(models)) return
+    this.seen.add(models)
+    for (const [modelName, model] of models) {
+      const fields = new Set(model.fields.filter((f) => f.kind === 'scalar' || f.kind === 'enum').map((f) => f.name))
       const list = this.models.get(modelName) ?? []
-      list.push({ table: model.dbName ?? modelName, fields })
+      list.push({ table: model.table, fields })
       this.models.set(modelName, list)
     }
   }
