@@ -1,5 +1,13 @@
 # @basaltkit/ai
 
+## 1.9.3
+
+### Patch Changes
+
+- e1faa44: Project context reads `schema.prisma` through `@basaltkit/generator`'s `parsePrismaSchema()` instead of its own parser.
+- Updated dependencies [e1faa44]
+  - @basaltkit/generator@1.11.0
+
 ## 1.9.2
 
 ### Patch Changes

@@ -1,5 +1,17 @@
 # @basaltkit/prisma
 
+## 4.7.0
+
+### Minor Changes
+
+- c70a5f9: **`tenant:migration:new` keeps hand-written indexes.** An index written in a migration's SQL because `schema.prisma` cannot express it (a unique over `COALESCE(...)`, a partial index) was dropped by the next generated migration. `tenantMigrationNewCommand({ keepIndexes })` leaves those `DROP INDEX` statements out, and any other index a migration drops is now printed as a warning. `filterDroppedIndexes(sql, keep)` is exported.
+  
+  **The scratch schema's name is exported.** `AUTHORING_SCHEMA_PREFIX` (`_basalt_authoring_`) and `AUTHORING_SCHEMA_PATTERN` let a tenant `prisma.config.ts` that only accepts tenant schemas also accept the authoring run.
+- e1faa44: `modelFields(client, model)` and `runtimeModels(client)` (BK-015): a model's fields and table as the generated client describes them. The one module that reads Prisma's internal `_runtimeDataModel` — the P2002 field mapping now goes through it too. Prisma 7's data model carries no `isRequired`/`isList`, so those stay `undefined` instead of being guessed; a client with no data model throws `PRISMA_DATA_MODEL_UNAVAILABLE`, pointing at `basalt prisma:fields`.
+- 387a286: **Tenant schemas migrate in parallel without P1002 (BK-005).** `prisma migrate deploy` takes one advisory lock for the whole database and gives up after about 10 seconds. In schema mode each tenant has its own `_prisma_migrations`, so that lock only queued unrelated tenants, and tenants provisioned or migrated at the same time failed with `P1002`.
+  
+  When `provision` is a `PrismaClient`, `migrateTenants` (and so `tenant:migrate` and provisioning) now migrates each tenant while a transaction holds `pg_advisory_xact_lock` on that tenant's schema, and turns Prisma's database-wide lock off for the run (`PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK=1`, unless your `env` sets it). The same schema is still never migrated twice at once. Options: `schemaLock: { timeoutMs }` bounds one tenant's migration (default 10 minutes); `schemaLock: false` keeps Prisma's lock. New exports: `withSchemaMigrationLock(client, schema, fn)` and `SCHEMA_MIGRATION_LOCK`. `MigrateFn` receives `schemaLocked: true` when the lock is held.
+
 ## 4.6.0
 
 ### Minor Changes
