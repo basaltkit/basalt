@@ -32,8 +32,15 @@ describe.skipIf(!hasPm2)('pm2 runtime with real pm2', () => {
   async function waitForSecret(secret: string): Promise<{ secret: string; nodeEnv: string }> {
     for (let i = 0; i < 100; i += 1) {
       if (existsSync(seen)) {
-        const value = JSON.parse(readFileSync(seen, 'utf8')) as { secret: string; nodeEnv: string }
-        if (value.secret === secret) return value
+        // The app may be mid-write (a restart, a resurrect): an empty or partial
+        // file is not an answer yet — read it again on the next tick.
+        let value: { secret: string; nodeEnv: string } | undefined
+        try {
+          value = JSON.parse(readFileSync(seen, 'utf8')) as { secret: string; nodeEnv: string }
+        } catch {
+          value = undefined
+        }
+        if (value?.secret === secret) return value
       }
       await new Promise((r) => setTimeout(r, 100))
     }
