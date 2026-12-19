@@ -214,8 +214,8 @@ export function authPlugin(pluginOptions: AuthPluginOptions) {
           const user = await auth.users.findById(claims.sub)
           if (user) {
             // A deactivated account's outstanding access tokens stop working
-            // now, not when they expire.
-            await auth.assertCanSignIn(user)
+            // now, not when they expire — with a 401, so the client signs out.
+            await auth.assertCanSignIn(user, { status: 401 })
             context.user = publicUser(user)
             if (isAmr(claims.amr)) context.amr = claims.amr
           }

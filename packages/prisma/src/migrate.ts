@@ -43,6 +43,12 @@ export type MigrateFn = (info: {
   tenantId: string
   url: string
   schema?: string
+  /**
+   * The caller holds a lock for this tenant's schema for the whole call (see
+   * `MigrateTenantsOptions.schemaLock`), so the migrator may skip Prisma's
+   * database-wide advisory lock — `prismaMigrator` then does.
+   */
+  schemaLocked?: boolean
 }) => Promise<void>
 
 export interface MigrateTenantsOptions {
@@ -68,6 +74,63 @@ export interface MigrateTenantsOptions {
    * `PrismaClient` can). Set to false if a tenant legitimately starts empty.
    */
   verifyTables?: boolean
+  /**
+   * Schema mode: lock each tenant's SCHEMA, not the whole database (BK-005).
+   *
+   * `prisma migrate deploy` takes one database-wide advisory lock and waits
+   * only ~10 s for it. In schema mode every tenant has its own
+   * `_prisma_migrations`, so that lock protects nothing between tenants — it
+   * only serializes them, and tenants provisioned or migrated at the same time
+   * (concurrency, two replicas, a create during a migrate-all) fail with P1002.
+   *
+   * With this on, each tenant migrates inside a transaction on `provision`
+   * that holds `pg_advisory_xact_lock` on that schema alone: two runs on the
+   * SAME schema still wait for each other, different schemas run in parallel,
+   * and Prisma's global lock is turned off for that run
+   * (`PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK`). The lock is released with the
+   * transaction, even if the process dies.
+   *
+   * Default: on when `provision` can open a transaction (a `PrismaClient`
+   * can); otherwise Prisma's database-wide lock stays. `false` keeps Prisma's
+   * lock. `{ timeoutMs }` bounds one tenant's migration (default 10 minutes).
+   */
+  schemaLock?: boolean | { timeoutMs?: number }
+}
+
+/** A client that can hold a per-schema lock for the length of a migration. */
+interface SchemaLocker {
+  $transaction<T>(
+    fn: (tx: SchemaProvisioner) => Promise<T>,
+    options?: { maxWait?: number; timeout?: number },
+  ): Promise<T>
+}
+
+const canLock = (client: unknown): client is SchemaLocker =>
+  typeof (client as SchemaLocker | null)?.$transaction === 'function'
+
+/** Advisory-lock namespace (first key) of tenant-schema migrations. */
+export const SCHEMA_MIGRATION_LOCK = 'basalt:tenant-migrate'
+
+/**
+ * Runs `fn` while holding a transaction-scoped advisory lock on `schema`.
+ * Exported for tests and for apps that migrate a schema by their own means.
+ */
+export async function withSchemaMigrationLock<T>(
+  client: SchemaLocker,
+  schema: string,
+  fn: () => Promise<T>,
+  options: { timeoutMs?: number } = {},
+): Promise<T> {
+  const timeout = options.timeoutMs ?? 10 * 60_000
+  return client.$transaction(
+    async (tx) => {
+      // Two keys: our namespace and the schema, so the lock can never collide
+      // with an app's own single-key advisory locks.
+      await tx.$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))', SCHEMA_MIGRATION_LOCK, schema)
+      return fn()
+    },
+    { maxWait: 60_000, timeout },
+  )
 }
 
 /**
@@ -104,7 +167,21 @@ export async function migrateTenants(
         if (target.mode === 'schema' && target.provision && schema) {
           await provisionTenantSchema(target.provision, schema)
         }
-        await migrate({ tenantId, url, ...(schema ? { schema } : {}) })
+        const lockWith =
+          target.mode === 'schema' && schema && options.schemaLock !== false && canLock(target.provision)
+            ? target.provision
+            : undefined
+        if (lockWith && schema) {
+          const timeoutMs = typeof options.schemaLock === 'object' ? options.schemaLock.timeoutMs : undefined
+          await withSchemaMigrationLock(
+            lockWith,
+            schema,
+            () => migrate({ tenantId, url, schema, schemaLocked: true }),
+            timeoutMs !== undefined ? { timeoutMs } : {},
+          )
+        } else {
+          await migrate({ tenantId, url, ...(schema ? { schema } : {}) })
+        }
         if (
           options.verifyTables !== false &&
           target.mode === 'schema' &&
@@ -179,10 +256,14 @@ export interface PrismaMigratorOptions {
  * live database) — the orchestration around it is what's tested.
  */
 export function prismaMigrator(options: PrismaMigratorOptions = {}): MigrateFn {
-  return async ({ url }) => {
-    await execFileAsync('npx', localPrismaArgs(prismaMigrateArgs(options).slice(1)), {
-      env: prismaMigrateEnv(options, url),
-    })
+  return async ({ url, schemaLocked }) => {
+    const env = prismaMigrateEnv(options, url)
+    // The caller holds this schema's lock: Prisma's database-wide one would
+    // only serialize unrelated tenants (BK-005). An explicit `env` wins.
+    if (schemaLocked && options.env?.['PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK'] === undefined) {
+      env['PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK'] = '1'
+    }
+    await execFileAsync('npx', localPrismaArgs(prismaMigrateArgs(options).slice(1)), { env })
   }
 }
 

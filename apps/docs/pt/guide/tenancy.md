@@ -100,7 +100,10 @@ e há dois tipos de resolver:
 Assim, `nosuch.basalt.app` com `x-tenant-id: globex` **não** é `globex`, e um header nunca
 se sobrepõe a `acme.basalt.app`. Uma referência cujo id falha a gramática de ids de tenant
 (ver abaixo), ou cujo domínio não é um hostname válido, conta como não encontrada e nunca
-chega à source.
+chega à source. Um id que a gramática só recusa por causa da caixa é primeiro convertido
+para minúsculas: `x-tenant-id: ACME` e `/t/Acme/` designam o tenant `acme`, tal como já
+acontece com um Host em maiúsculas. Um `validateTenantId` personalizado que aceite
+maiúsculas mantém o id exacto.
 
 ```ts
 import {

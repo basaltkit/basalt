@@ -101,7 +101,10 @@ and resolvers come in two kinds:
 So `nosuch.basalt.app` with `x-tenant-id: globex` is **not** `globex`, and a
 header can never override `acme.basalt.app`. A reference whose id fails the
 tenant-id grammar (see below), or whose domain is not a valid hostname, counts as
-not found and never reaches the source.
+not found and never reaches the source. An id the grammar refuses only because
+of its case is folded first: `x-tenant-id: ACME` and `/t/Acme/` name tenant
+`acme`, as an oddly-cased Host already does. A custom `validateTenantId` that
+admits mixed case keeps the id exact.
 
 ```ts
 import {

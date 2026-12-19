@@ -594,12 +594,28 @@ export class Tenancy {
     await Promise.all(workers)
   }
 
+  /**
+   * The id a resolver read, in the grammar's form — or null when it cannot
+   * name a tenant. An id the grammar refuses as given but accepts lowercased
+   * is folded: `X-Tenant-ID: ACME` or `/t/Acme/` names tenant `acme`, as an
+   * oddly-cased Host already does for `subdomainResolver`. Folding only
+   * happens when the raw id is refused, so a custom `validateTenantId` that
+   * admits mixed-case legacy ids keeps them exact, and no two ids the grammar
+   * accepts can ever be folded into each other.
+   */
+  private canonicalId(raw: string): string | null {
+    if (this.validateTenantId(raw)) return raw
+    const lower = raw.toLowerCase()
+    return lower !== raw && this.validateTenantId(lower) ? lower : null
+  }
+
   private async load(ref: TenantRef): Promise<Tenant | null> {
     if ('id' in ref) {
       // Client-supplied ids (`x-tenant-id: ../x`, a 10 KB string) never reach
       // the source: an id outside the grammar cannot name a tenant.
-      if (typeof ref.id !== 'string' || !this.validateTenantId(ref.id)) return null
-      return this.source.find(ref.id)
+      if (typeof ref.id !== 'string') return null
+      const id = this.canonicalId(ref.id)
+      return id === null ? null : this.source.find(id)
     }
     if (!this.source.findByDomain || typeof ref.domain !== 'string') return null
     const domain = tryNormalizeDomain(ref.domain)

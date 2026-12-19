@@ -643,7 +643,7 @@ Options (`AuthOptions` / `AuthPluginOptions` — the plugin accepts the same min
 | `sessionTtl` | `DurationInput` | No | `'30d'` | Session validity (absolute). |
 | `sessionIdleTtl` | `DurationInput` | No | — | Idle timeout: a session unused for longer is refused and deleted. Needs a session store with `touch` (memory, auth-sqlite, auth-prisma with `trackSessionActivity`); fails at boot otherwise. |
 | `sessionCookie` | `SessionCookieOptions` | No | `basalt_session`, `HttpOnly`, `SameSite=Lax`, `Path=/` | Browser session cookie attributes. `Secure` defaults on unless `NODE_ENV` is explicitly `development`/`test`. A `__Host-`/`__Secure-` name implies `Secure` (and `Path=/` for `__Host-`); a contradicting `secure: false` or `__Host-` path refuses the boot (`AUTH_SESSION_COOKIE_INVALID`, `SessionCookieConfigError`) — use `name: isProd ? '__Host-sid' : 'sid'`. |
-| `loginThrottle` | `LoginThrottle \| false` | No | active (5/15min) | Anti brute-force lockout; `false` disables it. |
+| `loginThrottle` | `LoginThrottle \| false` | No | active (5/15min) | Anti brute-force lockout per account: the email, scoped by the request's tenant when there is one; `false` disables it. |
 | `throttleStore` | `ThrottleStore` | No | in-memory, per process | Counters of the default login / per-IP / email-request throttles — `RedisThrottleStore` for one budget across replicas. |
 | `requireMfa` | `boolean \| (user, context) => boolean \| Promise<boolean>` | No | off | Plugin only. Require a sign-in with MFA on every authenticated route except `meta.mfa: false` ones. |
 | `tokens` | `AuthTokenStore` | No | `MemoryAuthTokenStore` | Verification/reset tokens. `markUsed` must be a **compare-and-swap** — see below. |
@@ -737,7 +737,7 @@ If you implement your own store, do the same. Returning `void` keeps the older r
 | `AuthRequiredError` | `AUTH_REQUIRED` | 401 |
 | `TokenInvalidError` / `TokenExpiredError` | `AUTH_TOKEN_INVALID` / `AUTH_TOKEN_EXPIRED` | 401 |
 | `AuthTokenInvalidError` (verification/reset links) | `AUTH_TOKEN_INVALID` | 400 |
-| `AccountDisabledError` | `AUTH_ACCOUNT_DISABLED` | 403 (the `canSignIn` policy refused the account — on login, refresh, sessions and every authenticated request; see [Disabled accounts](https://basaltkit-docs.pages.dev/guide/auth#can-sign-in)) |
+| `AccountDisabledError` | `AUTH_ACCOUNT_DISABLED` | 403 at login, social login and `createSession()`; 401 on a held bearer token, session or refresh token, so the client signs out (the `canSignIn` policy refused the account; see [Disabled accounts](https://basaltkit-docs.pages.dev/guide/auth#can-sign-in)) |
 | `UserUpdateUnsupportedError` | `AUTH_UPDATE_UNSUPPORTED` | 500 |
 | `MfaRequiredError` / `MfaInvalidCodeError` / `MfaNotEnrolledError` | `AUTH_MFA_*` | 401/401/400 |
 | `MfaStepUpRequiredError` / `MfaEnrollmentRequiredError` | `AUTH_MFA_REQUIRED` / `AUTH_MFA_ENROLLMENT_REQUIRED` | 403/403 |

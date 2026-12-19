@@ -696,6 +696,25 @@ um `PrismaClient` consegue, por isso `provision: admin` chega. É uma query ao
 tenant sem abortar o resto da execução. Passa `verifyTables: false` se um tenant
 começar legitimamente vazio.
 
+### Os tenants migram em paralelo: um lock por schema {#schema-lock}
+
+O `prisma migrate deploy` obtém UM advisory lock para a base de dados inteira e
+desiste ao fim de cerca de 10 segundos (`P1002`). Em modo schema cada tenant tem
+a sua própria `_prisma_migrations`, por isso esse lock não protege nada entre
+tenants: só os põe em fila, e os tenants provisionados ou migrados ao mesmo tempo
+(a concorrência por omissão de 5, duas réplicas a arrancar, um `create()` durante
+um `tenant:migrate`) excedem o tempo de espera.
+
+Por isso, quando o `provision` é um `PrismaClient`, o `migrateTenants` bloqueia o
+**schema** de cada tenant: a migração corre enquanto uma transacção no
+`provision` mantém o `pg_advisory_xact_lock` desse schema, e o lock global do
+Prisma fica desligado nessa execução (`PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK=1`).
+Duas execuções sobre o mesmo schema continuam a esperar uma pela outra; schemas
+diferentes avançam em paralelo. O lock é libertado com a transacção, mesmo que o
+processo morra. Não há nada a configurar; `schemaLock: { timeoutMs }` limita a
+migração de um tenant (por omissão 10 minutos), e `schemaLock: false` repõe o
+lock do Prisma.
+
 ::: tip É por isto que a verificação conta tabelas, e não migrações
 O `prisma db push` cria as tabelas diretamente a partir do `schema.prisma`, sem
 histórico de migrações nenhum. Perguntar "as migrações foram aplicadas?" daria

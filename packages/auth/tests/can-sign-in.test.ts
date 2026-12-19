@@ -45,8 +45,9 @@ describe('Auth({ canSignIn })', () => {
     const { tokens } = await auth.login('a@x.test', 'password123')
     const session = await auth.createSession(user.id)
     disabled.add(user.id)
-    await expect(auth.refresh(tokens.refreshToken)).rejects.toBeInstanceOf(AccountDisabledError)
-    await expect(auth.sessionAuth(session.id)).rejects.toBeInstanceOf(AccountDisabledError)
+    await expect(auth.refresh(tokens.refreshToken)).rejects.toMatchObject({ status: 401, code: 'AUTH_ACCOUNT_DISABLED' })
+    await expect(auth.sessionAuth(session.id)).rejects.toMatchObject({ status: 401, code: 'AUTH_ACCOUNT_DISABLED' })
+    await expect(auth.createSession(user.id)).rejects.toMatchObject({ status: 403, code: 'AUTH_ACCOUNT_DISABLED' })
     await expect(auth.createSession(user.id)).rejects.toBeInstanceOf(AccountDisabledError)
     // re-enabled: the session works again, the refresh family stays revoked
     disabled.delete(user.id)
@@ -80,7 +81,8 @@ describe('Auth({ canSignIn })', () => {
     expect((await server.inject({ method: 'GET', url: '/me2', headers })).statusCode).toBe(200)
     disabled.add(user.id)
     const refused = await server.inject({ method: 'GET', url: '/me2', headers })
-    expect(refused.statusCode).toBe(403)
+    // 401, not 403: a held token stopped working, so the client signs out.
+    expect(refused.statusCode).toBe(401)
     expect(refused.json().error.code).toBe('AUTH_ACCOUNT_DISABLED')
     await app.shutdown()
   })

@@ -582,8 +582,11 @@ authPlugin({
 
 É perguntada em todas as entradas: login com password, login social e SSO,
 refresh, `createSession()`, e em cada pedido que traga um bearer token ou uma
-sessão. Uma conta recusada recebe `403 AUTH_ACCOUNT_DISABLED`
-(`AccountDisabledError`); um refresh recusado também revoga a família do token,
+sessão. Uma conta recusada recebe `AUTH_ACCOUNT_DISABLED`
+(`AccountDisabledError`): `403` no login, no login social e no `createSession()`,
+onde a entrada é recusada; `401` num bearer token, numa sessão ou num refresh
+token que o cliente já tem, para que o cliente o trate como sessão terminada e
+volte ao login em vez de mostrar "sem permissão". Um refresh recusado também revoga a família do token,
 para que o refresh token antigo não possa ser reutilizado mais tarde. A política
 lê o `PublicUser` que o teu store devolve: guarda no store o campo que ela
 verifica, para que uma alteração se veja no pedido seguinte. O
@@ -1767,6 +1770,12 @@ de pedidos em paralelo não consegue fazer mais tentativas do que o orçamento. 
 throttle guarda digests SHA-256 dos identificadores, nunca o email em bruto, e no
 máximo `maxEntries` (100 000) deles.
 
+**Por tenant.** Quando o pedido tem um tenant (`ctx().tenant`), a chave da conta é o
+tenant mais o email. Com um schema ou uma base de dados por tenant, o mesmo endereço é
+uma conta diferente em cada tenant, por isso as falhas contra `bob@x.test` num tenant
+nunca bloqueiam `bob@x.test` noutro. O plano central, sem tenant, mantém só o email. O
+orçamento por IP continua global.
+
 **O `AUTH_MFA_REQUIRED` também conta.** Numa conta com MFA essa resposta só
 aparece com a password *certa*, por isso é um oráculo de password — o mesmo que
 qualquer login MFA em dois passos tem. Por isso gasta os orçamentos por conta e
@@ -1831,7 +1840,7 @@ plugin fornece:
 | `sessionCookie` | `SessionCookieOptions` | `basalt_session`, `HttpOnly`, `SameSite=Lax`, `Path=/` | Atributos do cookie de sessão; `Secure` activo por omissão salvo com `NODE_ENV` explicitamente `development`/`test`. Um nome `__Host-`/`__Secure-` implica `Secure` (e `Path=/` para `__Host-`); um `secure: false` ou um path `__Host-` contraditório recusa o arranque (`AUTH_SESSION_COOKIE_INVALID`) |
 | `verificationTtl` | `DurationInput` | `'24h'` | Duração do link de verificação de email |
 | `resetTtl` | `DurationInput` | `'1h'` | Duração do link de reposição de password; mantém-na curta |
-| `loginThrottle` | `LoginThrottle \| false` | `new LoginThrottle()` (5 por 15m, por email) | Bloqueio por força bruta por email. `false` desativa-o — só em testes |
+| `loginThrottle` | `LoginThrottle \| false` | `new LoginThrottle()` (5 por 15m, por email, por tenant) | Bloqueio por força bruta por conta (o email, no âmbito do tenant do pedido). `false` desativa-o — só em testes |
 | `emailRequestThrottle` | `LoginThrottle \| false` | 3 por 15m, por conta e finalidade | Limita emails de reposição/verificação; acima do orçamento o pedido é ignorado em silêncio e o link em vigor continua válido |
 | `throttleStore` | `ThrottleStore` | em memória, por processo | Onde os throttles **por omissão** guardam os contadores — `RedisThrottleStore` para um só orçamento entre réplicas. Ver [Entre réplicas](#across-replicas-a-shared-throttlestore) |
 | `requireMfa` (plugin) | `boolean \| (user, context) => boolean \| Promise<boolean>` | — (desligado) | Exige uma entrada com MFA em todas as rotas autenticadas exceto as `meta.mfa: false` — ver [Exigir MFA por política](#requiring-mfa-by-policy) |
