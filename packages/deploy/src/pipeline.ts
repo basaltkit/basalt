@@ -7,7 +7,7 @@ import { caddyPreflight } from './caddy.js'
 import { backupDatabase, backupDir, backupPlaceFindings, restoreCommand, latestDump, offsiteCopy, restoreDrill, verifyDump } from './backup.js'
 import { lockfileFindings, tlsFindings, toolingFindings } from './checks.js'
 import { composeBuild, composeEnv, composeHealthy, composeOf, composePreflight, composeRelease, composeStatus, logFindings, pruneImages, colourService, composeStartColour, composeStopService, composeZeroFindings } from './compose.js'
-import { definedEntries, isBranchName, processName, REMOTE_NAME, vhostName } from './config.js'
+import { definedEntries, extraProcesses, isBranchName, processName, REMOTE_NAME, vhostName } from './config.js'
 import { DeployAbortedError, DeployError, errors, report, throwIfAborted, type AbortState, type DeployContext, type Finding } from './context.js'
 import { checkSchema, coercionFindings, policyFindings } from './env-check.js'
 import { allValues, answerQuestions, describeEnv, envFile, envModeFindings, mirrorFindings, planEnv, privilegedFindings, readEnv, secureEnvModes, shareWithApp, syntaxFindings, writeEnv, type EnvPlan } from './env-step.js'
@@ -516,17 +516,23 @@ async function healthCheck(ctx: DeployContext, port: number, sha: string, socket
     if (!services.ok) return services
     ctx.host.out.ok(`${colour ? colourService(ctx, colour) : composeOf(ctx).upstream.service} healthy; no service restarting`)
   }
-  if (await healthy(ctx, port, socket)) return { ok: true }
-  return { ok: false, why: `the app does not answer on ${socket ?? `http://127.0.0.1:${port}`}${ctx.config.health?.path ?? '/health'}` }
+  if (!(await healthy(ctx, port, socket))) return { ok: false, why: `the app does not answer on ${socket ?? `http://127.0.0.1:${port}`}${ctx.config.health?.path ?? '/health'}` }
+  // Every extra pm2 process answers too (BK-019), each on its own port.
+  for (const extra of extraProcesses(ctx.config)) {
+    if (extra.health === false) continue
+    const path = extra.health ?? '/'
+    if (!(await healthy(ctx, extra.port, undefined, path))) return { ok: false, why: `${extra.processName} does not answer on http://127.0.0.1:${extra.port}${path}` }
+    ctx.host.out.ok(`${extra.processName} answers on ${extra.port}${path}`)
+  }
+  return { ok: true }
 }
 
 /** Where the deploy reaches the app itself: the loopback port, or (zero-downtime) a colour's socket. */
 const local = (port: number, path: string, socket?: string): [string, { socketPath?: string }] =>
   socket ? [`http://localhost${path}`, { socketPath: socket }] : [`http://127.0.0.1:${port}${path}`, {}]
 
-async function healthy(ctx: DeployContext, port: number, socket?: string): Promise<boolean> {
+async function healthy(ctx: DeployContext, port: number, socket?: string, path = ctx.config.health?.path ?? '/health'): Promise<boolean> {
   const { host, config } = ctx
-  const path = config.health?.path ?? '/health'
   const deadline = host.now().getTime() + (config.health?.timeoutSeconds ?? 60) * 1000
   do {
     const [url, via] = local(port, path, socket)
@@ -1170,8 +1176,13 @@ export async function status(ctx: DeployContext): Promise<number> {
     for (const line of lines) host.out.info(line)
     running = { kind: 'compose', lines }
   } else {
-    const process = (await pm2List(ctx))?.find((p) => p.name === processName(ctx.config))
+    const listed = await pm2List(ctx)
+    const process = listed?.find((p) => p.name === processName(ctx.config))
     host.out.info(process ? `pm2 ${process.name}: ${process.status} (pid ${process.pid}, ${process.cwd})` : `pm2 ${processName(ctx.config)}: not running`)
+    for (const extra of extraProcesses(ctx.config)) {
+      const other = listed?.find((p) => p.name === extra.processName)
+      host.out.info(other ? `pm2 ${other.name}: ${other.status} (pid ${other.pid}, port ${extra.port})` : `pm2 ${extra.processName}: not running`)
+    }
     running = {
       kind: 'pm2', name: processName(ctx.config), running: process?.status === 'online',
       ...(process?.status ? { status: process.status } : {}),

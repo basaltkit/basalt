@@ -16,7 +16,28 @@ import { apacheHeadersProblem, ASK_PATH, isApiPrefix, caddyExtraProblem, CERT_NA
  * with `import type { env } from './src/env.js'` types every `.env` key the
  * config names (RFC 0007 §2.1). Type-only — the app is never loaded.
  */
-export type EnvShape = Record<string, unknown>
+// `any`, not `unknown` (SmartLand BK-020): an untyped `dockerInfra()` or
+// `external()` inside an untyped `defineDeploy()` infers its env from the
+// config's `EnvShape`, and through `EnvValue`'s `T & {}` an `unknown` value
+// came back as `{}`, a `DockerInfra<{ [x: string]: {} }>` the config refused.
+export type EnvShape = Record<string, any>
+
+/**
+ * The `.env` keys of an app whose `defineEnv` reads them under a prefix
+ * (BK-020): `defineEnv({ PORT }, { prefix: 'SHOP' })` reads `SHOP_PORT`, so
+ * the deploy config must name `SHOP_PORT`, not `PORT`.
+ *
+ * ```ts
+ * import type { env } from './src/env.js'
+ * type ServerEnv = PrefixedEnv<typeof env, 'SHOP', false> & { NODE_ENV: string }
+ * export default defineDeploy<ServerEnv>({ … })
+ * ```
+ *
+ * `Fallback` mirrors `prefix: { fallback }`: `true` (the default, as in
+ * `defineEnv`) also accepts the bare names, which `defineEnv` falls back to.
+ */
+export type PrefixedEnv<E extends object, P extends string, Fallback extends boolean = true> =
+  { [K in Extract<keyof E, string> as `${P}_${K}`]: E[K] } & (Fallback extends true ? E : unknown)
 
 /** A key of the app's `.env`: any string until `defineDeploy<typeof env>` narrows it. */
 export type EnvKey<E extends object = EnvShape> = Extract<keyof E, string>
@@ -562,7 +583,36 @@ export interface Pm2Runtime {
    * @example 'acme'
    */
   user?: string
+  /**
+   * More Node servers of the same checkout, each its own pm2 process
+   * `<app>-<name>` on its own fixed port (BK-019): a Next frontend beside the
+   * API, say. Every release and every rollback restarts them with the main
+   * process, and the health step checks each one's `health` path. The C1
+   * preflight checks their ports, and `apache({ managed: false })` vhosts may
+   * proxy to any of them. Not with `zeroDowntime` yet.
+   * @example [{ name: 'web', script: 'start:web', port: 3100 }]
+   */
+  processes?: Pm2ExtraProcess[]
 }
+
+/** One more pm2 process of the app (BK-019). */
+export interface Pm2ExtraProcess {
+  /** pm2 runs it as `<app>-<name>`. Lowercase letters, digits and `-`. */
+  name: string
+  /** package.json script the process runs. */
+  script: string
+  /** The port it listens on; it gets it as PORT. A fixed number, not `auto`. */
+  port: number
+  /**
+   * Path the health step asks for on `127.0.0.1:<port>` after a release or a
+   * rollback; any 2xx or 3xx passes. `false` skips the check. @default '/'
+   */
+  health?: `/${string}` | false
+}
+
+/** The extra pm2 processes with their pm2 names (`<app>-<name>`). */
+export const extraProcesses = (config: DeployConfig): Array<Pm2ExtraProcess & { processName: string }> =>
+  config.runtime.kind === 'pm2' ? (config.runtime.processes ?? []).map((p) => ({ ...p, processName: `${config.app}-${p.name}` })) : []
 
 export type ProxyConfig = ApacheProxy | CaddyProxy | NoProxy
 
@@ -690,7 +740,7 @@ export const ask = {
   }),
 }
 
-export const pm2 = (options: { name?: string; script?: string; port?: number | 'auto'; avoid?: number[]; loadEnv?: boolean; zeroDowntime?: boolean; drainSeconds?: number; user?: string } = {}): Pm2Runtime => ({
+export const pm2 = (options: { name?: string; script?: string; port?: number | 'auto'; avoid?: number[]; loadEnv?: boolean; zeroDowntime?: boolean; drainSeconds?: number; user?: string; processes?: Pm2ExtraProcess[] } = {}): Pm2Runtime => ({
   kind: 'pm2',
   ...(options.name === undefined ? {} : { name: options.name }),
   script: options.script ?? 'start',
@@ -700,6 +750,7 @@ export const pm2 = (options: { name?: string; script?: string; port?: number | '
   ...(options.zeroDowntime === undefined ? {} : { zeroDowntime: options.zeroDowntime }),
   ...(options.drainSeconds === undefined ? {} : { drainSeconds: options.drainSeconds }),
   ...(options.user === undefined ? {} : { user: options.user }),
+  ...(options.processes === undefined ? {} : { processes: options.processes }),
 })
 
 export const caddy = (options: { webRoot?: string; apiPrefix?: string; onDemandTls?: { ask: `/${string}` }; extra?: string; managed?: boolean; root?: string } = {}): CaddyProxy => ({
@@ -841,6 +892,36 @@ export const processName = (config: DeployConfig) =>
 export const vhostName = (config: DeployConfig) =>
   config.proxy?.kind === 'apache' ? (config.proxy.vhost ?? `${config.app}.conf`) : undefined
 
+/** `pm2({ processes })` (BK-019): names, scripts, ports and health paths. */
+function processesProblems(config: DeployConfig, main: string): string[] {
+  if (config.runtime.kind !== 'pm2' || config.runtime.processes === undefined) return []
+  const runtime = config.runtime
+  const processes: unknown = runtime.processes
+  if (!Array.isArray(processes)) return ['runtime.processes must be a list']
+  const problems: string[] = []
+  if (runtime.zeroDowntime && processes.length > 0) problems.push('runtime.processes with zeroDowntime is not supported yet: only the main process has colours')
+  const names = new Set<string>()
+  const ports = new Set<number>(typeof runtime.port === 'number' ? [runtime.port] : [])
+  for (const entry of processes as Array<Partial<Pm2ExtraProcess>>) {
+    const label = `runtime.processes "${String(entry?.name)}"`
+    if (typeof entry?.name !== 'string' || !/^[a-z][a-z0-9-]{0,30}$/.test(entry.name)) {
+      problems.push(`${label}: name is lowercase letters, digits and -, starting with a letter`)
+      continue
+    }
+    if (`${config.app}-${entry.name}` === main) problems.push(`${label}: ${main} is already the main process`)
+    if (names.has(entry.name)) problems.push(`${label}: each name once`)
+    names.add(entry.name)
+    if (typeof entry.script !== 'string' || entry.script.trim() === '') problems.push(`${label}: script names a package.json script`)
+    if (typeof entry.port !== 'number' || !Number.isInteger(entry.port) || entry.port < 1 || entry.port > 65535) problems.push(`${label}: port is a port number`)
+    else if (ports.has(entry.port)) problems.push(`${label}: port ${entry.port} is already another process's`)
+    else if (runtime.avoid.includes(entry.port)) problems.push(`${label}: port ${entry.port} is in runtime.avoid`)
+    else ports.add(entry.port)
+    const health: unknown = entry.health
+    if (health !== undefined && health !== false && (typeof health !== 'string' || !/^\/[^\s]*$/.test(health))) problems.push(`${label}: health is a path starting with / (or false)`)
+  }
+  return problems
+}
+
 export function validateConfig<E extends object = EnvShape>(typed: DeployConfig<E>): DeployConfig<E> {
   // The checks read keys as plain strings; the app's key types are for the editor.
   const config = typed as unknown as DeployConfig
@@ -857,6 +938,7 @@ export function validateConfig<E extends object = EnvShape>(typed: DeployConfig<
     if (!/^[a-z0-9-]+$/.test(name)) problems.push(`runtime.name "${name}" may only use a-z, 0-9 and -`)
     const loadEnv = (config.runtime as { loadEnv?: unknown }).loadEnv
     if (loadEnv !== undefined && typeof loadEnv !== 'boolean') problems.push('runtime.loadEnv must be true or false')
+    problems.push(...processesProblems(config, name))
   } else {
     const rt = config.runtime
     if (rt.images.length === 0) problems.push('runtime.images: at least one image')
