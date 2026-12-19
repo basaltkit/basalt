@@ -1988,6 +1988,7 @@ users in.
 | `TokenInvalidError` / `TokenExpiredError` | `AUTH_TOKEN_INVALID` / `AUTH_TOKEN_EXPIRED` | 401 | The presented **access token** is malformed/wrongly signed, or past its TTL |
 | `AuthTokenInvalidError` | `AUTH_TOKEN_INVALID` | 400 | A verification or reset **link** token is unknown, already used, or expired |
 | `PasswordPolicyError` | `AUTH_PASSWORD_POLICY` | 400 | `auth.setPassword()` was given a password the policy refuses; the reasons are in `details.issues` |
+| `AuthAccountNotFoundError` | `AUTH_ACCOUNT_NOT_FOUND` | 404 | `auth.setPassword()` named an account that does not exist (not `AUTH_TOKEN_INVALID`, so the administrator is not signed out) |
 | `UnknownSessionProfileError` | `AUTH_UNKNOWN_SESSION_PROFILE` | 400 | A login named a session profile that `sessionProfiles` does not configure |
 | `RefreshInvalidError` | `AUTH_REFRESH_INVALID` | 401 | Refresh token unknown, revoked or expired |
 | `RefreshReusedError` | `AUTH_REFRESH_REUSED` | 401 | A **consumed** refresh token came back — theft indicator; the whole family is revoked |

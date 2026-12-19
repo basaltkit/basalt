@@ -28,3 +28,4 @@ export { parsePrismaSchema, PRISMA_SCALAR_TYPES, type PrismaSchemaInfo, type Sch
 export { buildModelFields, renderModelFields, writeModelFields, DEFAULT_MODEL_FIELDS_OUT, type ModelFieldsOptions, type ModelFieldsResult } from './model-fields.js'
 export { planCrud, crudFields, crudOptions, CrudModelError, type CrudPlan } from './crud.js'
 export { DEFAULT_RESOURCE_FIELDS, type ResourceField } from './resource-fields.js'
+export { runGenerateBin } from './generate-bin.js'

@@ -173,3 +173,21 @@ describe('prisma:fields (BK-015)', () => {
     expect((await run('prisma:fields', [], { schema: 'nope' })).err).toMatch(/prisma:fields: .*nope/)
   })
 })
+
+describe('basalt-generate (BK-023)', () => {
+  it('runs prisma:fields without the app — a clean checkout whose app imports the module it writes', async () => {
+    const { runGenerateBin } = await import('../src/generate-bin.js')
+    // The app imports the generated module: loading it would fail before the command ran.
+    await mkdir(join(root, 'src'), { recursive: true })
+    await writeFile(join(root, 'src/app.ts'), "import { MODEL_FIELDS } from './generated/model-fields.js'\nexport default MODEL_FIELDS\n")
+    const io = memoryIo()
+    expect(await runGenerateBin(['prisma:fields', `--dir=${root}`, '--check'], io)).toBe(1)
+    expect(await runGenerateBin(['prisma:fields', `--dir=${root}`], io)).toBe(0)
+    expect(await readFile(join(root, 'src/generated/model-fields.ts'), 'utf8')).toContain('export const MODEL_FIELDS')
+    expect(await runGenerateBin(['prisma:fields', `--dir=${root}`, '--check'], io)).toBe(0)
+    const help = memoryIo()
+    expect(await runGenerateBin(['make:resource', 'X'], help)).toBe(1)
+    expect(help.errors.join()).toMatch(/unknown command "make:resource"/)
+    expect(help.lines.join('\n')).toMatch(/prisma:fields/)
+  })
+})

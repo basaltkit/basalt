@@ -301,8 +301,8 @@ export function ss(...listeners: Array<[number, number?]>): string {
 }
 
 /** `pm2 jlist` output. */
-export function jlist(...processes: Array<{ name: string; cwd: string; pid?: number; status?: string }>): string {
-  return JSON.stringify(processes.map((p) => ({ name: p.name, pid: p.pid ?? 4242, pm2_env: { pm_cwd: p.cwd, status: p.status ?? 'online' } })))
+export function jlist(...processes: Array<{ name: string; cwd: string; pid?: number; status?: string; args?: unknown }>): string {
+  return JSON.stringify(processes.map((p) => ({ name: p.name, pid: p.pid ?? 4242, pm2_env: { pm_cwd: p.cwd, status: p.status ?? 'online', ...(p.args === undefined ? {} : { args: p.args }) } })))
 }
 
 /** What `pg_restore --list` prints for a small dump. */

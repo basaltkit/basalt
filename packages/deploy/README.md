@@ -285,6 +285,12 @@ window, a commit that is not green on GitHub or not signed, and can ask for a
 typed confirmation (`--yes=<app>` without a terminal); `run
 --override="<reason>"` goes through, recorded on the release and notified.
 
+A rollback restores code, not the `.env`: the old commit runs with the current
+values, so a value the release changed (a port, a renamed variable) goes back
+with `env` first. A release or rollback whose pm2 `script` differs from the one
+the process was started with re-creates the process instead of restarting the
+old command (BK-022).
+
 A rollback onto a commit that does not answer either exits 1 and records it as
 `rollback-unhealthy`; the next rollback never picks it. A manual rollback
 refuses a checkout with local edits and **holds** the commit it left: a

@@ -5,8 +5,8 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { DeployContext } from '../src/context.js'
 import { nodeHost, type Output } from '../src/host.js'
-import { pm2 } from '../src/config.js'
-import { pm2Release } from '../src/pm2.js'
+import { pm2, processName } from '../src/config.js'
+import { pm2List, pm2Release } from '../src/pm2.js'
 import { acmeConfig } from './fake-host.js'
 
 // The merge gate for the env.file preload, against REAL pm2: the app gets the
@@ -51,7 +51,7 @@ describe.skipIf(!hasPm2)('pm2 runtime with real pm2', () => {
 
   beforeAll(() => {
     process.env['PM2_HOME'] = home
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'acme', private: true, scripts: { start: 'node server.js' } }))
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'acme', private: true, scripts: { start: 'node server.js', 'start:alt': 'node server.js' } }))
     writeFileSync(join(dir, 'server.js'), [
       `require('node:fs').writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ secret: process.env.SECRET ?? null, nodeEnv: process.env.NODE_ENV ?? null }))`,
       'setInterval(() => {}, 1 << 30)',
@@ -96,5 +96,16 @@ describe.skipIf(!hasPm2)('pm2 runtime with real pm2', () => {
     expect(pm2Cli('resurrect').status).toBe(0)
     await waitForSecret(canaryFor(3))
     expect(daemonEnv()).not.toContain('canary-')
+  })
+
+  it('a changed script re-creates the process instead of restarting the old command (BK-022)', async () => {
+    const ours = async () => (await pm2List(ctx))?.find((p) => p.name === processName(ctx.config))
+    expect((await ours())?.args).toBe('run start') // what pm2 itself records
+    ctx = { ...ctx, config: acmeConfig({ runtime: pm2({ port: 3999, script: 'start:alt' }) }) }
+    writeEnv(canaryFor(4))
+    const said = await release()
+    expect(said).toMatch(/re-created/)
+    await waitForSecret(canaryFor(4))
+    expect((await ours())?.args).toBe('run start:alt')
   })
 })

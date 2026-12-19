@@ -500,7 +500,7 @@ function makeCommands(defaults: GeneratorOptions): CommandDefinition[] {
 }
 
 /** `prisma:fields` — see {@link buildModelFields}. */
-function modelFieldsCommand(): CommandDefinition {
+export function modelFieldsCommand(): CommandDefinition {
   return defineCommand({
     name: 'prisma:fields',
     description: 'Write the fields of every Prisma model (type, required, list…) as a typed module for runtime use',

@@ -99,6 +99,18 @@ export class AuthTokenInvalidError extends BasaltError {
   }
 }
 
+/**
+ * `auth.setPassword()` named an account that does not exist. A 404 of its own:
+ * not `AUTH_TOKEN_INVALID`, which tells a client its own link or session is bad
+ * and would sign the administrator out.
+ */
+export class AuthAccountNotFoundError extends BasaltError {
+  readonly status = 404
+  constructor() {
+    super('AUTH_ACCOUNT_NOT_FOUND', 'No account with this id.')
+  }
+}
+
 /** The configured UserSource can't be updated (needed for verification/reset). */
 export class UserUpdateUnsupportedError extends BasaltError {
   readonly status = 500
@@ -1676,8 +1688,8 @@ export class Auth {
    * {@link PasswordPolicyError} (400 `AUTH_PASSWORD_POLICY`). By default every
    * session, refresh token and (with a `TokenVersionStore`) access token of
    * the account is revoked, as a reset does; `revokeSessions: false` keeps
-   * them. Emits `auth:password_set`. Throws `AUTH_TOKEN_INVALID` (401) when
-   * the account does not exist.
+   * them. Emits `auth:password_set`. Throws {@link AuthAccountNotFoundError}
+   * (404 `AUTH_ACCOUNT_NOT_FOUND`) when the account does not exist.
    */
   async setPassword(
     userId: string,
@@ -1688,7 +1700,9 @@ export class Auth {
     if (!checked.success) throw new PasswordPolicyError(checked.error.issues)
     const passwordHash = await this.hasher.hash(newPassword)
     const user = await this.atomic(async () => {
-      const updated = await this.updateUser(userId, { passwordHash })
+      if (!this.users.update) throw new UserUpdateUnsupportedError()
+      const updated = await this.users.update(userId, { passwordHash })
+      if (!updated) throw new AuthAccountNotFoundError()
       if (options.revokeSessions !== false) await this.revokeAllTokens(updated.id)
       await this.hooks?.emit('auth:password_set', { user: publicUser(updated), revokedSessions: options.revokeSessions !== false })
       return updated

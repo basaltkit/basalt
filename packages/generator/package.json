@@ -4,7 +4,7 @@
   "engines": {
     "node": ">=22.5.0"
   },
-  "description": "Code scaffolding for Basalt apps (basalt make): generates a full resource vertical \u2014 schema, repository, service, DI plugin, typed routes and test.",
+  "description": "Code scaffolding for Basalt apps (basalt make): generates a full resource vertical — schema, repository, service, DI plugin, typed routes and test.",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -17,6 +17,9 @@
       "types": "./dist/resource.d.ts",
       "import": "./dist/resource.js"
     }
+  },
+  "bin": {
+    "basalt-generate": "./dist/bin.js"
   },
   "files": [
     "dist"

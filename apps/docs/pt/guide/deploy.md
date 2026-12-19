@@ -481,7 +481,12 @@ node node_modules/@basaltkit/deploy/dist/bin.js rollback --to=<sha>   # uma rele
 ```
 
 Um rollback repõe **apenas o código**: a base de dados mantém as suas
-migrações. Um rollback manual recusa um checkout com alterações locais e
+migrações, e o `.env` fica como está agora. O commit antigo é construído e
+arrancado com os valores **atuais**. Quando a release de que sais também mudou
+um valor de que o código antigo depende — uma porta, uma variável renomeada —
+repõe o valor antigo com o `env` antes do rollback. Um `script` do pm2 alterado
+não precisa de nada: o processo é recriado com o script configurado, em vez de reiniciar o comando antigo.
+Um rollback manual recusa um checkout com alterações locais e
 **retém** (hold) o commit que deixou. Um `run` agendado não volta a fazer o
 deploy desse commit até o branch avançar. Para o fazer à mesma, de forma
 deliberada:

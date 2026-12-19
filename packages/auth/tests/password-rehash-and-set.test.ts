@@ -110,6 +110,6 @@ describe('auth.setPassword (BK-009)', () => {
 
   it('an unknown account is refused', async () => {
     const { auth } = await setup()
-    await expect(auth.setPassword('nobody', 'second-password')).rejects.toMatchObject({ code: 'AUTH_TOKEN_INVALID' })
+    await expect(auth.setPassword('nobody', 'second-password')).rejects.toMatchObject({ status: 404, code: 'AUTH_ACCOUNT_NOT_FOUND' })
   })
 })

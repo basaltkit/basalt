@@ -13,6 +13,12 @@ export interface Pm2Process {
   pid: number
   cwd: string
   status: string
+  /**
+   * What the process was started to run after the interpreter (`run start`),
+   * as pm2 recorded it — `undefined` when pm2 did not say. pm2 keeps it across
+   * `restart`, so a changed `script` needs the process re-created (BK-022).
+   */
+  args?: string
 }
 
 /** `pm2({ user })` (BK-U25): the user the app runs as, when not the deploy user. */
@@ -45,11 +51,20 @@ export async function pm2List(ctx: DeployContext): Promise<Pm2Process[] | undefi
   const start = result.stdout.indexOf('[')
   if (start === -1) return []
   try {
-    const raw = JSON.parse(result.stdout.slice(start)) as Array<{ name?: string; pid?: number; pm2_env?: { pm_cwd?: string; status?: string } }>
-    return raw.map((p) => ({ name: String(p.name ?? ''), pid: Number(p.pid ?? 0), cwd: String(p.pm2_env?.pm_cwd ?? ''), status: String(p.pm2_env?.status ?? '') }))
+    const raw = JSON.parse(result.stdout.slice(start)) as Array<{ name?: string; pid?: number; pm2_env?: { pm_cwd?: string; status?: string; args?: unknown } }>
+    return raw.map((p) => {
+      const args = pm2Args(p.pm2_env?.args)
+      return { name: String(p.name ?? ''), pid: Number(p.pid ?? 0), cwd: String(p.pm2_env?.pm_cwd ?? ''), status: String(p.pm2_env?.status ?? ''), ...(args === undefined ? {} : { args }) }
+    })
   } catch {
     return []
   }
+}
+
+/** pm2 records `args` as an array, or as one string when it was given one. */
+function pm2Args(value: unknown): string | undefined {
+  if (Array.isArray(value) && value.every((a) => typeof a === 'string')) return value.join(' ')
+  return typeof value === 'string' ? value : undefined
 }
 
 const PORT_FROM = 3000
@@ -311,12 +326,18 @@ export async function pm2Release(ctx: DeployContext, env: Map<string, string>): 
 async function releaseOne(ctx: DeployContext, name: string, script: string, env: Map<string, string>): Promise<string> {
   const options = { cwd: ctx.dir, env: processEnv(ctx, env), inheritEnv: false }
   const ours = (await pm2List(ctx))?.find((p) => p.name === name)
-  if (ours && ours.cwd !== ctx.dir) {
-    ctx.host.out.info(`pm2 delete ${name} (it ran from ${ours.cwd})`)
+  // pm2 restarts a process with the command it was created with: a process
+  // from another checkout, or started for another script (BK-022: the config's
+  // `script` changed), is re-created instead — a restart would keep running
+  // the old one. When pm2 does not report the args, a restart stays the rule.
+  const wanted = `run ${script}`
+  const stale = ours === undefined ? undefined : ours.cwd !== ctx.dir ? `it ran from ${ours.cwd}` : ours.args !== undefined && ours.args !== wanted ? `it ran \`${ours.args}\`, not \`${wanted}\`` : undefined
+  if (ours && stale) {
+    ctx.host.out.info(`pm2 delete ${name} (${stale})`)
     await must(ctx, ['delete', name], options)
   }
   let done: string
-  if (ours && ours.cwd === ctx.dir) {
+  if (ours && !stale) {
     await must(ctx, ['restart', name, '--update-env'], options)
     done = `${name} restarted`
   } else {

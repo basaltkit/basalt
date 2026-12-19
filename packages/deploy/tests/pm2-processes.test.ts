@@ -50,6 +50,25 @@ describe('pm2({ processes }) — release, health, rollback (BK-019)', () => {
     expect(said).toMatch(/acme-web restarted \(pnpm run start:web, port 3100\)/)
   })
 
+  it('a process started for another script is re-created, not restarted (BK-022)', async () => {
+    const host = new FakeHost()
+      .on(({ command, args }) =>
+        command === 'pm2' && args[0] === 'jlist'
+          ? ok(jlist({ name: 'acme-api', cwd: DIR, args: ['run', 'start:old'] }, { name: 'acme-web', cwd: DIR, args: 'run start:web' }))
+          : undefined,
+      )
+      .on(({ command }) => (command === 'pm2' ? ok() : undefined))
+    const said = await pm2Release(context(host, withWeb()), new Map([['PORT', '3002']]))
+    expect(host.commands('pm2').filter((c) => c !== 'pm2 jlist')).toEqual([
+      'pm2 delete acme-api',
+      `pm2 start pnpm --name acme-api --cwd ${DIR} -- run start`,
+      'pm2 restart acme-web --update-env', // same script (pm2 gave it as one string): restarted
+      'pm2 save',
+    ])
+    expect(host.transcript).toContain('pm2 delete acme-api (it ran `run start:old`, not `run start`)')
+    expect(said).toMatch(/acme-api re-created in/)
+  })
+
   it('a missing extra process is started from this checkout', async () => {
     const host = new FakeHost()
       .on(({ command, args }) => (command === 'pm2' && args[0] === 'jlist' ? ok(jlist({ name: 'acme-api', cwd: DIR })) : undefined))
