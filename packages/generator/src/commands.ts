@@ -21,6 +21,8 @@ import {
   type WriteOptions,
 } from './generate.js'
 import { addField, FIELD_TYPES, FieldSpecError, parseFieldSpec } from './field.js'
+import { buildModelFields, DEFAULT_MODEL_FIELDS_OUT, writeModelFields } from './model-fields.js'
+import { crudNote, crudOptions, CrudModelError, planCrud, type CrudPlan } from './crud.js'
 import { moduleName, names } from './names.js'
 import { sqliteTable, TENANT_MODES, tenantMode, usesSqlite, type TenantMode } from './templates.js'
 
@@ -39,7 +41,7 @@ interface MakeSpec {
    * once the flags are known (the templates themselves never touch the file
    * system).
    */
-  resolve?: (name: string, options: GeneratorOptions, write: WriteOptions) => Promise<GeneratorOptions>
+  resolve?: (name: string, options: GeneratorOptions, write: WriteOptions, flags: Record<string, unknown>) => Promise<GeneratorOptions>
   /** A line printed after the file list, e.g. which shape was generated. */
   note?: (options: GeneratorOptions) => string | undefined
   /**
@@ -51,6 +53,9 @@ interface MakeSpec {
   kind?: GeneratorKind
 }
 
+/** The plan `make:crud` resolved, for its note (keyed by the resolved options of one invocation). */
+const crudPlans = new WeakMap<GeneratorOptions, { model: string; plan: CrudPlan }>()
+
 function specs(): MakeSpec[] {
   return [
     {
@@ -59,6 +64,29 @@ function specs(): MakeSpec[] {
       build: (name, options) => generateResource(name, options),
       register: true,
       secured: true,
+    },
+    {
+      // BK-014: the same vertical for a Prisma model that already exists.
+      command: 'make:crud',
+      describe: 'Generate the resource vertical (CRUD routes, service, repository, schemas, test) for an existing Prisma model',
+      usage: ' [--schema=<file|folder>]',
+      register: true,
+      secured: true,
+      resolve: async (name, options, write, flags) => {
+        const schema = flags['schema']
+        if (schema !== undefined && (typeof schema !== 'string' || schema === '')) throw new CrudModelError('--schema needs a path: --schema=prisma/tenant')
+        const plan = await planCrud(name, { ...(write.baseDir ? { baseDir: write.baseDir } : {}), ...(typeof schema === 'string' ? { schema } : {}) })
+        const softDeleteFlag = typeof flags['soft-delete'] === 'boolean' ? flags['soft-delete'] : undefined
+        const resolved = crudOptions(name, plan, options, softDeleteFlag)
+        crudPlans.set(resolved, { model: name, plan })
+        return resolved
+      },
+      // The model is the app's own: never written, appended or pasted.
+      build: (name, options) => generateResource(name, options).filter((file) => !file.path.endsWith('.prisma')),
+      note: (options) => {
+        const entry = crudPlans.get(options)
+        return entry ? crudNote(entry.model, entry.plan, options) : undefined
+      },
     },
     ...(Object.keys(GENERATORS) as GeneratorKind[]).map((kind) => ({
       command: `make:${kind}`,
@@ -249,7 +277,7 @@ async function projectFacts(baseDir: string): Promise<ProjectFacts> {
  * argv parser already gives the negation its own value.
  */
 export function generatorCommands(defaults: GeneratorOptions = {}): CommandDefinition[] {
-  return [...makeCommands(defaults), fieldCommand()]
+  return [...makeCommands(defaults), fieldCommand(), modelFieldsCommand()]
 }
 
 /** `make:field <Resource> <name>:<type>[?]` — see {@link addField}. */
@@ -407,7 +435,7 @@ function makeCommands(defaults: GeneratorOptions): CommandDefinition[] {
           ...(module ? { module } : {}),
         }
         try {
-          const resolved = spec.resolve ? await spec.resolve(name, genOptions, options) : genOptions
+          const resolved = spec.resolve ? await spec.resolve(name, genOptions, options, flags) : genOptions
           let files = spec.build(name, resolved)
           // The model goes straight into prisma/schema.prisma when the project
           // has one and the model belongs there (a tenant schema/database model
@@ -460,7 +488,7 @@ function makeCommands(defaults: GeneratorOptions): CommandDefinition[] {
           }
           return 0
         } catch (error) {
-          if (error instanceof FileExistsError) {
+          if (error instanceof FileExistsError || error instanceof CrudModelError) {
             io.error(error.message)
             return 1
           }
@@ -469,4 +497,51 @@ function makeCommands(defaults: GeneratorOptions): CommandDefinition[] {
       },
     }),
   )
+}
+
+/** `prisma:fields` — see {@link buildModelFields}. */
+function modelFieldsCommand(): CommandDefinition {
+  return defineCommand({
+    name: 'prisma:fields',
+    description: 'Write the fields of every Prisma model (type, required, list…) as a typed module for runtime use',
+    usage: '[--schema=<file|folder>] [--out=<file>] [--check] [--dir=<project root>]',
+    flags: {
+      '--schema=<path>': 'the schema file, or the folder of a multi-file schema (default: prisma/schema.prisma)',
+      '--out=<path>': `the module to write (default: ${DEFAULT_MODEL_FIELDS_OUT})`,
+      '--check': 'write nothing; exit 1 when the module is missing or stale (for CI)',
+      '--dir=<path>': 'project root (default: the current directory)',
+    },
+    async handle({ flags, io }) {
+      const baseDir = typeof flags['dir'] === 'string' ? flags['dir'] : '.'
+      for (const key of ['schema', 'out'] as const) {
+        if (flags[key] !== undefined && (typeof flags[key] !== 'string' || flags[key] === '')) {
+          io.error(`--${key} needs a path`)
+          return 1
+        }
+      }
+      let result
+      try {
+        result = await buildModelFields({
+          baseDir,
+          ...(typeof flags['schema'] === 'string' ? { schema: flags['schema'] } : {}),
+          ...(typeof flags['out'] === 'string' ? { out: flags['out'] } : {}),
+        })
+      } catch (error) {
+        io.error(`prisma:fields: ${(error as Error).message}`)
+        return 1
+      }
+      if (flags['check'] === true) {
+        const current = await readFile(resolve(baseDir, result.out), 'utf8').catch(() => undefined)
+        if (current === result.content) {
+          io.log(`${result.out} is up to date (${result.models} models).`)
+          return 0
+        }
+        io.error(`${result.out} is ${current === undefined ? 'missing' : 'stale'}: run basalt prisma:fields${typeof flags['schema'] === 'string' ? ` --schema=${flags['schema']}` : ''}${typeof flags['out'] === 'string' ? ` --out=${flags['out']}` : ''}`)
+        return 1
+      }
+      const changed = await writeModelFields(result, baseDir)
+      io.log(`${changed ? 'Wrote' : 'Unchanged:'} ${result.out} — ${result.models} models from ${result.schemas.join(', ')}`)
+      return 0
+    },
+  })
 }

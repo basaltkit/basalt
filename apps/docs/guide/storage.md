@@ -269,6 +269,7 @@ storagePlugin({
 | S3 | `@basaltkit/storage-s3` | AWS S3, MinIO, Cloudflare R2 (peers: `@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`) |
 | GCS | `@basaltkit/storage-gcs` | Google Cloud Storage (peer: `@google-cloud/storage`) |
 | Azure Blob | `@basaltkit/storage-azure` | Azure Blob (SAS signed URLs; peer: `@azure/storage-blob`) |
+| Cloudinary | `@basaltkit/storage-cloudinary` | **Pre-release, not yet published** — Cloudinary's Upload and Admin APIs over `fetch`, no SDK. Private download URLs; no `copy`, `putStream` or `temporaryUploadUrl` ([capabilities][cld]) |
 
 ### S3, MinIO and Cloudflare R2
 
@@ -641,3 +642,4 @@ account. Do the same and your driver is testable in CI.
 
 [gcs]: https://github.com/basaltkit/basalt/tree/main/packages/storage-gcs
 [az]: https://github.com/basaltkit/basalt/tree/main/packages/storage-azure
+[cld]: https://github.com/basaltkit/basalt/tree/main/packages/storage-cloudinary#capabilities
