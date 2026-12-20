@@ -51,6 +51,7 @@ describe.skipIf(!url)('@basaltkit/*-prisma stores against real PostgreSQL', () =
     const user = await s.users.create({ email: 'a@b.com', passwordHash: 'h' })
     expect((await s.users.findByEmail('a@b.com'))?.id).toBe(user.id)
     expect((await s.users.update(user.id, { emailVerified: true }))?.emailVerified).toBe(true)
+    expect(await s.users.update('no-such-user', { passwordHash: 'h' })).toBeNull() // real P2025 → null (BK-024)
 
     const session = await s.sessions.create(user.id, 60_000)
     expect((await s.sessions.find(session.id))?.userId).toBe(user.id)

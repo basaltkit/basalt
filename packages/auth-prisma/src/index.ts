@@ -445,8 +445,15 @@ export class PrismaUserSource implements UserSource {
     if (patch.emailVerified !== undefined) data.emailVerified = patch.emailVerified
     if (Object.keys(data).length === 0) return this.findById(id)
     assertColumnLengths(PKG, this.limits, 'AuthUser', data)
-    const r = await this.client.authUser.update({ where: { id }, data })
-    return toUser(r)
+    try {
+      return toUser(await this.client.authUser.update({ where: { id }, data }))
+    } catch (err) {
+      // `update` throws P2025 for an id with no row; the UserSource contract
+      // is `null` (BK-024) — what lets `setPassword` answer
+      // AUTH_ACCOUNT_NOT_FOUND and a reset AUTH_TOKEN_INVALID.
+      if ((err as { code?: unknown } | null)?.code === 'P2025') return null
+      throw err
+    }
   }
 }
 

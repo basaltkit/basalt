@@ -38,6 +38,15 @@ describe('PrismaUserSource', () => {
     expect((await users.update(created.id, {}))?.email).toBe('a@b.com') // empty patch = read
   })
 
+  it('an update of a missing user is null, as the UserSource contract says — so setPassword answers AUTH_ACCOUNT_NOT_FOUND (BK-024)', async () => {
+    const users = new PrismaUserSource(client)
+    expect(await users.update('nobody', { passwordHash: 'h' })).toBeNull()
+    const auth = new Auth({ secret: 's'.repeat(40), users })
+    await expect(auth.setPassword('nobody', 'long-enough-password')).rejects.toMatchObject({ status: 404, code: 'AUTH_ACCOUNT_NOT_FOUND' })
+    const failing = { ...client, authUser: { ...client.authUser, update: async () => { throw Object.assign(new Error('boom'), { code: 'P1001' }) } } } as PrismaAuthClient
+    await expect(new PrismaUserSource(failing).update('x', { passwordHash: 'h' })).rejects.toThrow('boom') // any other error still throws
+  })
+
   it('rejects duplicate emails', async () => {
     const users = new PrismaUserSource(client)
     await users.create({ email: 'dup@b.com', passwordHash: 'h' })
