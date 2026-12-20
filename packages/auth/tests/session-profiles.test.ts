@@ -48,7 +48,7 @@ describe('sessionProfiles (BK-002)', () => {
     const { auth, records } = await setup()
     const now = Math.floor(Date.now() / 1000)
     const { tokens } = await auth.login('a@x.test', 'password123')
-    expect(expOf(tokens.accessToken) - now).toBeLessThanOrEqual(15 * 60)
+    expect(expOf(tokens.accessToken) - now).toBeLessThanOrEqual(15 * 60 + 5) // `now` is read before the login: a second boundary may fall between
     expect(records[0]!.expiresAt - Date.now()).toBeLessThan(31 * 86_400_000)
     const refreshed = await auth.refresh(tokens.refreshToken)
     expect(JSON.parse(Buffer.from(refreshed.accessToken.split('.')[1]!, 'base64url').toString()).amr).toEqual(['pwd'])
@@ -78,7 +78,7 @@ describe('sessionProfiles (BK-002)', () => {
     const now = Math.floor(Date.now() / 1000)
     const web = await server.inject({ method: 'POST', url: '/auth/login', payload: { email: 'a@x.test', password: 'password123' } })
     const mobile = await server.inject({ method: 'POST', url: '/auth/login', headers: { 'x-client-type': 'mobile' }, payload: { email: 'a@x.test', password: 'password123' } })
-    expect(expOf(web.json().accessToken) - now).toBeLessThanOrEqual(15 * 60)
+    expect(expOf(web.json().accessToken) - now).toBeLessThanOrEqual(15 * 60 + 5) // `now` is read before the login: a second boundary may fall between
     expect(expOf(mobile.json().accessToken) - now).toBeGreaterThan(2 * 3600 - 10)
     await app.shutdown()
   })
