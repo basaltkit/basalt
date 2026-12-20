@@ -1851,6 +1851,28 @@ authPlugin({
 })
 ```
 
+### Reading and clearing a lockout {#unlock-login}
+
+A support or platform console reads and clears locks through `auth`, never by
+building the throttle key itself:
+
+```ts
+const lock = await auth.loginLockout('bob@x.test')
+// { locked: true, attempts: 5, retryAfterMs: 412_000 }
+await auth.unlockLogin('bob@x.test') // emits auth:login_unlocked
+```
+
+- **App without tenancy:** call them as above. The key is the email; there is
+  nothing else to pass.
+- **With tenancy:** inside a tenant's request they act on that tenant's account,
+  as login does. A console in the central plane names the tenant —
+  `{ tenantId: 'acme' }` — or passes `{ tenantId: null }` for a central account.
+
+`loginThrottleKey(email, { tenantId? })` returns the same key, for code that
+drives a `LoginThrottle` directly. Since 5.14 (BK-004) the key carries the
+tenant, so calling `throttle.reset(email)` or `throttle.assertAllowed(email)`
+with the bare email misses a tenant's lock; use these instead.
+
 ### Across replicas: a shared `ThrottleStore` {#across-replicas-a-shared-throttlestore}
 
 The counters live in memory per process by default, so N replicas grant N
@@ -2071,6 +2093,7 @@ users in.
 | `auth:verify_requested` · `auth:email_verified` | `{ user, token }` · `{ user }` | **Email the token** — it is never returned over HTTP |
 | `auth:password_reset_requested` · `auth:password_reset` | `{ user, token }` · `{ user }` | **Email the token**; the second confirms the change |
 | `auth:password_set` | `{ user, revokedSessions }` | An administrator set the password with `auth.setPassword()` |
+| `auth:login_unlocked` | `{ email, tenantId }` | `auth.unlockLogin()` cleared an account's failed logins (`tenantId` null without a tenant) |
 | `auth:password_rehashed` | `{ userId }` | A login replaced an outdated hash ([details](#rehash)) |
 | `auth:mfa_enabled` · `auth:mfa_disabled` | `{ user }` | Security notification |
 | `auth:apikey_issued` · `auth:apikey_revoked` | `{ id, tenantId?, userId?, serviceId? }` · `{ id }` | Audit trail |

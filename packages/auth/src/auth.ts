@@ -3,7 +3,7 @@ import { BasaltError, isProductionEnvironment, parseDuration, tryCtx, type Durat
 import { ScryptPasswordHasher, type PasswordHasher, type PasswordVerifier } from './hashing.js'
 import { PasswordPolicyError, passwordSchema, type PasswordPolicy } from './password-policy.js'
 import type { z } from 'zod'
-import { LoginThrottle, type ThrottleStore } from './throttle.js'
+import { LoginThrottle, type LoginLockout, type ThrottleStore } from './throttle.js'
 import { signJwt, TokenInvalidError, verifyJwt, type JwtClaims } from './jwt.js'
 import { checkCustomClaims, type TokenClaimsFn, type TokenClaimsReason } from './token-claims.js'
 import { generateTotpSecret, matchTotpStep, otpauthUri } from './totp.js'
@@ -331,6 +331,30 @@ const currentTenantId = (): string | undefined => {
 const accountThrottleKey = (email: string): string => {
   const tenantId = currentTenantId()
   return tenantId === undefined ? email : `tenant:${tenantId}:${email}`
+}
+
+/**
+ * The key the login throttle counts an account's failures under — the one
+ * `auth.login()` uses — for code that drives a {@link LoginThrottle} itself.
+ * Prefer `auth.loginLockout()` / `auth.unlockLogin()`, which build it for you.
+ *
+ * - An app without tenancy: the key is the canonical email. Nothing to pass.
+ * - With tenancy, `tenantId` omitted: the current request's tenant, as login
+ *   does (none in the central plane → the bare email).
+ * - `tenantId: '<id>'`: that tenant's account — for a platform console that
+ *   unlocks a user of another tenant.
+ * - `tenantId: null`: the bare email (the central plane), whatever the request.
+ */
+export function loginThrottleKey(email: string, options: { tenantId?: string | null } = {}): string {
+  const key = canonicalEmail(email)
+  const tenantId = throttleTenant(options)
+  return tenantId === undefined ? key : `tenant:${tenantId}:${key}`
+}
+
+/** The tenant an admin lockout call targets: explicit, the request's, or none. */
+const throttleTenant = (options: { tenantId?: string | null }): string | undefined => {
+  const tenantId = options.tenantId === undefined ? currentTenantId() : options.tenantId
+  return tenantId === null || tenantId === '' ? undefined : tenantId
 }
 
 /** An MFA action needed an enrollment that doesn't exist. */
@@ -1708,6 +1732,31 @@ export class Auth {
       return updated
     })
     return publicUser(user)
+  }
+
+  // --- Login lockout (administration) -------------------------------------
+
+  /**
+   * Whether an account's logins are locked by the throttle, and for how long —
+   * for a support or platform console. Works with and without tenancy: see
+   * {@link loginThrottleKey} for `tenantId`. With `loginThrottle: false` the
+   * answer is always "not locked". Counts nothing.
+   */
+  async loginLockout(email: string, options: { tenantId?: string | null } = {}): Promise<LoginLockout> {
+    if (!this.throttle) return { locked: false, attempts: 0, retryAfterMs: 0 }
+    return this.throttle.status(loginThrottleKey(email, options))
+  }
+
+  /**
+   * Clears an account's failed-login count, unlocking it now. Same key rules as
+   * {@link loginLockout}. The per-IP budget is not touched. Emits
+   * `auth:login_unlocked`.
+   */
+  async unlockLogin(email: string, options: { tenantId?: string | null } = {}): Promise<void> {
+    if (!this.throttle) return
+    const key = loginThrottleKey(email, options)
+    await this.throttle.reset(key)
+    await this.hooks?.emit('auth:login_unlocked', { email: canonicalEmail(email), tenantId: throttleTenant(options) ?? null })
   }
 
   // --- MFA (TOTP) ----------------------------------------------------------
