@@ -1876,6 +1876,28 @@ authPlugin({
 })
 ```
 
+### Consultar e limpar um bloqueio {#unlock-login}
+
+Uma consola de suporte ou de plataforma consulta e limpa bloqueios através do
+`auth`, nunca montando ela própria a chave do throttle:
+
+```ts
+const lock = await auth.loginLockout('bob@x.test')
+// { locked: true, attempts: 5, retryAfterMs: 412_000 }
+await auth.unlockLogin('bob@x.test') // emite auth:login_unlocked
+```
+
+- **App sem tenancy:** chama-os como acima. A chave é o email; não há mais nada
+  a passar.
+- **Com tenancy:** dentro do pedido de um tenant atuam sobre a conta desse
+  tenant, como o login. Uma consola no plano central indica o tenant —
+  `{ tenantId: 'acme' }` — ou passa `{ tenantId: null }` para uma conta central.
+
+O `loginThrottleKey(email, { tenantId? })` devolve a mesma chave, para código
+que usa um `LoginThrottle` diretamente. Desde a 5.14 (BK-004) a chave inclui o
+tenant, por isso `throttle.reset(email)` ou `throttle.assertAllowed(email)` com
+o email simples não apanham o bloqueio de um tenant; usa estes métodos.
+
 ### Entre réplicas: um `ThrottleStore` partilhado {#across-replicas-a-shared-throttlestore}
 
 Por omissão os contadores vivem em memória, por processo, por isso N réplicas
@@ -2100,6 +2122,7 @@ autenticar os utilizadores.
 | `auth:verify_requested` · `auth:email_verified` | `{ user, token }` · `{ user }` | **Envia o token por email** — nunca é devolvido por HTTP |
 | `auth:password_reset_requested` · `auth:password_reset` | `{ user, token }` · `{ user }` | **Envia o token por email**; o segundo confirma a alteração |
 | `auth:password_set` | `{ user, revokedSessions }` | Um administrador definiu a password com `auth.setPassword()` |
+| `auth:login_unlocked` | `{ email, tenantId }` | O `auth.unlockLogin()` limpou as tentativas falhadas de uma conta (`tenantId` null sem tenant) |
 | `auth:password_rehashed` | `{ userId }` | Um login substituiu um hash desactualizado ([detalhes](#rehash)) |
 | `auth:mfa_enabled` · `auth:mfa_disabled` | `{ user }` | Notificação de segurança |
 | `auth:apikey_issued` · `auth:apikey_revoked` | `{ id, tenantId?, userId?, serviceId? }` · `{ id }` | Trilho de auditoria |

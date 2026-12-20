@@ -262,4 +262,22 @@ export class LoginThrottle {
   reset(key: string): Awaitable<void> {
     return this.store.reset(this.key(key))
   }
+
+  /** The key's live window, without counting: attempts made, whether it is locked, and for how long. */
+  status(key: string): Awaitable<LoginLockout> {
+    return chain(this.store.peek(this.key(key)), (window) =>
+      window
+        ? { locked: window.count >= this.maxAttempts, attempts: window.count, retryAfterMs: window.count >= this.maxAttempts ? Math.max(0, window.retryAfterMs) : 0 }
+        : { locked: false, attempts: 0, retryAfterMs: 0 },
+    )
+  }
+}
+
+/** What {@link LoginThrottle.status} and `auth.loginLockout()` report. */
+export interface LoginLockout {
+  locked: boolean
+  /** Failed (or in-flight) attempts in the current window. */
+  attempts: number
+  /** How long the lock still holds; 0 when not locked. */
+  retryAfterMs: number
 }

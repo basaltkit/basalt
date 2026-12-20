@@ -585,6 +585,8 @@ authPlugin({
 })
 ```
 
+To show or clear a lock from a console, use `auth.loginLockout(email, { tenantId? })` and `auth.unlockLogin(email, { tenantId? })` (emits `auth:login_unlocked`). In an app without tenancy pass only the email; with tenancy the current tenant applies unless `tenantId` names one (`null` = central plane). `loginThrottleKey()` returns the same key for code that drives a `LoginThrottle` directly — since 5.14 the key carries the tenant, so a bare-email `reset()` misses a tenant's lock.
+
 Counters live in memory per process by default. For several replicas, share
 them: `authPlugin({ throttleStore: new RedisThrottleStore(redis) })` backs the
 login/MFA, per-IP and email-request throttles with one atomic Redis script per
@@ -599,7 +601,7 @@ lock go (the memory bound is absolute).
 
 ### Hooks (events)
 
-The application can react to authentication events: `auth:registered`, `auth:register_existing_email`, `auth:register_refused` (a registration policy refused a new account: `{ email, tenantId?, source: 'register' | 'social' }`), `auth:login`, `auth:login_failed`, `auth:logout`, `auth:verify_requested`, `auth:email_verified`, `auth:password_reset_requested`, `auth:password_reset`, `auth:password_set` (`auth.setPassword()`: `{ user, revokedSessions }`), `auth:password_rehashed` (`{ userId }`), `auth:mfa_enabled`, `auth:mfa_disabled`, `auth:apikey_issued`, `auth:apikey_revoked`, `auth:apikey_rotated`, `auth:apikey_updated` (changed field names only).
+The application can react to authentication events: `auth:registered`, `auth:register_existing_email`, `auth:register_refused` (a registration policy refused a new account: `{ email, tenantId?, source: 'register' | 'social' }`), `auth:login`, `auth:login_failed`, `auth:logout`, `auth:verify_requested`, `auth:email_verified`, `auth:password_reset_requested`, `auth:password_reset`, `auth:password_set` (`auth.setPassword()`: `{ user, revokedSessions }`), `auth:login_unlocked` (`auth.unlockLogin()`: `{ email, tenantId }`), `auth:password_rehashed` (`{ userId }`), `auth:mfa_enabled`, `auth:mfa_disabled`, `auth:apikey_issued`, `auth:apikey_revoked`, `auth:apikey_rotated`, `auth:apikey_updated` (changed field names only).
 
 **Events in the operation's transaction.** By default a hook runs after the
 stores have written, each in its own statement: an audit entry captured from

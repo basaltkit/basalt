@@ -16,6 +16,8 @@
   
   **An administrator can set a password (BK-009).** `auth.setPassword(userId, password, { revokeSessions?, policy? })` checks the password against the policy (default `min(8)`, or the `policy` you pass), throws `PasswordPolicyError` (`400 AUTH_PASSWORD_POLICY`) when the policy refuses it, revokes the account's sessions and tokens unless `revokeSessions: false`, and emits `auth:password_set`. `passwordSchema(policy)` is exported.
 - 387a286: **The login lockout is per tenant (BK-004).** The per-account throttle used the canonical email as its only key. With a schema or database per tenant the same address is a different account in each tenant, so failed logins in one tenant locked the same address out of every other tenant (a cross-tenant DoS). When the request has a tenant (`ctx().tenant?.id`), the key is now the tenant plus the email, for password logins and for MFA codes. The central plane keeps the bare email; the per-IP budget stays global.
+
+  **Migration note (added later):** code that called a `LoginThrottle` directly with the bare email — `reset(email)`, `assertAllowed(email)` — no longer reaches a tenant's lock. Use `auth.loginLockout()` / `auth.unlockLogin()` or `loginThrottleKey()` (auth 5.16).
   
   **A disabled account's held credentials answer 401.** `canSignIn` refusing a bearer token, a session or a refresh token now answers `401 AUTH_ACCOUNT_DISABLED` instead of 403, so clients treat it as a session that ended and go back to login rather than showing "forbidden". Login, social login and `createSession()` still answer 403. `AccountDisabledError` takes the status (`new AccountDisabledError(401)`), and `auth.assertCanSignIn(user, { status: 401 })` checks a held credential from your own code.
   

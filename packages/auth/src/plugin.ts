@@ -54,6 +54,8 @@ declare module '@basaltkit/core' {
     'auth:password_reset': { user: PublicUser }
     /** An administrator set this account's password with `auth.setPassword()`. */
     'auth:password_set': { user: PublicUser; revokedSessions: boolean }
+    /** `auth.unlockLogin()` cleared an account's failed logins; `tenantId` null in the central plane or an app without tenancy. */
+    'auth:login_unlocked': { email: string; tenantId: string | null }
     /** A login replaced this account's outdated password hash with a fresh one. */
     'auth:password_rehashed': { userId: string }
     'auth:mfa_enabled': { user: PublicUser }
