@@ -73,7 +73,8 @@ export function makeFakeClient(options: FakeClientOptions = {}): PrismaAuthClien
       },
       async update({ where, data }) {
         const row = users.get(where.id)
-        if (!row) throw new Error('not found')
+        // What Prisma throws for `update` on a missing row.
+        if (!row) throw Object.assign(new Error('Record to update not found.'), { code: 'P2025', name: 'PrismaClientKnownRequestError' })
         if (data.email !== undefined && [...users.values()].some((u) => u.id !== row.id && sameEmail(u.email, data.email))) {
           throw uniqueViolation()
         }
