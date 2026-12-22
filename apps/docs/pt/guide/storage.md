@@ -191,6 +191,12 @@ com `400 STORAGE_CONTENT_LENGTH_MISMATCH` — sempre **antes** de o seu fim cheg
 ao driver. S3, GCS e Azure só confirmam um upload quando o corpo termina, por
 isso nada fica guardado, e o `local` remove o ficheiro parcial.
 
+Um corpo que falha a meio (o cliente desliga, ou a verificação do tamanho
+dispara) faz o `putStream` rejeitar com esse erro em todos os drivers. O
+processo continua a correr e o stream de origem é destruído. No S3, o pedido em
+curso é cancelado. A origem também é destruída quando o backend recusa o envio
+(um 403, por exemplo), por isso um corpo de pedido nunca fica lido a meio.
+
 ::: warning O S3 e o tamanho do corpo
 O `PutObject` não consegue enviar um corpo de tamanho desconhecido. O
 `putStream` transmite diretamente quando passas `contentLength`. Sem ele, o

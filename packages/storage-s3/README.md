@@ -75,7 +75,7 @@ This driver implements all four optional capabilities:
 
 | Capability | S3 call | Notes |
 |---|---|---|
-| `putStream` | `PutObject`, or multipart | With `contentLength` the stream goes straight into one `PutObject` (the Disk verifies the body matches it). Without it the body is uploaded **multipart** through the optional peer `@aws-sdk/lib-storage` — at most `partSizeBytes × queueSize` in memory, whatever `maxBytes` says. Without the peer: buffered up to `maxBytes`, or `STORAGE_STREAM_LENGTH_REQUIRED` (400) with no `maxBytes`. See [Unbounded streams](#unbounded-streams-multipart). |
+| `putStream` | `PutObject`, or multipart | With `contentLength` the stream goes straight into one `PutObject` (the Disk verifies the body matches it); if the body fails part-way, the request is cancelled and the call rejects with the body's own error, and the source is destroyed, also when S3 refuses the upload. Without it the body is uploaded **multipart** through the optional peer `@aws-sdk/lib-storage` — at most `partSizeBytes × queueSize` in memory, whatever `maxBytes` says. Without the peer: buffered up to `maxBytes`, or `STORAGE_STREAM_LENGTH_REQUIRED` (400) with no `maxBytes`. See [Unbounded streams](#unbounded-streams-multipart). |
 | `getStream` | `GetObject` | Returns the response body as a Node `Readable`; consume it or `destroy()` it. |
 | `copy` | `CopyObject` | Server-side within the same bucket; the bytes never reach the process. A given `contentType` sets `MetadataDirective: 'REPLACE'`. SSE is re-applied. |
 | `stat` | `HeadObject` | `{ size, contentType, etag, lastModified }`. |

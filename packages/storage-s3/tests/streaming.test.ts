@@ -46,7 +46,10 @@ describe('S3StorageDriver.putStream (BK-019)', () => {
     expect(command).toBeInstanceOf(PutObjectCommand)
     expect(command.input.ContentLength).toBe(5)
     expect(command.input.ContentType).toBe('text/plain')
-    expect(command.input.Body).toBe(body)
+    // The SDK reads a relay the stream is piped into, so a failing source can
+    // never reach the SDK's own body streams (G10); it is still a stream.
+    expect(command.input.Body).toBeInstanceOf(Readable)
+    expect(command.input.Body).not.toBe(body)
   })
 
   it('uploads an unknown-length stream through lib-storage instead of refusing it (BK-021)', async () => {
