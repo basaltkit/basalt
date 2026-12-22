@@ -126,7 +126,11 @@ overrides:
   # this one is NOT build-only. It travels in @basaltkit/prisma's dependency
   # tree, so an app using @basaltkit/prisma against MySQL would really be
   # exposed. This repo runs Postgres/SQLite, which is why nothing here breaks.
-  mysql2: ^3.24.2
+  #
+  # Raised to 3.25 for GHSA-f763-mv98-7rv9 (high, 2026-12): mysql2 <= 3.24.6
+  # escapes values in a way that the server's NO_BACKSLASH_ESCAPES SQL mode
+  # turns into SQL injection. 3.25.0 is the first fixed release, same major.
+  mysql2: ^3.25.0
   # GHSA-x5fp-wj9c-mxmx and GHSA-4mjr-xmp4-gh2g (moderate): qs below 6.16.0 can
   # be made to blow past `arrayLimit` through comma-parsed bracket keys, and to
   # spend unbounded time when an attacker controls what `isBuffer` sees.
