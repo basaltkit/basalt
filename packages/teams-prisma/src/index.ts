@@ -7,7 +7,10 @@ import type {
 } from '@basaltkit/teams'
 import { assertColumnLengths, type ColumnLimits, MYSQL_VARCHAR_DEFAULT as V, resolveColumnLimits } from './column-limits.js'
 
+import { type StoreRlsOptions, TenantScope } from './tenant-scope.js'
+
 export { ColumnLengthError, type ColumnLimit, type ColumnLimits } from './column-limits.js'
+export { StoreRlsError, type StoreRlsOptions } from './tenant-scope.js'
 
 const PKG = '@basaltkit/teams-prisma'
 
@@ -101,6 +104,14 @@ export interface PrismaTeamsStoreOptions {
    * unchecked (PostgreSQL and SQLite store any length).
    */
   columnLimits?: 'mysql' | TeamsColumnLimits
+  /**
+   * PostgreSQL row-level security: every operation tells the database which
+   * tenant it is for, so the policies of `rlsPolicySql` (@basaltkit/prisma)
+   * apply to these tables too. Off by default; see the README for the
+   * migration it needs. Pass a plain PrismaClient, not one extended with
+   * `tenancyExtension`.
+   */
+  rls?: boolean | StoreRlsOptions
 }
 
 // --- memberships ------------------------------------------------------------
@@ -114,12 +125,14 @@ const toMembership = (r: PMembership): Membership => ({
 
 export class PrismaMembershipStore implements MembershipStore {
   private readonly limits: TeamsColumnLimits | undefined
+  private readonly scope: TenantScope<PrismaTeamsClient>
 
   constructor(
     private readonly client: PrismaTeamsClient,
     options: PrismaTeamsStoreOptions = {},
   ) {
     this.limits = resolveColumnLimits(PKG, options.columnLimits, teamsMysqlColumnLimits)
+    this.scope = new TenantScope(PKG, () => this.client, options.rls)
   }
 
   async add(membership: Membership): Promise<void> {
@@ -128,35 +141,56 @@ export class PrismaMembershipStore implements MembershipStore {
       userId: membership.userId,
       role: membership.role,
     })
-    await this.client.teamMembership.upsert({
-      where: { tenantId_userId: { tenantId: membership.tenantId, userId: membership.userId } },
-      create: {
-        tenantId: membership.tenantId,
-        userId: membership.userId,
-        role: membership.role,
-        createdAt: at(membership.createdAt),
-      },
-      update: { role: membership.role, createdAt: at(membership.createdAt) },
-    })
+    await this.scope.run(membership.tenantId, (client) =>
+      client.teamMembership.upsert({
+        where: { tenantId_userId: { tenantId: membership.tenantId, userId: membership.userId } },
+        create: {
+          tenantId: membership.tenantId,
+          userId: membership.userId,
+          role: membership.role,
+          createdAt: at(membership.createdAt),
+        },
+        update: { role: membership.role, createdAt: at(membership.createdAt) },
+      }),
+    )
   }
 
   async find(tenantId: string, userId: string): Promise<Membership | null> {
-    const r = await this.client.teamMembership.findUnique({ where: { tenantId_userId: { tenantId, userId } } })
+    const r = await this.scope.run(tenantId, (client) =>
+      client.teamMembership.findUnique({ where: { tenantId_userId: { tenantId, userId } } }),
+    )
     return r ? toMembership(r) : null
   }
 
   async list(tenantId: string): Promise<Membership[]> {
-    const rows = await this.client.teamMembership.findMany({ where: { tenantId }, orderBy: { createdAt: 'asc' } })
+    const rows = await this.scope.run(tenantId, (client) =>
+      client.teamMembership.findMany({ where: { tenantId }, orderBy: { createdAt: 'asc' } }),
+    )
     return rows.map(toMembership)
+  }
+
+  /**
+   * Every membership of one user, across tenants — "which organisations am I
+   * in?". Call it for the signed-in user only: it is not scoped to a tenant.
+   */
+  async listForUser(userId: string): Promise<Membership[]> {
+    const find = (client: PrismaTeamsClient): Promise<PMembership[]> =>
+      client.teamMembership.findMany({ where: { userId }, orderBy: { createdAt: 'asc' } })
+    if (!this.scope.enabled) return (await find(this.client)).map(toMembership)
+    const found: PMembership[] = []
+    for (const tenantId of await this.scope.tenantsOf('team_memberships', 'userId', userId)) {
+      found.push(...(await this.scope.run(tenantId, find)))
+    }
+    return found.map(toMembership).sort((a, b) => a.createdAt - b.createdAt)
   }
 
   async setRole(tenantId: string, userId: string, role: TeamRole): Promise<void> {
     assertColumnLengths(PKG, this.limits, 'TeamMembership', { role })
-    await this.client.teamMembership.updateMany({ where: { tenantId, userId }, data: { role } })
+    await this.scope.run(tenantId, (client) => client.teamMembership.updateMany({ where: { tenantId, userId }, data: { role } }))
   }
 
   async remove(tenantId: string, userId: string): Promise<void> {
-    await this.client.teamMembership.deleteMany({ where: { tenantId, userId } })
+    await this.scope.run(tenantId, (client) => client.teamMembership.deleteMany({ where: { tenantId, userId } }))
   }
 }
 
@@ -179,15 +213,18 @@ const toInvitation = (r: PInvitation): Invitation => {
 
 // pending = not accepted and not revoked (expiry is the caller's concern)
 const PENDING = { acceptedAt: null, revokedAt: null }
+const INVITATIONS = 'team_invitations'
 
 export class PrismaInvitationStore implements InvitationStore {
   private readonly limits: TeamsColumnLimits | undefined
+  private readonly scope: TenantScope<PrismaTeamsClient>
 
   constructor(
     private readonly client: PrismaTeamsClient,
     options: PrismaTeamsStoreOptions = {},
   ) {
     this.limits = resolveColumnLimits(PKG, options.columnLimits, teamsMysqlColumnLimits)
+    this.scope = new TenantScope(PKG, () => this.client, options.rls)
   }
 
   async create(invitation: Invitation): Promise<void> {
@@ -203,24 +240,23 @@ export class PrismaInvitationStore implements InvitationStore {
       revokedAt: invitation.revokedAt !== undefined ? at(invitation.revokedAt) : null,
     }
     assertColumnLengths(PKG, this.limits, 'TeamInvitation', data)
-    await this.client.teamInvitation.create({ data })
+    await this.scope.run(invitation.tenantId, (client) => client.teamInvitation.create({ data }))
   }
 
   async findByToken(token: string): Promise<Invitation | null> {
-    const r = await this.client.teamInvitation.findUnique({ where: { token } })
+    const r = await this.scope.byKey(INVITATIONS, 'token', token, (client) => client.teamInvitation.findUnique({ where: { token } }), null)
     return r ? toInvitation(r) : null
   }
 
   async findById(id: string): Promise<Invitation | null> {
-    const r = await this.client.teamInvitation.findUnique({ where: { id } })
+    const r = await this.scope.byKey(INVITATIONS, 'id', id, (client) => client.teamInvitation.findUnique({ where: { id } }), null)
     return r ? toInvitation(r) : null
   }
 
   async listPending(tenantId: string): Promise<Invitation[]> {
-    const rows = await this.client.teamInvitation.findMany({
-      where: { tenantId, ...PENDING },
-      orderBy: { expiresAt: 'asc' },
-    })
+    const rows = await this.scope.run(tenantId, (client) =>
+      client.teamInvitation.findMany({ where: { tenantId, ...PENDING }, orderBy: { expiresAt: 'asc' } }),
+    )
     return rows.map(toInvitation)
   }
 
@@ -232,22 +268,27 @@ export class PrismaInvitationStore implements InvitationStore {
    */
   async findPending(tenantId: string, email: string): Promise<Invitation | null> {
     const wanted = canonicalEmail(email)
-    const rows = await this.client.teamInvitation.findMany({ where: { tenantId, ...PENDING } })
+    const rows = await this.scope.run(tenantId, (client) => client.teamInvitation.findMany({ where: { tenantId, ...PENDING } }))
     const r = rows.find((row) => canonicalEmail(row.email) === wanted)
     return r ? toInvitation(r) : null
   }
 
   /** Compare-and-set: only a still-pending invitation flips; `false` means a concurrent accept/revoke won. */
   async markAccepted(id: string, at_: number): Promise<boolean> {
-    const { count } = await this.client.teamInvitation.updateMany({
-      where: { id, ...PENDING },
-      data: { acceptedAt: at(at_) },
-    })
+    const { count } = await this.scope.byKey(
+      INVITATIONS, 'id', id,
+      (client) => client.teamInvitation.updateMany({ where: { id, ...PENDING }, data: { acceptedAt: at(at_) } }),
+      { count: 0 },
+    )
     return count > 0
   }
 
   async revoke(id: string, at_: number): Promise<void> {
-    await this.client.teamInvitation.updateMany({ where: { id }, data: { revokedAt: at(at_) } })
+    await this.scope.byKey(
+      INVITATIONS, 'id', id,
+      (client) => client.teamInvitation.updateMany({ where: { id }, data: { revokedAt: at(at_) } }),
+      { count: 0 },
+    )
   }
 }
 

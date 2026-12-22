@@ -70,6 +70,7 @@ export {
   type RlsSearchColumn,
   type RlsSearchQueryParser,
 } from './rls-search.js'
+export { tenantLookupSql, tenantLookupName, type TenantLookupSqlOptions } from './tenant-lookup.js'
 export {
   crossTenantScanSql,
   crossTenantScan,
