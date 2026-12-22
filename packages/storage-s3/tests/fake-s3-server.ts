@@ -76,9 +76,10 @@ export async function startFakeS3(options: FakeS3Options = {}): Promise<FakeS3> 
       seen.received += chunk.length
       chunks.push(chunk)
       if (options.denyOnFirstChunk && seen.method === 'PUT') {
+        // Refuse while the body is still arriving, and keep draining it.
+        // Destroying the socket here instead races a TCP reset against the
+        // response, and the SDK reports a reset as a TimeoutError.
         answer(403, accessDenied)
-        // What S3 does: refuse, then stop reading the rest of the body.
-        req.destroy()
       }
     })
     req.on('close', () => {
