@@ -120,11 +120,9 @@ describe.each(['WHEN_SUPPORTED', 'WHEN_REQUIRED'])('putStream with a known lengt
     expect(s3.stored.size).toBe(0)
   })
 
-  it('keeps S3\'s own error (403) instead of an AbortError, and still destroys the source', async () => {
-    s3 = await startFakeS3({ denyOnFirstChunk: true })
-    const driver = driverFor(s3)
-    // A body S3 refuses long before it ends: the source is still open then.
-    const source = Readable.from(
+  /** A body S3 refuses long before it ends: the source is still open then. */
+  const slowBody = () =>
+    Readable.from(
       (async function* () {
         for (let i = 0; i < 400; i++) {
           yield Buffer.alloc(64 * KB)
@@ -132,9 +130,25 @@ describe.each(['WHEN_SUPPORTED', 'WHEN_REQUIRED'])('putStream with a known lengt
         }
       })(),
     )
-    const error = await rejection(driver.putStream('a.bin', source, { contentLength: 400 * 64 * KB }))
+
+  it('keeps S3\'s own error (a 403 before the body) instead of an AbortError, and destroys the source', async () => {
+    s3 = await startFakeS3({ denyBeforeBody: true })
+    const source = slowBody()
+    const error = await rejection(driverFor(s3).putStream('a.bin', source, { contentLength: 400 * 64 * KB }))
     expect((error as { name?: string }).name).toBe('AccessDenied')
     expect(source.destroyed).toBe(true)
+  })
+
+  it('a 403 in the middle of the body is reported as S3 or the network gave it, never as an AbortError', async () => {
+    s3 = await startFakeS3({ denyOnFirstChunk: true })
+    const source = slowBody()
+    const error = await rejection(driverFor(s3).putStream('a.bin', source, { contentLength: 400 * 64 * KB }))
+    // S3 closes the connection after refusing, so the 403 can lose the race
+    // to the reset (the SDK calls that a TimeoutError). Either is S3's answer;
+    // what must never happen is the driver's own cancellation taking its place.
+    expect(['AccessDenied', 'TimeoutError']).toContain((error as { name?: string }).name)
+    expect(source.destroyed).toBe(true)
+    expect(s3.stored.size).toBe(0)
   })
 
   it('refuses a source that already failed, and one already destroyed, without sending anything', async () => {

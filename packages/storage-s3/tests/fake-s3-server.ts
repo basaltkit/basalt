@@ -18,8 +18,13 @@ export interface SeenRequest {
 }
 
 export interface FakeS3Options {
-  /** Answer 403 AccessDenied as soon as the first body bytes arrive. */
+  /** Answer 403 AccessDenied to a PUT as soon as the first body bytes arrive. */
   denyOnFirstChunk?: boolean
+  /**
+   * Answer 403 AccessDenied to a PUT that asks `Expect: 100-continue`, before
+   * any body is sent: what S3 does when it refuses a large upload up front.
+   */
+  denyBeforeBody?: boolean
   /** Do not read the body until `release()` is called. */
   holdBody?: boolean
 }
@@ -50,7 +55,7 @@ export async function startFakeS3(options: FakeS3Options = {}): Promise<FakeS3> 
   const held: http.IncomingMessage[] = []
   let released = !options.holdBody
 
-  const server = http.createServer((req, res) => {
+  const handle = (req: http.IncomingMessage, res: http.ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://localhost')
     const seen: SeenRequest = {
       method: req.method ?? 'GET',
@@ -76,9 +81,9 @@ export async function startFakeS3(options: FakeS3Options = {}): Promise<FakeS3> 
       seen.received += chunk.length
       chunks.push(chunk)
       if (options.denyOnFirstChunk && seen.method === 'PUT') {
-        // Refuse while the body is still arriving, and keep draining it.
-        // Destroying the socket here instead races a TCP reset against the
-        // response, and the SDK reports a reset as a TimeoutError.
+        // Refused while the body is still arriving. Node, like S3, then closes
+        // the connection, so the client may see the 403 or a reset (which the
+        // SDK names TimeoutError): which one is a matter of timing.
         answer(403, accessDenied)
       }
     })
@@ -111,6 +116,27 @@ export async function startFakeS3(options: FakeS3Options = {}): Promise<FakeS3> 
       req.pause()
       held.push(req)
     }
+  }
+  const server = http.createServer(handle)
+  server.on('checkContinue', (req, res) => {
+    if (options.denyBeforeBody && req.method === 'PUT') {
+      const url = new URL(req.url ?? '/', 'http://localhost')
+      requests.push({
+        method: 'PUT',
+        path: url.pathname,
+        query: url.searchParams,
+        headers: req.headers,
+        received: 0,
+        completed: false,
+        cancelled: false,
+        body: Buffer.alloc(0),
+      })
+      res.writeHead(403, { 'content-type': 'application/xml', connection: 'close' })
+      res.end(accessDenied)
+      return
+    }
+    res.writeContinue()
+    handle(req, res)
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as AddressInfo
