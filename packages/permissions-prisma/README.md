@@ -172,6 +172,35 @@ None.
 
 Guides: [Authorization](/guide/authorization) · [Persistence](/guide/persistence).
 
+## Row-level security (PostgreSQL)
+
+The store filters by scope in every query. With `rls: true` each operation also tells PostgreSQL which scope (a tenant id, or `global`) it
+is for, so a policy filters the rows in the database as well:
+
+```ts
+const p = prismaAccessStore(prisma, { rls: true })
+```
+
+It needs a migration, run by the role that owns the tables. The application must
+connect as another role, without `SUPERUSER` or `BYPASSRLS`:
+
+```ts
+import { rlsPolicySql, tenantLookupSql } from '@basaltkit/prisma'
+
+rlsPolicySql({
+  tables: ['perm_user_roles', 'perm_user_permissions', 'perm_role_permissions', 'perm_temporary_grants', 'perm_delegations'],
+  tenantColumn: 'scope',
+})
+tenantLookupSql({ table: 'perm_temporary_grants', keys: ['id'], tenantColumn: 'scope', owner: 'migrator', role: 'app' })
+tenantLookupSql({ table: 'perm_delegations', keys: ['id'], tenantColumn: 'scope', owner: 'migrator', role: 'app' })
+```
+
+`tenantLookupSql` generates a function that maps the id of a grant or delegation to a tenant id and
+returns nothing else; the row is then read as that tenant. Pass a plain
+`PrismaClient`, not one extended with `tenancyExtension`. `all()` and
+`pruneExpired()` read every scope, so they are refused: run them as a maintenance
+role with a store built without `rls`.
+
 ## License
 
 MIT

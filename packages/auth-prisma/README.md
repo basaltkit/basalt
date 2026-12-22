@@ -352,6 +352,34 @@ The `authUser` delegate now also needs `findMany` (used by `findByIds`). A real
 `PrismaClient` has it; only a hand-written stub of `PrismaAuthClient` needs the
 method added.
 
+## Row-level security (PostgreSQL)
+
+`rls` covers API keys, the only model here that belongs to a tenant. With `rls: true` each operation also tells PostgreSQL which tenant it
+is for, so a policy filters the rows in the database as well:
+
+```ts
+const s = prismaAuthStores(prisma, { rls: true })
+```
+
+It needs a migration, run by the role that owns the tables. The application must
+connect as another role, without `SUPERUSER` or `BYPASSRLS`:
+
+```ts
+import { rlsPolicySql, tenantLookupSql } from '@basaltkit/prisma'
+
+rlsPolicySql({ tables: ['auth_api_keys'], tenantColumn: 'tenantId' })
+tenantLookupSql({
+  table: 'auth_api_keys', keys: ['id', 'hash', 'previousHash', 'userId', 'serviceId'],
+  tenantColumn: 'tenantId', owner: 'migrator', role: 'app',
+})
+```
+
+`tenantLookupSql` generates a function that maps a key hash, a user or a service to a tenant id and
+returns nothing else; the row is then read as that tenant. Pass a plain
+`PrismaClient`, not one extended with `tenancyExtension`. Every key must have
+a tenant: creating one without it is refused (`STORE_RLS_TENANT_REQUIRED`), so do not
+turn this on while tenantless keys exist.
+
 ## License
 
 MIT

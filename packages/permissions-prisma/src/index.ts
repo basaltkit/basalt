@@ -7,7 +7,10 @@ import {
   resolveColumnLimits,
 } from './column-limits.js'
 
+import { type StoreRlsOptions, TenantScope } from './tenant-scope.js'
+
 export { ColumnLengthError, type ColumnLimit, type ColumnLimits } from './column-limits.js'
+export { StoreRlsError, type StoreRlsOptions } from './tenant-scope.js'
 
 const PKG = '@basaltkit/permissions-prisma'
 
@@ -140,30 +143,40 @@ export interface PrismaAccessStoreOptions {
    * SQLite store any length).
    */
   columnLimits?: 'mysql' | PermissionsColumnLimits
+  /**
+   * PostgreSQL row-level security: every operation tells the database which
+   * scope it is for (a tenant id, or `global`), so the policies of `rlsPolicySql` (@basaltkit/prisma)
+   * apply to these tables too. Off by default; see the README for the
+   * migration it needs. Pass a plain PrismaClient, not one extended with
+   * `tenancyExtension`.
+   */
+  rls?: boolean | StoreRlsOptions
 }
 
 export class PrismaAccessStore implements AccessStore {
   private readonly limits: PermissionsColumnLimits | undefined
+  private readonly rls: TenantScope<PrismaPermissionsClient>
 
   constructor(
     private readonly client: PrismaPermissionsClient,
     options: PrismaAccessStoreOptions = {},
   ) {
     this.limits = resolveColumnLimits(PKG, options.columnLimits, permissionsMysqlColumnLimits)
+    this.rls = new TenantScope(PKG, () => this.client, options.rls)
   }
 
   async getUserRoles(userId: string, scope: string): Promise<string[]> {
-    const rows = await this.client.permUserRole.findMany({ where: { scope, userId } })
+    const rows = await this.rls.run(scope, (client) => client.permUserRole.findMany({ where: { scope, userId } }))
     return rows.map((r) => r.role)
   }
 
   async getUserPermissions(userId: string, scope: string): Promise<string[]> {
-    const rows = await this.client.permUserPermission.findMany({ where: { scope, userId } })
+    const rows = await this.rls.run(scope, (client) => client.permUserPermission.findMany({ where: { scope, userId } }))
     return rows.map((r) => r.permission)
   }
 
   async getRolePermissions(role: string, scope: string): Promise<string[]> {
-    const rows = await this.client.permRolePermission.findMany({ where: { scope, role } })
+    const rows = await this.rls.run(scope, (client) => client.permRolePermission.findMany({ where: { scope, role } }))
     return rows.map((r) => r.permission)
   }
 
@@ -172,14 +185,14 @@ export class PrismaAccessStore implements AccessStore {
     assertKey(role, 'role', 'assignRole')
     assertKey(scope, 'scope', 'assignRole')
     assertColumnLengths(PKG, this.limits, 'PermUserRole', { scope, userId, role })
-    await this.client.permUserRole.createMany({ data: [{ scope, userId, role }], skipDuplicates: true })
+    await this.rls.run(scope, (client) => client.permUserRole.createMany({ data: [{ scope, userId, role }], skipDuplicates: true }))
   }
 
   async removeRole(userId: string, role: string, scope: string): Promise<void> {
     assertKey(userId, 'userId', 'removeRole')
     assertKey(role, 'role', 'removeRole')
     assertKey(scope, 'scope', 'removeRole')
-    await this.client.permUserRole.deleteMany({ where: { scope, userId, role } })
+    await this.rls.run(scope, (client) => client.permUserRole.deleteMany({ where: { scope, userId, role } }))
   }
 
   async grantToRole(role: string, permissions: string[], scope: string): Promise<void> {
@@ -190,22 +203,22 @@ export class PrismaAccessStore implements AccessStore {
     for (const permission of permissions) {
       assertColumnLengths(PKG, this.limits, 'PermRolePermission', { scope, role, permission })
     }
-    await this.client.permRolePermission.createMany({
+    await this.rls.run(scope, (client) => client.permRolePermission.createMany({
       data: permissions.map((permission) => ({ scope, role, permission })),
       skipDuplicates: true,
-    })
+    }))
   }
 
   async revokeFromRole(role: string, permissions: string[], scope: string): Promise<void> {
     assertKey(role, 'role', 'revokeFromRole')
     assertPermissionList(permissions, 'revokeFromRole')
     assertKey(scope, 'scope', 'revokeFromRole')
-    const delegate = this.client.permRolePermission
-    if (typeof delegate.deleteMany !== 'function') {
+    const remove = (client: PrismaPermissionsClient, where: unknown): Promise<{ count: number }> => client.permRolePermission.deleteMany!({ where })
+    if (typeof this.client.permRolePermission.deleteMany !== 'function') {
       throw new TypeError(`${PKG}: revokeFromRole needs permRolePermission.deleteMany (every generated PrismaClient has it)`)
     }
     if (permissions.length === 0) return
-    await delegate.deleteMany({ where: { scope, role, permission: { in: permissions } } })
+    await this.rls.run(scope, (client) => remove(client, { scope, role, permission: { in: permissions } }))
   }
 
   async grantToUser(userId: string, permissions: string[], scope: string): Promise<void> {
@@ -215,10 +228,10 @@ export class PrismaAccessStore implements AccessStore {
     for (const permission of permissions) {
       assertColumnLengths(PKG, this.limits, 'PermUserPermission', { scope, userId, permission })
     }
-    await this.client.permUserPermission.createMany({
+    await this.rls.run(scope, (client) => client.permUserPermission.createMany({
       data: permissions.map((permission) => ({ scope, userId, permission })),
       skipDuplicates: true,
-    })
+    }))
   }
 
   async listUsers(scope: string, filter: { role?: string } = {}): Promise<string[]> {
@@ -226,14 +239,14 @@ export class PrismaAccessStore implements AccessStore {
     // Rows are read as { userId }: the client type lists only the columns the
     // other methods use, but every row carries userId.
     const select = { userId: true }
-    const holders = (await this.client.permUserRole.findMany({
+    const holders = (await this.rls.run(scope, (client) => client.permUserRole.findMany({
       where: { scope, ...(filter.role !== undefined ? { role: filter.role } : {}) },
       select,
       distinct: ['userId'],
-    })) as unknown as { userId: string }[]
+    }))) as unknown as { userId: string }[]
     const users = new Set(holders.map((r) => r.userId))
     if (filter.role === undefined) {
-      const direct = (await this.client.permUserPermission.findMany({ where: { scope }, select, distinct: ['userId'] })) as unknown as {
+      const direct = (await this.rls.run(scope, (client) => client.permUserPermission.findMany({ where: { scope }, select, distinct: ['userId'] }))) as unknown as {
         userId: string
       }[]
       for (const r of direct) users.add(r.userId)
@@ -281,18 +294,20 @@ function missingModel(delegate: string): Error {
  */
 export class PrismaTemporaryGrantStore implements TemporaryGrantStore {
   private readonly limits: PermissionsColumnLimits | undefined
+  private readonly rls: TenantScope<PrismaPermissionsClient>
 
   constructor(
     private readonly client: PrismaPermissionsClient,
     options: PrismaAccessStoreOptions = {},
   ) {
     this.limits = resolveColumnLimits(PKG, options.columnLimits, permissionsMysqlColumnLimits)
+    this.rls = new TenantScope(PKG, () => this.client, options.rls)
   }
 
   // Read per call, not in the constructor: a lazy client (database-per-tenant)
   // only resolves its models inside a request.
-  private get model(): NonNullable<PrismaPermissionsClient['permTemporaryGrant']> {
-    const model = this.client.permTemporaryGrant
+  private model(client: PrismaPermissionsClient): NonNullable<PrismaPermissionsClient['permTemporaryGrant']> {
+    const model = client.permTemporaryGrant
     if (model == null) throw missingModel('permTemporaryGrant')
     return model
   }
@@ -316,26 +331,28 @@ export class PrismaTemporaryGrantStore implements TemporaryGrantStore {
     }
     assertColumnLengths(PKG, this.limits, 'PermTemporaryGrant', data)
     // Same id replaces, like the in-memory store.
-    await this.model.upsert({ where: { id: grant.id }, create: data, update: data })
+    await this.rls.run(grant.scope, (client) => this.model(client).upsert({ where: { id: grant.id }, create: data, update: data }))
   }
 
   async activeFor(userId: string, scope: string, now: number): Promise<TemporaryGrant[]> {
-    const rows = await this.model.findMany({ where: { scope, userId, expiresAt: { gt: new Date(now) } } })
+    const rows = await this.rls.run(scope, (client) => this.model(client).findMany({ where: { scope, userId, expiresAt: { gt: new Date(now) } } }))
     return rows.map(toTemporaryGrant)
   }
 
   async revoke(id: string): Promise<void> {
     assertKey(id, 'id', 'TemporaryGrantStore.revoke')
-    await this.model.deleteMany({ where: { id } })
+    await this.rls.byKey('perm_temporary_grants', 'id', id, (client) => this.model(client).deleteMany({ where: { id } }), { count: 0 })
   }
 
   async all(): Promise<TemporaryGrant[]> {
-    return (await this.model.findMany({})).map(toTemporaryGrant)
+    this.rls.refuse('TemporaryGrantStore.all')
+    return (await this.model(this.client).findMany({})).map(toTemporaryGrant)
   }
 
   /** Deletes grants expired at `now` (default: the current time). Returns how many. */
   async pruneExpired(now: number = Date.now()): Promise<number> {
-    const { count } = await this.model.deleteMany({ where: { expiresAt: { lte: new Date(now) } } })
+    this.rls.refuse('TemporaryGrantStore.pruneExpired')
+    const { count } = await this.model(this.client).deleteMany({ where: { expiresAt: { lte: new Date(now) } } })
     return count
   }
 }
@@ -359,16 +376,18 @@ function toTemporaryGrant(row: PermTemporaryGrantRow): TemporaryGrant {
  */
 export class PrismaDelegationStore implements DelegationStore {
   private readonly limits: PermissionsColumnLimits | undefined
+  private readonly rls: TenantScope<PrismaPermissionsClient>
 
   constructor(
     private readonly client: PrismaPermissionsClient,
     options: PrismaAccessStoreOptions = {},
   ) {
     this.limits = resolveColumnLimits(PKG, options.columnLimits, permissionsMysqlColumnLimits)
+    this.rls = new TenantScope(PKG, () => this.client, options.rls)
   }
 
-  private get model(): NonNullable<PrismaPermissionsClient['permDelegation']> {
-    const model = this.client.permDelegation
+  private model(client: PrismaPermissionsClient): NonNullable<PrismaPermissionsClient['permDelegation']> {
+    const model = client.permDelegation
     if (model == null) throw missingModel('permDelegation')
     return model
   }
@@ -391,31 +410,33 @@ export class PrismaDelegationStore implements DelegationStore {
       expiresAt: delegation.expiresAt !== undefined ? new Date(delegation.expiresAt) : null,
     }
     assertColumnLengths(PKG, this.limits, 'PermDelegation', data)
-    await this.model.upsert({ where: { id: delegation.id }, create: data, update: data })
+    await this.rls.run(delegation.scope, (client) => this.model(client).upsert({ where: { id: delegation.id }, create: data, update: data }))
   }
 
   async activeTo(toUserId: string, scope: string, now: number): Promise<Delegation[]> {
-    const rows = await this.model.findMany({ where: { scope, toUserId, ...live(now) } })
+    const rows = await this.rls.run(scope, (client) => this.model(client).findMany({ where: { scope, toUserId, ...live(now) } }))
     return rows.map(toDelegation)
   }
 
   async activeFrom(fromUserId: string, scope: string, now: number): Promise<Delegation[]> {
-    const rows = await this.model.findMany({ where: { scope, fromUserId, ...live(now) } })
+    const rows = await this.rls.run(scope, (client) => this.model(client).findMany({ where: { scope, fromUserId, ...live(now) } }))
     return rows.map(toDelegation)
   }
 
   async revoke(id: string): Promise<void> {
     assertKey(id, 'id', 'DelegationStore.revoke')
-    await this.model.deleteMany({ where: { id } })
+    await this.rls.byKey('perm_delegations', 'id', id, (client) => this.model(client).deleteMany({ where: { id } }), { count: 0 })
   }
 
   async all(): Promise<Delegation[]> {
-    return (await this.model.findMany({})).map(toDelegation)
+    this.rls.refuse('DelegationStore.all')
+    return (await this.model(this.client).findMany({})).map(toDelegation)
   }
 
   /** Deletes delegations whose deadline passed at `now`; open-ended ones stay. Returns how many. */
   async pruneExpired(now: number = Date.now()): Promise<number> {
-    const { count } = await this.model.deleteMany({ where: { expiresAt: { lte: new Date(now) } } })
+    this.rls.refuse('DelegationStore.pruneExpired')
+    const { count } = await this.model(this.client).deleteMany({ where: { expiresAt: { lte: new Date(now) } } })
     return count
   }
 }
