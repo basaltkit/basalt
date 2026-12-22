@@ -176,6 +176,31 @@ None. `team:invited` / `team:joined` / `team:role_changed` /
 
 Guides: [Teams](/guide/teams) · [Persistence](/guide/persistence).
 
+## Row-level security (PostgreSQL)
+
+The stores filter by tenant in every query. With `rls: true` each operation also tells PostgreSQL which tenant it
+is for, so a policy filters the rows in the database as well:
+
+```ts
+const t = prismaTeamsStores(prisma, { rls: true })
+```
+
+It needs a migration, run by the role that owns the tables. The application must
+connect as another role, without `SUPERUSER` or `BYPASSRLS`:
+
+```ts
+import { rlsPolicySql, tenantLookupSql } from '@basaltkit/prisma'
+
+rlsPolicySql({ tables: ['team_memberships', 'team_invitations'], tenantColumn: 'tenantId' })
+tenantLookupSql({ table: 'team_memberships', keys: ['userId'], tenantColumn: 'tenantId', owner: 'migrator', role: 'app' })
+tenantLookupSql({ table: 'team_invitations', keys: ['id', 'token'], tenantColumn: 'tenantId', owner: 'migrator', role: 'app' })
+```
+
+`tenantLookupSql` generates a function that maps an invitation token or a user id to a tenant id and
+returns nothing else; the row is then read as that tenant. Pass a plain
+`PrismaClient`, not one extended with `tenancyExtension`. Index `userId` on
+`TeamMembership`: `listForUser(userId)` looks memberships up by it.
+
 ## License
 
 MIT

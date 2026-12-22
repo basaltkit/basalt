@@ -34,7 +34,10 @@ import {
   resolveColumnLimits,
 } from './column-limits.js'
 
+import { type StoreRlsOptions, TenantScope } from './tenant-scope.js'
+
 export { ColumnLengthError, type ColumnLimit, type ColumnLimits } from './column-limits.js'
+export { StoreRlsError, type StoreRlsOptions } from './tenant-scope.js'
 
 const PKG = '@basaltkit/auth-prisma'
 
@@ -302,6 +305,15 @@ export interface PrismaAuthStoreOptions {
    * that has not migrated keeps working unchanged.
    */
   trackSessionActivity?: boolean
+  /**
+   * PostgreSQL row-level security: every API key operation tells the database
+   * which tenant it is for, so the policy of `rlsPolicySql`
+   * (@basaltkit/prisma) applies to `AuthApiKey` too. Every key must then have a
+   * tenant. The other models belong to accounts, not tenants, and are untouched. Off by default; see the README for the
+   * migration it needs. Pass a plain PrismaClient, not one extended with
+   * `tenancyExtension`.
+   */
+  rls?: boolean | StoreRlsOptions
 }
 
 const limitsOf = (options: PrismaAuthStoreOptions): AuthColumnLimits | undefined =>
@@ -808,8 +820,11 @@ function isApiKeySchemaOutdated(err: unknown, depth = 0): boolean {
 const apiKeyError = (err: unknown): unknown =>
   isApiKeySchemaOutdated(err) ? new ApiKeySchemaOutdatedError(err) : err
 
+const API_KEYS = 'auth_api_keys'
+
 export class PrismaApiKeyStore implements ApiKeyStore {
   private readonly limits: AuthColumnLimits | undefined
+  private readonly scope: TenantScope<PrismaAuthClient>
 
   /** The client of this call: the one given, or what its resolver returns now (e.g. the open transaction). */
   private get client(): PrismaAuthClient {
@@ -821,6 +836,7 @@ export class PrismaApiKeyStore implements ApiKeyStore {
     options: PrismaAuthStoreOptions = {},
   ) {
     this.limits = limitsOf(options)
+    this.scope = new TenantScope(PKG, () => this.client, options.rls)
   }
 
   // Each query is wrapped so an un-migrated database surfaces as
@@ -849,7 +865,7 @@ export class PrismaApiKeyStore implements ApiKeyStore {
     }
     assertColumnLengths(PKG, this.limits, 'AuthApiKey', data)
     try {
-      await this.client.authApiKey.create({ data })
+      await this.scope.run(record.tenantId, (client) => client.authApiKey.create({ data }))
     } catch (err) {
       throw apiKeyError(err)
     }
@@ -859,17 +875,20 @@ export class PrismaApiKeyStore implements ApiKeyStore {
   async findByHash(hash: string): Promise<ApiKeyRecord | null> {
     try {
       const r =
-        (await this.client.authApiKey.findUnique({ where: { hash } })) ??
-        (await this.client.authApiKey.findUnique({ where: { previousHash: hash } }))
+        (await this.find('hash', hash)) ?? (await this.find('previousHash', hash))
       return r ? toApiKey(r) : null
     } catch (err) {
       throw apiKeyError(err)
     }
   }
 
+  private find(key: 'id' | 'hash' | 'previousHash', value: string): Promise<PApiKey | null> {
+    return this.scope.byKey(API_KEYS, key, value, (client) => client.authApiKey.findUnique({ where: { [key]: value } }), null)
+  }
+
   async findById(id: string): Promise<ApiKeyRecord | null> {
     try {
-      const r = await this.client.authApiKey.findUnique({ where: { id } })
+      const r = await this.find('id', id)
       return r ? toApiKey(r) : null
     } catch (err) {
       throw apiKeyError(err)
@@ -882,18 +901,33 @@ export class PrismaApiKeyStore implements ApiKeyStore {
     if (filter.userId !== undefined) where.userId = filter.userId
     if (filter.serviceId !== undefined) where.serviceId = filter.serviceId
     try {
-      const rows = await this.client.authApiKey.findMany({ where, orderBy: { createdAt: 'asc' } })
-      return rows.map(toApiKey)
+      const find = (client: PrismaAuthClient): Promise<PApiKey[]> =>
+        client.authApiKey.findMany({ where, orderBy: { createdAt: 'asc' } })
+      if (!this.scope.enabled || filter.tenantId !== undefined) {
+        return (await this.scope.run(filter.tenantId, find)).map(toApiKey)
+      }
+      // The keys of one user or service, in every tenant (revoking a user's access).
+      const [key, value] = filter.userId !== undefined ? ['userId', filter.userId] : ['serviceId', filter.serviceId]
+      if (key === undefined || value === undefined) this.scope.refuse('ApiKeyStore.list without a tenant, user or service')
+      const rows: PApiKey[] = []
+      for (const tenantId of await this.scope.tenantsOf(API_KEYS, key as string, value as string)) {
+        rows.push(...(await this.scope.run(tenantId, find)))
+      }
+      return rows.map(toApiKey).sort((a, b) => a.createdAt - b.createdAt)
     } catch (err) {
       throw apiKeyError(err)
     }
+  }
+
+  private updateById(id: string, args: { where: object; data: object }): Promise<{ count: number }> {
+    return this.scope.byKey(API_KEYS, 'id', id, (client) => client.authApiKey.updateMany(args), { count: 0 })
   }
 
   async touch(id: string, at_: number): Promise<void> {
     try {
       // updateMany, not update: a key deleted meanwhile is a no-op (as in the
       // other stores), not a P2025 thrown out of verify().
-      await this.client.authApiKey.updateMany({ where: { id }, data: { lastUsedAt: at(at_) } })
+      await this.updateById(id, { where: { id }, data: { lastUsedAt: at(at_) } })
     } catch (err) {
       throw apiKeyError(err)
     }
@@ -901,7 +935,7 @@ export class PrismaApiKeyStore implements ApiKeyStore {
 
   async revoke(id: string, at_: number): Promise<void> {
     try {
-      await this.client.authApiKey.updateMany({ where: { id }, data: { revokedAt: at(at_) } })
+      await this.updateById(id, { where: { id }, data: { revokedAt: at(at_) } })
     } catch (err) {
       throw apiKeyError(err)
     }
@@ -913,9 +947,9 @@ export class PrismaApiKeyStore implements ApiKeyStore {
     assertColumnLengths(PKG, this.limits, 'AuthApiKey', data)
     const where = { id, revokedAt: null, ...(options.ifHash !== undefined ? { hash: options.ifHash } : {}) }
     try {
-      const { count } = await this.client.authApiKey.updateMany({ where, data })
+      const { count } = await this.updateById(id, { where, data })
       if (count === 0) return null
-      const r = await this.client.authApiKey.findUnique({ where: { id } })
+      const r = await this.find('id', id)
       return r ? toApiKey(r) : null
     } catch (err) {
       throw apiKeyError(err)
