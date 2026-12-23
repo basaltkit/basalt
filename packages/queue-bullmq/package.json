@@ -26,17 +26,17 @@
     "@basaltkit/queue": "workspace:^"
   },
   "peerDependencies": {
-    "bullmq": "^6.3.17",
+    "bullmq": "^6.9.0",
     "ioredis": "^5.4.0 || ^6.0.0"
   },
   "devDependencies": {
     "@basaltkit/core": "workspace:^",
     "@basaltkit/tsconfig": "workspace:^",
-    "@types/node": "^26.6.5",
-    "bullmq": "^6.3.17",
-    "ioredis": "^6.0.0",
+    "@types/node": "^26.6.12",
+    "bullmq": "^6.9.0",
+    "ioredis": "^6.2.0",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.5"
+    "vitest": "^5.1.2"
   },
   "publishConfig": {
     "access": "public"
