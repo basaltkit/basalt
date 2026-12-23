@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@prisma/orm-postgres": "8.0.0-rc.25",
+    "@prisma/orm-postgres": "8.0.0-rc.29",
     "pg": "8.23.1"
   },
   "devDependencies": {
