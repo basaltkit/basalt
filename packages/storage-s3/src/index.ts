@@ -1,4 +1,4 @@
-import { Readable } from 'node:stream'
+import { finished, PassThrough, Readable } from 'node:stream'
 import {
   CopyObjectCommand,
   DeleteObjectCommand,
@@ -301,16 +301,7 @@ export class S3StorageDriver implements StorageDriver {
    */
   async putStream(path: string, source: Readable, options: S3PutStreamOptions): Promise<void> {
     if (options.contentLength !== undefined) {
-      await this.client.send(
-        new PutObjectCommand({
-          Bucket: this.bucket,
-          Key: path,
-          Body: source,
-          ContentLength: options.contentLength,
-          ...(options.contentType ? { ContentType: options.contentType } : {}),
-          ...sseInput(this.serverSideEncryption),
-        }),
-      )
+      await this.putKnownLength(path, source, options.contentLength, options.contentType)
       return
     }
     // Validated before anything is loaded or read: a bad part size is a
@@ -340,6 +331,70 @@ export class S3StorageDriver implements StorageDriver {
         ...sseInput(this.serverSideEncryption),
       }),
     )
+  }
+
+  /**
+   * One `PutObject` straight from the stream, for a body whose length is known.
+   *
+   * The SDK never sees `source` itself: it reads a relay that the source is
+   * piped into, and that relay never carries an error. When the source fails
+   * mid-body (a client that hangs up, or the Disk's length check firing), the
+   * request is cancelled through its abort signal and the call rejects with
+   * the source's own error.
+   *
+   * Handing `source` to the SDK directly is what this replaces, and it took
+   * the process down. Nothing listened for the source's `error`. With the
+   * default `requestChecksumCalculation`, the SDK also wraps the body in a
+   * chunked-encoding stream and destroys that stream with the same error,
+   * where no caller can listen for it.
+   *
+   * The source is destroyed when the call settles, including when S3 refuses
+   * the upload, so a request body is never left half-read.
+   */
+  private async putKnownLength(
+    path: string,
+    source: Readable,
+    contentLength: number,
+    contentType: string | undefined,
+  ): Promise<void> {
+    // A source that is already over cannot be sent; reading it would wait
+    // forever for an `end` that already went by, or never comes.
+    if (source.errored) throw source.errored
+    if (source.destroyed) throw sourceClosedError()
+    const relay = new PassThrough()
+    const abort = new AbortController()
+    let failure: unknown
+    // `finished` reports an error, and a close without `end`
+    // (ERR_STREAM_PREMATURE_CLOSE), through one callback. It is also the
+    // listener that keeps an `error` from going unhandled.
+    const stopWatching = finished(source, (error) => {
+      if (error === undefined || error === null) return
+      failure ??= error
+      abort.abort(failure)
+    })
+    source.pipe(relay)
+    try {
+      await this.client.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: path,
+          Body: relay,
+          ContentLength: contentLength,
+          ...(contentType ? { ContentType: contentType } : {}),
+          ...sseInput(this.serverSideEncryption),
+        }),
+        { abortSignal: abort.signal },
+      )
+    } catch (error) {
+      // The source's error when it caused the failure; S3's own (a 403, a 5xx)
+      // otherwise, never the AbortError that cancelling produces.
+      throw failure ?? error
+    } finally {
+      stopWatching()
+      source.unpipe(relay)
+      if (!source.destroyed) source.destroy()
+      relay.destroy()
+    }
   }
 
   /**
@@ -558,6 +613,13 @@ export class S3StorageDriver implements StorageDriver {
     }
     this.signers.clear()
   }
+}
+
+/** The error `stream.finished` gives a stream that closes without `end`, for one that already had. */
+function sourceClosedError(): Error {
+  return Object.assign(new Error('The upload source was closed before its body was sent.'), {
+    code: 'ERR_STREAM_PREMATURE_CLOSE',
+  })
 }
 
 /** Reads a readable into one Buffer. Only the no-lib-storage fallback, under `maxBytes`, uses it. */

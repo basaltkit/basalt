@@ -144,7 +144,8 @@ describe('S3StorageDriver.putStream multipart (BK-021)', () => {
     await driver.putStream('a.txt', body, { contentType: 'text/plain', contentLength: 5 })
     expect(only(sent, PutObjectCommand)).toHaveLength(1)
     expect(only(sent, CreateMultipartUploadCommand)).toHaveLength(0)
-    expect((sent[0] as PutObjectCommand).input.Body).toBe(body)
+    // A relay of the stream (G10), never a buffer of it.
+    expect((sent[0] as PutObjectCommand).input.Body).toBeInstanceOf(Readable)
   })
 
   it('sends a body under one part as a single PutObject when maxBytes is set, and still enforces the cap mid-stream', async () => {

@@ -27,12 +27,23 @@ const base = {
 function fakeS3() {
   const sent: unknown[] = []
   const bodySizes: number[] = []
-  vi.spyOn(S3Client.prototype, 'send').mockImplementation(async (command: unknown) => {
+  vi.spyOn(S3Client.prototype, 'send').mockImplementation(async (command: unknown, options?: unknown) => {
     sent.push(command)
     const body = (command as { input?: { Body?: unknown } }).input?.Body
     if (body instanceof Readable) {
+      // Like the real transport, a cancelled request stops reading its body.
+      const signal = (options as { abortSignal?: AbortSignal } | undefined)?.abortSignal
+      const cancelled = new Promise<never>((_, reject) => {
+        if (signal?.aborted) reject(signal.reason)
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
       let size = 0
-      for await (const chunk of body) size += (chunk as Uint8Array).byteLength
+      await Promise.race([
+        (async () => {
+          for await (const chunk of body) size += (chunk as Uint8Array).byteLength
+        })(),
+        cancelled,
+      ])
       bodySizes.push(size)
     } else if (body instanceof Uint8Array) {
       bodySizes.push(body.byteLength)

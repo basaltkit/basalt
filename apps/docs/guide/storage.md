@@ -189,6 +189,12 @@ fails with `400 STORAGE_CONTENT_LENGTH_MISMATCH` — always **before** its end
 reaches the driver. S3, GCS and Azure commit an upload only when the body ends,
 so nothing is stored, and `local` removes its partial file.
 
+A body that fails part-way (the client hangs up, or the length check fires)
+makes `putStream` reject with that error on every driver. The process keeps
+running and the source stream is destroyed. On S3 the in-flight request is
+cancelled. The source is also destroyed when the backend refuses the upload
+(a 403, say), so a request body is never left half-read.
+
 ::: warning S3 and the body length
 `PutObject` cannot send a body of unknown size. `putStream` streams straight
 through when you pass `contentLength`. Without it, the driver uploads the body

@@ -6,10 +6,13 @@
  */
 import { definePlugin, ensureMetadata, runWithContext } from '@basaltkit/core'
 import { GUARDED_META_BUCKET, HttpError, type RequestEnricher, type RouteGuard } from '@basaltkit/http'
+import { Disk } from '@basaltkit/storage'
+import { S3StorageDriver } from '@basaltkit/storage-s3'
 import { afterEach, describe, expect, it } from 'vitest'
 import { chunked, contentType, multipart } from '../../http/tests/multipart-fixtures.js'
 import type { ParityDriver, Send } from '../../http/tests/adapter-parity.js'
 import { DEFAULT_MAX_FILE_SIZE, Files, MemoryFileStore, fileRoutes, filesPlugin, type FileRecord, type FileScanner } from '../src/index.js'
+import { startFakeS3 } from '../../storage-s3/tests/fake-s3-server.js'
 import { fakeDisk } from './fixtures.js'
 
 /** A 300 KiB PDF: past any single socket read, so a buffered path would show. */
@@ -134,6 +137,45 @@ export function fileRoutesParitySuite(adapter: string, driver: ParityDriver): vo
       // The part's own Content-Length reached the backend, so a driver that
       // needs an exact size (S3) can stream instead of buffering.
       expect(disk.driver.streamOptions.get(key)?.contentLength).toBe(PDF.length)
+    })
+
+    it('a part whose Content-Length lies is a 400 on an S3 disk, and the server keeps serving (G10)', async () => {
+      // A real S3 transport against a local server: the failure this guards
+      // against lived in the SDK's body streams, which a fake driver skips.
+      const s3 = await startFakeS3()
+      try {
+        store = new MemoryFileStore()
+        const s3Disk = new Disk(
+          'uploads',
+          new S3StorageDriver({ bucket: 'b', endpoint: s3.endpoint, credentials: { accessKeyId: 'a', secretAccessKey: 'b' } }),
+          { onMissingScope: 'root' },
+        )
+        send = await driver.boot(fileRoutes({ upload: { maxBytes: 2 * 1024 * 1024, maxFiles: 1 } }), [
+          identity(),
+          filesPlugin({ disk: s3Disk, store }),
+        ])
+        const post = (length: number) =>
+          send({
+            method: 'POST',
+            url: '/files',
+            headers: { 'content-type': contentType(), ...as('alice', 'acme') },
+            body: chunked(multipart([{ name: 'doc', filename: 'a.pdf', type: 'application/pdf', data: PDF, length }]), 64 * 1024),
+          })
+        for (const length of [PDF.length - 1000, PDF.length + 1000]) {
+          const refused = await post(length)
+          expect(refused.status).toBe(400)
+          expect((refused.json as { error: { code: string } }).error.code).toBe('STORAGE_CONTENT_LENGTH_MISMATCH')
+        }
+        // Nothing kept: the PUT was cancelled, and no record points at it.
+        expect(s3.stored.size).toBe(0)
+        expect(s3.requests.filter((request) => request.method === 'PUT').every((request) => !request.completed)).toBe(true)
+        expect(await store.list('acme')).toEqual([])
+        const honest = await post(PDF.length)
+        expect(honest.status).toBe(201)
+        expect(s3.stored.size).toBe(1)
+      } finally {
+        await s3.close()
+      }
     })
 
     it('refuses an unauthenticated upload before reading the body', async () => {
