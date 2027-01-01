@@ -260,6 +260,30 @@ function splitPolicyPermission(permission: string): [string, string] | undefined
 /** `scopeParents` answers, per request context, per Gate. */
 const scopeParentsCache = new WeakMap<object, WeakMap<object, Map<string, readonly string[]>>>()
 
+/**
+ * How long one memoised grant set may be reused inside a single request. A
+ * request normally ends long before this; the bound is for the ones that do
+ * not (an SSE stream, a long upload), so a permission revoked elsewhere stops
+ * counting after at most this long even on a connection that stays open.
+ */
+const REQUEST_MEMO_MAX_AGE_MS = 5_000
+
+/** One memoised standing-grant read: when it started, and its (shared) result. */
+interface GrantMemoSlot {
+  at: number
+  grants: Promise<readonly string[]>
+}
+
+/**
+ * Standing grants already read in this request: per request context, per
+ * Gate, per scope, per user. Keyed by the context OBJECT, never stored on it:
+ * a context copied with a spread (`tenancy.run()`) starts empty, nothing
+ * outlives the request (the WeakMap lets the entry go with the context), and
+ * no two requests can ever share an entry. Only HTTP request contexts get one
+ * (see `Gate.requestMemo`).
+ */
+const grantMemo = new WeakMap<object, Map<Gate, Map<string, Map<string, GrantMemoSlot>>>>()
+
 function assertScope(value: unknown, operation: string): asserts value is string {
   if (typeof value !== 'string' || value.length === 0) {
     throw new TypeError(`${operation}: scope must be a non-empty string`)
@@ -486,6 +510,23 @@ export interface GateOptions {
   delegations?: DelegationStore
   /** Injectable clock (tests). Default `Date.now`. */
   now?: () => number
+  /**
+   * Remember, for the rest of the HTTP request, the standing grants (direct
+   * permissions, roles and their permissions) each permission check reads, so
+   * a guard plus several checks in a handler read the store once per user and
+   * scope instead of once per check. Default `true`.
+   *
+   * Strictly per request: nothing is shared between requests, users, scopes
+   * or tenants; only an HTTP request's own context holds the memo (jobs, CLI
+   * commands and `tenancy.run()` read the store every time); a write through
+   * this Gate (`assignRole`, `grantToRole`, …) clears it; and an entry is
+   * reused for at most 5 seconds, for requests that stay open. A write made
+   * straight on the store, or by another process, during the request is seen
+   * from the next request on: call {@link Gate.clearRequestCache} after such a
+   * write if the same request must see it. Temporary grants and delegations
+   * are always read fresh. `false` reads the store on every check, as before.
+   */
+  requestMemo?: boolean
   /**
    * What to do when `can()` is given a resource but no policy check matches
    * `resource:action`. `'error'` (default) throws {@link MissingPolicyError} —
@@ -1009,7 +1050,7 @@ export class Gate {
     assertUserId(userId, 'assignRole')
     assertRole(role, 'assignRole')
     scope = this.writeScope(scope, 'assignRole')
-    await this.options.store.assignRole(userId, role, scope)
+    await this.writing(() => this.options.store.assignRole(userId, role, scope!))
     await this.emit('permission:role_assigned', { userId, role, scope })
   }
 
@@ -1018,7 +1059,7 @@ export class Gate {
     assertUserId(userId, 'removeRole')
     assertRole(role, 'removeRole')
     scope = this.writeScope(scope, 'removeRole')
-    await this.options.store.removeRole(userId, role, scope)
+    await this.writing(() => this.options.store.removeRole(userId, role, scope!))
     await this.emit('permission:role_removed', { userId, role, scope })
   }
 
@@ -1027,7 +1068,7 @@ export class Gate {
     assertRole(role, 'grantToRole')
     assertPermissions(permissions, 'grantToRole')
     scope = this.writeScope(scope, 'grantToRole')
-    await this.options.store.grantToRole(role, permissions, scope)
+    await this.writing(() => this.options.store.grantToRole(role, permissions, scope!))
     await this.emit('permission:granted', { role, permissions, scope })
   }
 
@@ -1040,7 +1081,7 @@ export class Gate {
     assertRole(role, 'revokeFromRole')
     assertPermissions(permissions, 'revokeFromRole')
     scope = this.writeScope(scope, 'revokeFromRole')
-    await this.storeRevokeFromRole(role, permissions, scope)
+    await this.writing(() => this.storeRevokeFromRole(role, permissions, scope!))
     await this.emit('permission:revoked', { role, permissions, scope })
   }
 
@@ -1061,11 +1102,11 @@ export class Gate {
     const granted = [...wanted].filter((permission) => !current.has(permission))
     const revoked = [...current].filter((permission) => !wanted.has(permission))
     if (granted.length > 0) {
-      await this.options.store.grantToRole(role, granted, scope)
+      await this.writing(() => this.options.store.grantToRole(role, granted, scope!))
       await this.emit('permission:granted', { role, permissions: granted, scope })
     }
     if (revoked.length > 0) {
-      await this.storeRevokeFromRole(role, revoked, scope)
+      await this.writing(() => this.storeRevokeFromRole(role, revoked, scope!))
       await this.emit('permission:revoked', { role, permissions: revoked, scope })
     }
     return { granted, revoked }
@@ -1082,7 +1123,7 @@ export class Gate {
     assertUserId(userId, 'grantToUser')
     assertPermissions(permissions, 'grantToUser')
     scope = this.writeScope(scope, 'grantToUser')
-    await this.options.store.grantToUser(userId, permissions, scope)
+    await this.writing(() => this.options.store.grantToUser(userId, permissions, scope!))
     await this.emit('permission:granted', { userId, permissions, scope })
   }
 
@@ -1108,10 +1149,7 @@ export class Gate {
   /** Standing grants (user + roles) plus active temporary grants — no delegation. */
   private async canDirect(userId: string, permission: string, scopes: string[] = this.scopes()): Promise<boolean> {
     for (const scope of scopes) {
-      const granted = new Set(await this.options.store.getUserPermissions(userId, scope))
-      for (const role of await this.options.store.getUserRoles(userId, scope)) {
-        for (const perm of await this.rolePermissions(role, scope)) granted.add(perm)
-      }
+      const granted = new Set(await this.standingGrants(userId, scope))
       if (this.options.temporaryGrants) {
         const now = this.now()
         for (const grant of await this.options.temporaryGrants.activeFor(userId, scope, now)) {
@@ -1130,6 +1168,73 @@ export class Gate {
   }
 
   /** Active delegations to the user, bounded by the delegator's DIRECT permissions (no chaining). */
+  /**
+   * The user's standing grants in `scope`: direct permissions, then each role's
+   * permissions (catalog and inherited global ones included), read in that
+   * order. Memoised for the current HTTP request (see `GateOptions.requestMemo`);
+   * concurrent checks share one read.
+   */
+  private standingGrants(userId: string, scope: string): Promise<readonly string[]> {
+    const memo = this.requestMemo()
+    if (!memo) return this.readStandingGrants(userId, scope)
+    let byUser = memo.get(scope)
+    if (!byUser) memo.set(scope, (byUser = new Map()))
+    const now = this.now()
+    const hit = byUser.get(userId)
+    if (hit && now >= hit.at && now - hit.at < REQUEST_MEMO_MAX_AGE_MS) return hit.grants
+    const slot: GrantMemoSlot = { at: now, grants: this.readStandingGrants(userId, scope) }
+    byUser.set(userId, slot)
+    // A failed read is never remembered: the next check tries the store again,
+    // exactly as it would have without the memo.
+    const users = byUser
+    slot.grants.catch(() => {
+      if (users.get(userId) === slot) users.delete(userId)
+    })
+    return slot.grants
+  }
+
+  private async readStandingGrants(userId: string, scope: string): Promise<readonly string[]> {
+    const granted = new Set(await this.options.store.getUserPermissions(userId, scope))
+    for (const role of await this.options.store.getUserRoles(userId, scope)) {
+      for (const perm of await this.rolePermissions(role, scope)) granted.add(perm)
+    }
+    return Object.freeze([...granted])
+  }
+
+  /** This Gate's memo in the current HTTP request; `undefined` anywhere else. */
+  private requestMemo(): Map<string, Map<string, GrantMemoSlot>> | undefined {
+    if (this.options.requestMemo === false) return undefined
+    const context = tryCtx()
+    // `onDispose` is set (non-enumerable, read-only) by the HTTP pipeline on a
+    // request's own context only: absent in queue jobs, CLI commands (whose
+    // context lasts the whole command), `tenancy.run()` copies and outboxes.
+    if (!context || typeof (context as Record<string, unknown>)['onDispose'] !== 'function') return undefined
+    let byGate = grantMemo.get(context)
+    if (!byGate) grantMemo.set(context, (byGate = new Map()))
+    let memo = byGate.get(this)
+    if (!memo) byGate.set(this, (memo = new Map()))
+    return memo
+  }
+
+  /**
+   * Forgets the grants memoised in the current request, for every Gate. Writes
+   * made through a Gate do this themselves; call it after changing roles or
+   * permissions straight on the store when the same request must see the change.
+   */
+  clearRequestCache(): void {
+    const context = tryCtx()
+    if (context) grantMemo.delete(context)
+  }
+
+  /** Runs a store write, then forgets this request's memoised grants — also when the write fails part-way. */
+  private async writing<T>(write: () => Promise<T>): Promise<T> {
+    try {
+      return await write()
+    } finally {
+      this.clearRequestCache()
+    }
+  }
+
   private async canViaDelegation(userId: string, permission: string, scopes: string[] = this.scopes()): Promise<boolean> {
     if (!this.options.delegations) return false
     const now = this.now()
@@ -1177,7 +1282,7 @@ export class Gate {
       ...(options.grantedBy !== undefined ? { grantedBy: options.grantedBy } : {}),
       ...(options.reason !== undefined ? { reason: options.reason } : {}),
     }
-    await this.options.temporaryGrants.add(grant)
+    await this.writing(() => this.options.temporaryGrants!.add(grant))
     await this.emit('permission:granted', {
       userId,
       permissions,
@@ -1210,7 +1315,7 @@ export class Gate {
       createdAt: now,
       ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
     }
-    await this.options.delegations.add(delegation)
+    await this.writing(() => this.options.delegations!.add(delegation))
     await this.emit('permission:delegated', {
       fromUserId: delegation.fromUserId,
       toUserId: delegation.toUserId,

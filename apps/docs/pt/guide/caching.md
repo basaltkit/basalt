@@ -131,6 +131,12 @@ OOM à espera de acontecer. Guarda no máximo **10 000 entradas**, despejando
 primeiro as já expiradas e depois as menos recentemente usadas (um `get` conta
 como uso, por isso as chaves quentes sobrevivem).
 
+Todas as operações menos `flushPrefix` e `flushTags` custam o mesmo em qualquer
+tamanho: `get`, `set` e `delete` são O(1), mais O(log n) num `set` com TTL quando
+a cache está cheia. Uma cache cheia não abranda as escritas. `flushPrefix` e
+`flushTags` continuam a percorrer todas as entradas, por isso guarda-os para
+invalidação, não para o caminho quente.
+
 ```ts
 import { MemoryCacheDriver, cachePlugin } from '@basaltkit/cache'
 

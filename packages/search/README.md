@@ -137,6 +137,8 @@ The tenant always comes from the rule's own `document`, never from the context t
 
 `MemorySearchDriver` tokenizes the searchable fields and scores by **term frequency** with **prefix** matching (`qui` matches `quick`). It requires **all** query terms to be present (AND semantics), sorts by score, and only searches the fields declared in `fields`. It's deterministic and good enough for development; in production Meilisearch provides real relevance (typo-tolerance, stemming, etc.).
 
+A query reads only its own tenant's documents (each tenant has its own partition and vocabulary). Each document is tokenized once, by the first query that needs it, and its tokens are kept until it is re-indexed or removed, or the searchable fields change. Treat indexed documents as immutable: index a document again to change what it matches; editing the object in place does not update its tokens.
+
 ## Production with Meilisearch
 
 ```ts
