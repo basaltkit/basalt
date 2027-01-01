@@ -782,6 +782,7 @@ scopes involved: fine for notifications and admin screens, not for a hot path.
 | `temporaryGrants` | `TemporaryGrantStore` | off | Enables `grantTemporarily()` |
 | `delegations` | `DelegationStore` | off | Enables `delegate()` |
 | `now` | `() => number` | `Date.now` | Injectable clock (tests) |
+| `requestMemo` | `boolean` | `true` | Remember each user's standing grants for the rest of the HTTP request, so the guard and every check in the handler read the store once per user and scope. See [Checks within one request](#checks-within-one-request) |
 | `onMissingPolicy` | `'error' \| 'rbac'` | `'error'` | What `can(user, perm, resource)` does when no policy check matches `resource:action`: `'error'` throws `MissingPolicyError` (fail closed), `'rbac'` falls back to the granted permission strings. Also decides whether a resource requirement without a policy refuses the boot |
 | `resourceNotFound` | `'not-found' \| 'deny'` | `'not-found'` | Plugin only. What a [resource requirement](#policies-in-the-guard-resource-requirements) answers when its loader finds nothing: `404 RESOURCE_NOT_FOUND` or an audited `403 PERMISSION_DENIED` |
 | `scopeParents` | `(scope) => string[] \| Promise<string[]>` | — | Ancestors of a scope, nearest first; checks also consult their grants. See [Hierarchical scopes](#scope-parents) |
@@ -803,6 +804,32 @@ with a check), and `gate.listFilter<TWhere>(user, 'resource:action')` returns it
 as a `ListFilter` — `{ kind: 'unrestricted' }`, `{ kind: 'none' }` or
 `{ kind: 'where', where }`. See
 [Policies decide one object, not a list](#policies-decide-one-object-not-a-list).
+
+### Checks within one request {#checks-within-one-request}
+
+A `meta.can` guard plus a few `gate.can()` calls in the handler used to read
+the user's permissions, roles and each role's permissions from the store on
+**every** check. With a database store that is tens of queries per request.
+Inside an HTTP request the Gate now reads them once per user and scope and
+reuses them for the rest of that request:
+
+- **Per request only.** The memo belongs to the request's own context. Nothing
+  is shared between requests, users, scopes or tenants; queue jobs, CLI
+  commands and `tenancy.run()` blocks read the store on every check, as
+  before.
+- **Writes through the Gate are seen at once.** `assignRole`, `removeRole`,
+  `grantToRole`, `revokeFromRole`, `syncRole`, `grantToUser`,
+  `grantTemporarily` and `delegate` clear the memo, including when they fail
+  part-way.
+- **Writes anywhere else are seen from the next request.** That covers another
+  request, another process, or a write straight on the store. If the same
+  request must see such a write, call `gate.clearRequestCache()` after it. A
+  request that stays open (SSE, a long upload) reuses a read for at most
+  5 seconds.
+- **Temporary grants and delegations are always read fresh**, so one that
+  expires mid-request stops counting immediately.
+
+`requestMemo: false` turns it off (every check reads the store).
 
 ## Hooks — the audit trail
 

@@ -112,6 +112,15 @@ os campos declarados. É determinístico e sem dependências — ideal para dev 
 testes. A relevância de produção (tolerância a erros, stemming) é trabalho do
 driver Meilisearch.
 
+Uma query só lê os documentos do seu tenant: o driver mantém separados os
+documentos de cada tenant, e o respectivo vocabulário. Cada documento é
+tokenizado uma vez, pela primeira query que precisa dele, e os tokens ficam
+guardados até o documento ser reindexado ou removido (ou os campos pesquisáveis
+do índice mudarem); por isso a primeira query depois de um arranque custa mais
+do que as seguintes. Trata um documento indexado como imutável: para mudar o que
+ele encontra, indexa-o de novo; editar o objecto no lugar não actualiza os
+tokens.
+
 ## Manter o índice sincronizado
 
 Liga hooks de domínio ao índice e ele mantém-se sozinho:

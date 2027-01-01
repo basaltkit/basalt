@@ -126,6 +126,12 @@ user-influenced keys is an OOM waiting to happen. It holds at most **10 000
 entries**, evicting already-expired ones first and then the least recently used
 (`get` counts as a use, so hot keys survive).
 
+Every operation except `flushPrefix` and `flushTags` costs the same at any size:
+`get`, `set` and `delete` are O(1), plus O(log n) for a `set` with a TTL once
+the cache is full. A full cache does not slow writes down. `flushPrefix` and
+`flushTags` still visit every entry, so keep them for invalidation, not the
+hot path.
+
 ```ts
 import { MemoryCacheDriver, cachePlugin } from '@basaltkit/cache'
 

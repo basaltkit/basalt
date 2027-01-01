@@ -40,6 +40,7 @@ import {
   type TrustProxy,
 } from '@basaltkit/http'
 import { Hono, type Context, type Next } from 'hono'
+import type { StatusCode } from 'hono/utils/http-status'
 
 export const HONO = createToken<Hono<any>>('hono')
 
@@ -113,10 +114,23 @@ function queryOf(context: Context): Record<string, string | string[]> {
   return query
 }
 
-/** Path and query string, as `HttpRequest.url` is documented (and as Fastify and Express report it). */
+/**
+ * Path and query string, as `HttpRequest.url` is documented (and as Fastify and
+ * Express report it): `pathname + search` of the request URL.
+ *
+ * Cut out of the string rather than parsed with `new URL()`, which was a
+ * measurable share of every request. `Request.url` is already a serialized
+ * absolute URL on every runtime (and @hono/node-server only skips the
+ * serialization for targets that need none), so the path starts at the first
+ * `/` after the authority and the fragment, if any, is dropped — exactly what
+ * `pathname + search` gives.
+ */
 function pathAndQuery(context: Context): string {
-  const url = new URL(context.req.url)
-  return `${url.pathname}${url.search}`
+  const href = context.req.url
+  const start = href.indexOf('/', href.indexOf('//') + 2)
+  if (start === -1) return '/'
+  const hash = href.indexOf('#', start)
+  return hash === -1 ? href.slice(start) : href.slice(start, hash)
 }
 
 /** A `TrustProxy` value as the `(address, hop) => boolean` test proxy-addr walks with, or `null` for "trust nothing". */
@@ -211,6 +225,8 @@ const payloadTooLarge = (bodyLimit: number) => ({
  * bounded copy.
  */
 async function bufferBoundedBody(context: Context, bodyLimit: number): Promise<boolean> {
+  const incoming = unreadNodeIncoming(context)
+  if (incoming) return readIncomingBounded(incoming, bodyLimit)
   const raw = context.req.raw
   if (!raw.body) return true
   const reader = raw.body.getReader()
@@ -234,6 +250,103 @@ async function bufferBoundedBody(context: Context, bodyLimit: number): Promise<b
   }
   context.req.raw = new Request(raw, { body })
   return true
+}
+
+/** The Node request behind an @hono/node-server `Request`, as far as the fast path needs it. */
+interface NodeIncoming {
+  readableDidRead: boolean
+  readableEnded: boolean
+  rawBody?: unknown
+  on(event: string, listener: (...args: never[]) => void): unknown
+  off(event: string, listener: (...args: never[]) => void): unknown
+  pause(): unknown
+}
+
+function ownSymbol(object: object, description: string): symbol | undefined {
+  for (const key of Object.getOwnPropertySymbols(object)) if (key.description === description) return key
+  return undefined
+}
+
+/**
+ * The Node `IncomingMessage` of an @hono/node-server request whose body nobody
+ * has touched yet, or `undefined`.
+ *
+ * Why: reading `context.req.raw.body` makes @hono/node-server build a full
+ * web `Request` and pump the socket through a `ReadableStream`; that was about
+ * a third of the CPU of a small JSON POST. Reading the `IncomingMessage`
+ * directly and handing the bytes over as `incoming.rawBody` (which
+ * @hono/node-server reads first, in `text()`/`json()` and in the `Request` it
+ * builds later) skips all of that.
+ *
+ * Only taken when it is certain to be equivalent, else the portable path
+ * below runs, exactly as before: the runtime is @hono/node-server (its request
+ * carries the `incomingKey` symbol pointing at `env.incoming`), no web
+ * `Request` was built yet (`requestCache` empty: one built now would read the
+ * socket itself), and the body was never read (`readableDidRead`) nor handed
+ * over already (`rawBody`). Any change to those internals fails this check
+ * and so falls back, never the other way round.
+ */
+function unreadNodeIncoming(context: Context): NodeIncoming | undefined {
+  const incoming = (context.env as { incoming?: NodeIncoming } | undefined)?.incoming
+  if (!incoming || typeof incoming.on !== 'function' || incoming.readableDidRead !== false || 'rawBody' in incoming) return undefined
+  const raw = context.req.raw as unknown as Record<symbol, unknown>
+  const incomingKey = ownSymbol(raw, 'incomingKey')
+  if (!incomingKey || raw[incomingKey] !== incoming) return undefined
+  const requestCache = ownSymbol(raw, 'requestCache')
+  if (requestCache && raw[requestCache] !== undefined) return undefined
+  return incoming
+}
+
+/**
+ * Reads a Node request body with the same hard cap as the portable path: the
+ * bytes received are counted, a declared length is never trusted. Resolves
+ * false past the cap (the rest is left unread, as the portable path leaves
+ * it); otherwise stores the body as `incoming.rawBody` for every later reader.
+ */
+function readIncomingBounded(incoming: NodeIncoming, bodyLimit: number): Promise<boolean> {
+  if (incoming.readableEnded) {
+    incoming.rawBody = Buffer.alloc(0)
+    return Promise.resolve(true)
+  }
+  return new Promise<boolean>((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    const cleanup = (): void => {
+      incoming.off('data', onData)
+      incoming.off('end', onEnd)
+      incoming.off('error', onError)
+      incoming.off('close', onClose)
+    }
+    const onData = (chunk: Buffer): void => {
+      size += chunk.byteLength
+      if (size > bodyLimit) {
+        cleanup()
+        incoming.pause()
+        resolve(false)
+        return
+      }
+      chunks.push(chunk)
+    }
+    const onEnd = (): void => {
+      cleanup()
+      incoming.rawBody = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, size)
+      resolve(true)
+    }
+    const onError = (error: Error): void => {
+      cleanup()
+      reject(error)
+    }
+    // A client that goes away mid-body: fail like a broken stream read would,
+    // never leave the request waiting for an 'end' that cannot come.
+    const onClose = (): void => {
+      cleanup()
+      reject(new Error('Client connection closed before the request body ended.'))
+    }
+    incoming.on('data', onData)
+    incoming.on('end', onEnd)
+    incoming.on('error', onError)
+    incoming.on('close', onClose)
+  })
 }
 
 /** Contexts whose body has already been bounded (by the plugin middleware). */
@@ -379,19 +492,22 @@ class HonoReply implements HttpReply {
   }
 }
 
+/**
+ * The buffered reply as a `Response`, carrying every header set on the Hono
+ * context (by `reply.header()`, a pre-hook, a middleware). Built with
+ * `context.newResponse()`, which uses those headers as they are instead of
+ * materialising `context.res` and copying them into a new `Headers` first.
+ */
 function toResponse(reply: HonoReply, payload: unknown): Response {
-  const headers = new Headers(reply.context.res?.headers)
-  let body: string | null
-  if (payload === undefined || payload === null) {
-    body = null
-  } else if (typeof payload === 'string') {
-    body = payload
-    if (!headers.has('content-type')) headers.set('content-type', 'text/plain; charset=utf-8')
-  } else {
-    body = JSON.stringify(payload)
-    headers.set('content-type', 'application/json')
+  const context = reply.context
+  if (payload === undefined || payload === null) return context.newResponse(null, reply.statusCode as StatusCode)
+  if (typeof payload === 'string') {
+    // A content type already set (text/html, text/csv…) is kept; only a bare string gets text/plain.
+    return context.res.headers.has('content-type')
+      ? context.newResponse(payload, reply.statusCode as StatusCode)
+      : context.newResponse(payload, reply.statusCode as StatusCode, { 'content-type': 'text/plain; charset=utf-8' })
   }
-  return new Response(body, { status: reply.statusCode, headers })
+  return context.newResponse(JSON.stringify(payload), reply.statusCode as StatusCode, { 'content-type': 'application/json' })
 }
 
 /**
@@ -706,6 +822,12 @@ export function honoPlugin(options: HonoPluginOptions = {}) {
           })
         }
         app.use(async (context: Context, next: Next) => {
+          // No pre-hook registered: nothing would read the neutral request, so
+          // it is not built (the route handler builds its own).
+          if (collector.preHooks.length === 0) {
+            await next()
+            return undefined
+          }
           const reply = new HonoReply(context)
           if (await collector.runPre(await hookRequest(context), reply)) {
             return toResponse(reply, reply.payload)

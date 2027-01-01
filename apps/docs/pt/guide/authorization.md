@@ -808,6 +808,7 @@ O `permissionsPlugin(options)` recebe as mesmas opções que `new Gate(options)`
 | `temporaryGrants` | `TemporaryGrantStore` | desligado | Ativa `grantTemporarily()` |
 | `delegations` | `DelegationStore` | desligado | Ativa `delegate()` |
 | `now` | `() => number` | `Date.now` | Relógio injetável (testes) |
+| `requestMemo` | `boolean` | `true` | Lembrar as concessões de cada utilizador até ao fim do request HTTP, para que o guard e todos os checks do handler leiam o store uma vez por utilizador e scope. Vê [Checks dentro de um request](#checks-within-one-request) |
 | `onMissingPolicy` | `'error' \| 'rbac'` | `'error'` | O que `can(user, perm, resource)` faz quando nenhum check de política corresponde a `resource:action`: `'error'` lança `MissingPolicyError` (falha fechada), `'rbac'` volta às strings de permissão concedidas. Decide também se um requisito de recurso sem política recusa o boot |
 | `resourceNotFound` | `'not-found' \| 'deny'` | `'not-found'` | Só no plugin. O que um [requisito de recurso](#politicas-no-guard-requisitos-de-recurso) responde quando o loader não encontra nada: `404 RESOURCE_NOT_FOUND` ou um `403 PERMISSION_DENIED` auditado |
 | `scopeParents` | `(scope) => string[] \| Promise<string[]>` | — | Ascendentes de um scope, do mais próximo; as verificações consultam também as concessões deles. Vê [Scopes hierárquicos](#scope-parents) |
@@ -829,6 +830,31 @@ emparelhada com um check), e `gate.listFilter<TWhere>(user, 'recurso:ação')`
 devolve-a como um `ListFilter` — `{ kind: 'unrestricted' }`, `{ kind: 'none' }`
 ou `{ kind: 'where', where }`. Vê
 [As políticas decidem um objeto, não uma lista](#as-politicas-decidem-um-objeto-nao-uma-lista).
+
+### Checks dentro de um request {#checks-within-one-request}
+
+Um guard `meta.can` e algumas chamadas a `gate.can()` no handler liam do store
+as permissões, os roles e as permissões de cada role do utilizador em **cada**
+check. Com um store em base de dados são dezenas de queries por request. Dentro
+de um request HTTP, o Gate lê-as agora uma vez por utilizador e scope e
+reutiliza-as até ao fim desse request:
+
+- **Só por request.** O memo pertence ao contexto do próprio request. Nada é
+  partilhado entre requests, utilizadores, scopes ou tenants; jobs de filas,
+  comandos da CLI e blocos `tenancy.run()` leem o store em cada check, como
+  antes.
+- **As escritas feitas pelo Gate são vistas de imediato.** `assignRole`,
+  `removeRole`, `grantToRole`, `revokeFromRole`, `syncRole`, `grantToUser`,
+  `grantTemporarily` e `delegate` limpam o memo, também quando falham a meio.
+- **As escritas feitas noutro lado são vistas a partir do request seguinte.**
+  Isso inclui outro request, outro processo ou uma escrita directa no store. Se
+  o mesmo request tiver de ver uma dessas escritas, chama
+  `gate.clearRequestCache()` a seguir a ela. Um request que fica aberto (SSE, um
+  upload longo) reutiliza uma leitura durante no máximo 5 segundos.
+- **As concessões temporárias e as delegações são sempre lidas de novo**, por
+  isso uma que expira a meio do request deixa de contar de imediato.
+
+`requestMemo: false` desliga-o (cada check lê o store).
 
 ## Hooks — o rasto de auditoria
 

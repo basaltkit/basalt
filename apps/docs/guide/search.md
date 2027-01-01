@@ -108,6 +108,14 @@ query term to match (**AND** semantics) and searches only the declared fields.
 It's deterministic and dependency-free — ideal for dev and tests. Production
 relevance (typo tolerance, stemming) is the Meilisearch driver's job.
 
+A query only reads its own tenant's documents: the driver keeps each tenant's
+documents, and their vocabulary, apart. Each document is tokenized once, by the
+first query that needs it, and its tokens are kept until the document is
+re-indexed or removed (or the index's searchable fields change), so the first
+query after a restart costs more than the next ones. Treat an indexed document
+as immutable: to change what it matches, index it again; editing the object in
+place does not update its tokens.
+
 ## Keeping the index in sync
 
 Wire domain hooks to the index and it maintains itself:

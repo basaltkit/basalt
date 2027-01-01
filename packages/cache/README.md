@@ -277,7 +277,7 @@ Registers `Cache` in the container under the `CACHE` token and disconnects the d
 
 #### Drivers
 
-**`MemoryCacheDriver`** — the default, and **bounded**: cache keys usually embed ids, slugs or query fingerprints, so unbounded growth on user-influenced keys is an OOM vector. It holds at most `maxEntries` live entries (default **10 000**), evicting already-expired entries first and then the least recently used (`get` counts as a use).
+**`MemoryCacheDriver`** — the default, and **bounded**: cache keys usually embed ids, slugs or query fingerprints, so unbounded growth on user-influenced keys is an OOM vector. It holds at most `maxEntries` live entries (default **10 000**), evicting already-expired entries first and then the least recently used (`get` counts as a use). `get`, `set` and `delete` cost the same at any size (O(1), plus O(log n) for a `set` with a TTL once the cache is full); only `flushPrefix` and `flushTags` visit every entry.
 
 | Option | Type | Default | Purpose |
 |---|---|---|---|
