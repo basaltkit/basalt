@@ -104,14 +104,19 @@ overrides:
   # with a pong without bound, so a peer can exhaust memory. Every copy here is a
   # dev tool's (docs > wrangler > miniflare; the Prisma 8 harness): same major,
   # so raising it within 8.x is safe.
-  ws: ^8.23.1
+  # Raised to 8.23.4 for GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr,
+  # GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525 (high, 2026-12: event-loop
+  # blocking and memory exhaustion while parsing frames). Same copies, same major.
+  ws: ^8.23.4
   # GHSA-25mm-r35j-6hgm, -mhqm-9wj8-w7r4, -jmj2-9c5q-vw73 and the rest of the
   # 2026-12 node-tar wave (high): symlink/linkpath escapes, PAX header parsing,
-  # extraction deadlocks — all fixed in 8.0.2+ (pinned at 8.0.4: newer ones are younger than the release-age gate; raise it once they are not). The only copy is the Prisma 8
+  # extraction deadlocks — all fixed in 8.0.2+. Raised to 8.1.5+ for
+  # GHSA-q6pp-gp3x-fc7h and GHSA-qxp6-2fh7-hvwj (high, 2026-12); still 8.x, which
+  # keeps the CommonJS entry. The only copy is the Prisma 8
   # harness's (prisma rc > @prisma/compute-sdk > @vercel/nft > @mapbox/node-pre-gyp,
   # which asks for ^7): tar 8 keeps the CommonJS entry node-pre-gyp requires.
   # Dev-only, never in a published package.
-  tar: 8.0.4
+  tar: ^8.1.5
   # GHSA-ghv9-86vm-4v8m (critical, 2026-12): cross-spawn below 7.1.0 lets an
   # argument inject a command when it spawns a batch file on Windows. Every copy
   # here is a build tool's (eslint, prisma's CLI through @prisma/dev,
