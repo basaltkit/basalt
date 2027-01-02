@@ -134,6 +134,16 @@ interface ResponseStatus {
   reference?: { referenceNumber?: string; entity?: string; dueDate?: string }
 }
 
+/** A charge as `GET /charges/{id}` reports it — not the shape of a charge answer or a callback. */
+interface ChargeRecord {
+  id?: string
+  amount?: number | string
+  currency?: string
+  status?: string
+  transactionEvents?: Array<{ type?: string; responseStatus?: ResponseStatus } | null> | null
+  reference?: { referenceNumber?: string; entity?: string; dueDate?: string } | null
+}
+
 type Outcome = 'paid' | 'failed' | 'pending'
 
 /** Map `responseStatus` to an outcome. Paid only on Success/100; `successful` alone proves nothing. */
@@ -145,6 +155,23 @@ export function appyPayOutcome(status: ResponseStatus | undefined): Outcome | un
   if ((WIRE.failedStatuses as readonly string[]).includes(s)) return 'failed'
   if (!s && status.successful === false) return 'failed'
   return undefined
+}
+
+/**
+ * The outcome of a charge read back with `GET /charges/{id}`. The verdict is the
+ * charge's own `status`; "Success" also needs a charge event with code 100, the same
+ * rule as the callback, so an unexplained Success stays pending. An event's
+ * `successful` is ignored: AppyPay documents a paid reference with `successful: false`.
+ */
+function chargeOutcome(charge: ChargeRecord): Outcome {
+  const s = String(charge.status ?? '').trim().toLowerCase()
+  if ((WIRE.failedStatuses as readonly string[]).includes(s)) return 'failed'
+  if (s !== 'success') return 'pending'
+  // A refund or reverse is an event of the charge too, and also ends in code 100.
+  const events = Array.isArray(charge.transactionEvents) ? charge.transactionEvents : []
+  const confirmed = events.some((event) =>
+    String(event?.type ?? 'charge').toLowerCase() === 'charge' && Number(event?.responseStatus?.code) === WIRE.paidCode)
+  return confirmed ? 'paid' : 'pending'
 }
 
 /** A charge description AppyPay accepts: letters, digits and `_`, no spaces, ≤50. */
@@ -232,7 +259,7 @@ export class AppyPayGateway implements PaymentGateway {
     this.fetchImpl = f
   }
 
-  private async send(url: string, init: { method: string; headers: Record<string, string>; body: string }) {
+  private async send(url: string, init: { method: string; headers: Record<string, string>; body?: string }) {
     try {
       return await this.fetchImpl(url, { ...init, signal: AbortSignal.timeout(this.timeoutMs) })
     } catch (error) {
@@ -276,17 +303,17 @@ export class AppyPayGateway implements PaymentGateway {
     return value
   }
 
-  /** POST a charge; on 401 the token is renewed once and the same body sent again. */
-  private async postCharge(body: Record<string, unknown>, accept: string): Promise<{ status: number; data: Record<string, unknown> }> {
+  /** Call the Charges API; on 401 the token is renewed once and the same request sent again. */
+  private async request(method: 'GET' | 'POST', path: string, accept: string, body?: Record<string, unknown>): Promise<{ status: number; data: Record<string, unknown> }> {
     const attempt = async (refresh: boolean) =>
-      this.send(this.baseUrl + WIRE.chargesPath, {
-        method: 'POST',
+      this.send(this.baseUrl + path, {
+        method,
         headers: {
           Authorization: `Bearer ${await this.accessToken(refresh)}`,
-          'Content-Type': 'application/json',
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
           Accept: accept,
         },
-        body: JSON.stringify(body),
+        ...(body ? { body: JSON.stringify(body) } : {}),
       })
     let res = await attempt(false)
     if (res.status === 401) res = await attempt(true)
@@ -335,7 +362,7 @@ export class AppyPayGateway implements PaymentGateway {
     }
 
     const accept = method === 'express' && this.asyncExpress ? WIRE.asyncAccept : WIRE.syncAccept
-    const { status, data } = await this.postCharge(charge, accept)
+    const { status, data } = await this.request('POST', WIRE.chargesPath, accept, charge)
     const rs = responseStatus(data)
     if (rs?.successful === false) {
       const detail = rs.sourceDetails?.code && rs.sourceDetails.code !== 'NONE' ? ` (${rs.sourceDetails.code})` : ''
@@ -359,6 +386,35 @@ export class AppyPayGateway implements PaymentGateway {
     const number = ref?.referenceNumber ?? (data.referenceNumber as string | undefined)
     if (!entity || !number) throw new AppyPayRequestError(502, 'reference charge answered without entity/referenceNumber')
     return { ...base, reference: { entity: String(entity), reference: String(number), amount: request.amount } }
+  }
+
+  /**
+   * Read a charge back (`GET /v2.0/charges/{id}`) — the fallback for a callback that
+   * never arrived. `id` is the one `createPayment` returned. `paid` only when the
+   * charge is Success with a code-100 event; anything undecided is `pending`.
+   *
+   * `raw` is AppyPay's charge, with its `amount` in the major unit. There is no
+   * `push`: AppyPay does not return the customer's phone. An unknown id throws
+   * `AppyPayRequestError` with `httpStatus: 404`.
+   */
+  async getPayment(id: string): Promise<PaymentInstruction> {
+    // The id goes into the URL path: nothing that could address another resource.
+    if (typeof id !== 'string' || !/^[A-Za-z0-9-]+$/.test(id)) throw new AppyPayRequestError(400, 'invalid AppyPay charge id')
+    const { data } = await this.request('GET', `${WIRE.chargesPath}/${id}`, WIRE.syncAccept)
+    const charge = data?.payment as ChargeRecord | null | undefined
+    if (!charge || typeof charge !== 'object') throw new AppyPayRequestError(502, 'charge lookup answered without a payment')
+    // Never report one charge's outcome as another's.
+    if (String(charge.id ?? '').toLowerCase() !== id.toLowerCase()) throw new AppyPayRequestError(502, 'charge lookup answered with another charge')
+
+    const instruction: PaymentInstruction = { id, status: chargeOutcome(charge), raw: charge }
+    const { entity, referenceNumber } = charge.reference ?? {}
+    if (!entity || !referenceNumber) return instruction
+    const amount = Number(charge.amount)
+    if (charge.amount == null || !Number.isFinite(amount) || amount < 0) throw new AppyPayRequestError(502, 'charge lookup answered without a valid amount')
+    return {
+      ...instruction,
+      reference: { entity: String(entity), reference: String(referenceNumber), amount: toMinor(amount, charge.currency ?? 'AOA') },
+    }
   }
 
   /**

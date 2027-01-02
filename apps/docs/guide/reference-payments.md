@@ -473,6 +473,14 @@ export function paymentsPlugin(prisma: PrismaClient, redis: Redis) {
 | **ProxyPay** (Multicaixa references) | `@basaltkit/subscriptions-proxypay` | Production-ready, validated against the live API |
 | **AppyPay** (Multicaixa Express push, references) | `@basaltkit/subscriptions-appypay` | **Pre-release** — built on the protocol a production AppyPay integration uses, but the driver has not yet made a live charge; test against the sandbox first |
 
+::: tip When a callback never arrives
+AppyPay's driver implements `getPayment(id)`, so a scheduled job can settle payments
+left pending. Apply the result to the ledger with the event id the callback would
+carry (`<id>:payment.succeeded`), so a late callback is a duplicate. The recipe is in the
+[package README](/reference/packages/subscriptions-appypay#when-a-callback-does-not-arrive).
+ProxyPay's driver has no `getPayment`.
+:::
+
 ### Writing your own driver
 
 Implement `PaymentGateway`. Translate to your provider's format in

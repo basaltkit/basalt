@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { FakePaymentGateway, WebhookInvalidError, WebhookSecretMissingError } from '@basaltkit/subscriptions'
+import { FakePaymentGateway, PaymentLedger, toMinor, WebhookInvalidError, WebhookSecretMissingError } from '@basaltkit/subscriptions'
 import {
   AppyPayGateway,
   AppyPayRequestError,
@@ -173,6 +173,81 @@ describe('AppyPayGateway.createPayment', () => {
     const { fetch, calls } = fakeFetch({ [TOKEN_URL]: { status: 200, body: tokenBody }, [CHARGES]: { status: 200, body: REF_ACCEPTED } })
     await new AppyPayGateway({ ...creds, fetch }).createPayment({ billableId: 'a', amount: 1 })
     expect(calls.at(-1)!.url).toBe(`https://gwy-api.appypay.co.ao${APPYPAY_WIRE.chargesPath}`)
+  })
+})
+
+describe('AppyPayGateway.getPayment', () => {
+  const ID = '57af18f2-64b7-4464-a503-3baf741c9f0d'
+  const PATH = `GET ${APPYPAY_WIRE.chargesPath}/${ID}`
+  const event = (code: number, type = 'Charge') => ({ id: 2648, transactionId: ID, type, actionStatus: false, responseStatus: { successful: false, code, message: 'm', source: 'REF', sourceDetails: {} } })
+  // The "REF - Example" of AppyPay's API reference (Get a charge).
+  const charge = (extra: Record<string, unknown> = {}) => ({
+    id: ID, merchantTransactionId: '131fd130701', type: 'Charge', operation: 'ONE_TIME_PAYMENT', amount: 1.2, currency: 'AOA',
+    status: 'SUCCESS', description: 'POSTMAN_Test', disputes: false, applicationFeeAmount: 0, paymentMethod: 'REF',
+    transactionEvents: [event(100)], options: {}, reference: { referenceNumber: '123456789', dueDate: '2022-01-01T15:00:00', entity: '00123' },
+    ...extra,
+  })
+  const lookup = (body: unknown, status = 200) => {
+    const run = fakeFetch({ [TOKEN_URL]: { status: 200, body: tokenBody }, [PATH]: { status, body: typeof body === 'string' ? body : JSON.stringify(body) } })
+    return { ...run, gw: new AppyPayGateway(opts(run.fetch, { webhookSecret: 'callback-token' })) }
+  }
+  const statusOf = async (extra: Record<string, unknown>) => (await lookup({ payment: charge(extra) }).gw.getPayment(ID)).status
+
+  it('reads a paid reference: a bodyless GET by id, the amount in minor units', async () => {
+    const { gw, calls } = lookup({ payment: charge() })
+    const inst = await gw.getPayment(ID)
+    expect(inst).toMatchObject({ id: ID, status: 'paid', reference: { entity: '00123', reference: '123456789', amount: 120 }, raw: { merchantTransactionId: '131fd130701' } })
+    const call = calls.at(-1)!
+    expect(call).toMatchObject({ method: 'GET', url: `https://gwy-api-tst.appypay.co.ao${APPYPAY_WIRE.chargesPath}/${ID}` })
+    expect(call.headers).toEqual({ Authorization: 'Bearer tok-123', Accept: APPYPAY_WIRE.syncAccept })
+    expect(call).not.toHaveProperty('body')
+  })
+
+  it('an express charge has no reference and no push', async () => {
+    const inst = await lookup({ payment: charge({ paymentMethod: 'GPO', reference: null }) }).gw.getPayment(ID)
+    expect(inst.status).toBe('paid')
+    expect(inst).not.toHaveProperty('reference')
+    expect(inst).not.toHaveProperty('push')
+  })
+
+  it('maps the charge status; Success needs a charge event with code 100', async () => {
+    for (const status of ['Failed', 'CANCELLED', 'Expired']) expect(await statusOf({ status })).toBe('failed')
+    for (const status of ['Requested', 'Pending', 'Whatever', undefined]) expect(await statusOf({ status })).toBe('pending')
+    for (const transactionEvents of [[], null, [null], [event(101)], [event(100, 'Refund')]]) expect(await statusOf({ transactionEvents })).toBe('pending')
+    expect(await statusOf({ transactionEvents: [event(101), event(100)] })).toBe('paid')
+  })
+
+  it('refuses an id that could address another resource, before any request', async () => {
+    const { gw, calls } = lookup({ payment: charge() })
+    for (const id of ['', '..', 'a/b', 'a?b=1', 'a%2Fb', undefined as unknown as string]) await expect(gw.getPayment(id)).rejects.toMatchObject({ httpStatus: 400 })
+    expect(calls).toHaveLength(0)
+  })
+
+  it('an unknown charge is 404; an answer that is not this charge is 502', async () => {
+    await expect(lookup('', 404).gw.getPayment(ID)).rejects.toMatchObject({ name: 'AppyPayRequestError', httpStatus: 404 })
+    for (const body of [{}, 'null', { payment: null }, { payment: charge({ id: 'other' }) }, { payment: charge({ amount: 'abc' }) }, { payment: charge({ amount: null }) }, '<html>'])
+      await expect(lookup(body).gw.getPayment(ID)).rejects.toMatchObject({ httpStatus: 502 })
+  })
+
+  it('a 401 renews the token once and repeats the lookup', async () => {
+    const { fetch, calls } = fakeFetch({
+      [TOKEN_URL]: [{ status: 200, body: tokenBody }, { status: 200, body: JSON.stringify({ access_token: 'tok-2', expires_in: 3600 }) }],
+      [PATH]: [{ status: 401 }, { status: 200, body: JSON.stringify({ payment: charge() }) }],
+    })
+    expect((await new AppyPayGateway(opts(fetch)).getPayment(ID)).status).toBe('paid')
+    expect(calls.filter((c) => c.method === 'GET').map((c) => c.headers!.Authorization)).toEqual(['Bearer tok-123', 'Bearer tok-2'])
+  })
+
+  it('a payment recovered by polling is not applied again by its late callback', async () => {
+    const { gw } = lookup({ payment: charge() })
+    const ledger = new PaymentLedger()
+    await ledger.created({ id: ID, status: 'pending' }, { billableId: 'acme', amount: 120 })
+    const inst = await gw.getPayment(ID)
+    const amount = toMinor((inst.raw as { amount: number }).amount, 'AOA')
+    expect(await ledger.apply({ id: `${ID}:payment.succeeded`, type: 'payment.succeeded', paymentId: ID, amount })).toMatchObject({ fresh: true, record: { status: 'paid' } })
+    const late = gw.verifyWebhook(JSON.stringify({ id: ID, amount: 1.2, responseStatus: { successful: true, status: 'Success', code: 100 } }), 'callback-token')!
+    expect(late.id).toBe(`${ID}:payment.succeeded`)
+    expect(await ledger.apply(late)).toMatchObject({ fresh: false })
   })
 })
 
