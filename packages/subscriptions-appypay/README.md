@@ -88,9 +88,37 @@ AppyPay retries a callback until it gets a 2xx, so answer 200 for events you ign
 - The callback's `amount` is read as the major unit (`399.00`). If your account's callbacks carry cêntimos, set `webhookAmountUnit: 'minor'`. `Payments.apply` refuses a mismatched amount, so a wrong unit shows up on the first payment.
 - A wrong or missing token throws `WebhookInvalidError` (400). An unconfigured or blank `webhookSecret` throws `WebhookSecretMissingError`. A malformed body throws `WebhookInvalidError`.
 
+### When a callback does not arrive
+
+`getPayment(id)` reads the charge back from AppyPay (`GET /v2.0/charges/{id}`). Keep the callback as the main path, and run this from a scheduled job over payments that have been pending for too long:
+
+```ts
+import { toMinor } from '@basaltkit/subscriptions'
+
+const payment = await payments.getPayment(id) // the id createPayment returned
+if (payment.status !== 'pending') {
+  const type = payment.status === 'paid' ? 'payment.succeeded' : 'payment.failed'
+  const { amount } = payment.raw as { amount: number } // AppyPay's charge: major unit
+  await ledger.apply({
+    id: `${payment.id}:${type}`, // the callback's event id, so a late callback is a duplicate
+    type,
+    paymentId: payment.id,
+    amount: toMinor(amount, 'AOA'),
+  })
+}
+```
+
+| Charge `status` | `getPayment` returns |
+| --- | --- |
+| `Success`, with a charge event of `code: 100` | `paid` |
+| `Failed`, `Cancelled`, `Expired` | `failed` |
+| `Requested`, `Pending`, `Success` without that event, anything unknown | `pending` |
+
+`reference` comes back for reference charges. `push` never does, because AppyPay does not return the customer's phone.
+
 ## Errors
 
-`createPayment` throws `AppyPayRequestError` with `httpStatus` and, when AppyPay gave one, `providerCode`:
+`createPayment` and `getPayment` throw `AppyPayRequestError` with `httpStatus` and, when AppyPay gave one, `providerCode`:
 
 | Case | `httpStatus` | `providerCode` |
 | --- | --- | --- |
@@ -99,6 +127,8 @@ AppyPay retries a callback until it gets a 2xx, so answer 200 for events you ign
 | AppyPay's HTTP error | its status | when present |
 | Token endpoint refused | 502 (the body is never echoed — it can carry the secret) | — |
 | No answer within `timeoutMs` (default 100 s) | 504 | — |
+| `getPayment`: no such charge | 404 | when present |
+| `getPayment`: a malformed id | 400, before any request | — |
 | Express without `customer.phone`, a non-Angolan number, an unconfigured method | 400, before any request | — |
 
 ## What the driver handles for you
@@ -107,7 +137,7 @@ AppyPay retries a callback until it gets a 2xx, so answer 200 for events you ign
 - **`description`**: reduced to letters, digits and `_`, at most 50 characters, because AppyPay refuses anything else. `Plano Pro — Março` is sent as `Plano_Pro_Marco`.
 - **Token**: cached until a minute before it expires. Concurrent charges share one token request, and a 401 renews it and repeats the same charge once.
 
-Not covered: card payments, a custom due date on references (AppyPay then needs you to supply the reference number), and polling a charge (`getPayment`).
+Not covered: card payments and a custom due date on references (AppyPay then needs you to supply the reference number).
 
 ## Testing
 
