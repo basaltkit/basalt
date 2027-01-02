@@ -4,7 +4,7 @@
 
 Where [`@basaltkit/subscriptions-proxypay`](https://github.com/basaltkit/basalt/tree/main/packages/subscriptions-proxypay) is reference-only, AppyPay adds **push** (the customer approves on their phone in Multicaixa Express) — behind the same `PaymentGateway` contract, so your checkout and webhook code doesn't change.
 
-> **Pre-release (0.x), not yet published.** The wire protocol — Azure AD tokens with a `resource`, per-merchant `GPO_`/`REF_` method ids, the `responseStatus` answer, the `?token=` callback and the Success/100 rule — is the one a production AppyPay integration runs on. The driver itself has not yet made a live charge.
+> **Pre-release (0.x).** The wire protocol — Azure AD tokens with a `resource`, per-merchant `GPO_`/`REF_` method ids, the `responseStatus` answer, the `?token=` callback and the Success/100 rule — is the one a production AppyPay integration runs on. The driver itself has not yet made a live charge: run one of each method you use against the test gateway (`sandbox: true`) before you go to production, and check the `amount` unit of the callback (`webhookAmountUnit`).
 
 ## Installation
 

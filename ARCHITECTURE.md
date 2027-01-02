@@ -587,14 +587,14 @@ makes by bundling smtp/resend/ses/mailgun rather than a package per provider.
 
 - **Regional / opt-in.** It serves one market, so most apps never install it.
   `@basaltkit/subscriptions-proxypay` (2.1.0) and `@basaltkit/subscriptions-appypay`
-  (0.3.0) are `PaymentGateway` drivers for Angolan Multicaixa/EMIS (AOA); a global
+  (0.x) are `PaymentGateway` drivers for Angolan Multicaixa/EMIS (AOA); a global
   app should not carry them.
 - **Independent release cadence.** A satellite versions on its own clock
   (ProxyPay is at 2.x, AppyPay at 0.x) instead of being pinned to the core.
 - **Pre-release / unvetted.** A driver whose wire details are not yet proven
-  **must not** ride inside a stable release. AppyPay stays a satellite at `0.3.0`
-  and **unpublished** until it is run against the real gateway — impossible if it
-  lived in the 2.x core.
+  **must not** ride inside a stable release. AppyPay is published as a
+  `0.x` satellite, documented as pre-release, and stays below 1.0 until it is run
+  against the real gateway — impossible if it lived in the stable core.
 
 **Rule of thumb:** *global + stable + SDK-free → bundled driver; regional,
 independently versioned, or pre-release → opt-in satellite package.* The line is
@@ -861,7 +861,7 @@ per-package roadmaps — the next horizon, **not gaps**:
 - **HTTP** — ETags; typed SSE streaming.
 - **Data** — read replicas; sharding helpers.
 - **Tenancy** — per-tenant custom domains with TLS provisioning.
-- **Billing** — metered-billing depth, coupons, invoices (PDF), international tax; validate & publish the parked AppyPay driver.
+- **Billing** — metered-billing depth, coupons, invoices (PDF), international tax; validate the AppyPay driver (published as 0.x) with a live charge.
 - **Permissions** — temporary permissions and delegation.
 - **Notifications** — push + SMS + per-user preferences; WhatsApp channel; digest/batching.
 - **Events** — outbox / integration events (externally publishable via the app's own webhooks).
